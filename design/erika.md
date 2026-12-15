@@ -18,10 +18,10 @@ local commits immediately: `cd ~/go/src/github.com/erik-adelbert/wasmbox`.
 - [X] **Merge authority**: Claude may auto-merge green PRs that touch no protected path
 - [X] **Pi**: 4B, Ubuntu Server 24.04 recommended (see `design/pi-setup.md`)
 - [X] **Visibility** (GitHub Free refuses rulesets on private repos): **B, public**
-- [ ] **License**: the repo goes public, and without a license it's "all rights reserved".
+- [X] **License**: the repo goes public, and without a license it's "all rights reserved".
   Apache-2.0 is recommended: it matches WAMR (Apache-2.0 with LLVM exception), is compatible with
   Unikraft (BSD-3), and includes a patent grant. Alternatives: MIT, BSD-3-Clause.
-  > answer:
+  > answer: Apache-2.0
 
 ## 1. Commit signing (your authority over the harness)
 
@@ -38,10 +38,10 @@ commit carries **your** SSH signature. The key never enters the sandbox.
 
 ## 2. Review and publish the bootstrap (the only commit that skips the PR flow)
 
-Claude has made **one local commit on `main`** containing the whole harness. It isn't pushed.
+Claude has made **local commits on `main`**: the whole harness, then the license. It isn't pushed.
 Since the agent wrote the guardrails, they're trusted only once you have reviewed them.
 
-- [ ] Review it: `git show --stat HEAD`, then read at least
+- [ ] Review it: `git log --stat`, then read at least
   `design/adr/0001-harness-trust-model.md`, `harness/gate.sh`, `.github/workflows/ci.yml`,
   `.claude/hooks/guard-bash.sh` and `CLAUDE.md`.
   (Disclosure: Claude's own guard hooks went live mid-bootstrap. Claude finished writing the

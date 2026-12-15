@@ -20,3 +20,7 @@ make check   # the full gate, run inside the pinned toolchain container (needs D
 
 This repository is developed mostly by an AI agent under mechanical guardrails. See
 [`CLAUDE.md`](CLAUDE.md) and [ADR 0001](design/adr/0001-harness-trust-model.md).
+
+## License
+
+[Apache-2.0](LICENSE).

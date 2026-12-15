@@ -12,7 +12,6 @@ Nothing is pushed yet. `main` is unborn, and the bootstrap commit is local in th
 - §1 SSH commit signing, then §2: review the local bootstrap commit, register her key as the trusted signer, sign, push `main`.
 - §3 Terraform apply (repo becomes public, ruleset), fork-PR approval setting, token swap to a fine-grained PAT.
 - §4 Pi 4B setup (`design/pi-setup.md`) and the `KVM_RUNNER=true` repo variable.
-- §0 license choice.
 - §6 `unikraft.org` network approval (M1).
 
 ## Next (agent)
@@ -32,4 +31,4 @@ Nothing is pushed yet. `main` is unborn, and the bootstrap commit is local in th
 
 ## Decisions log
 
-- 2026-12-15: devcontainer for the toolchain; GitHub issues for tasks; auto-merge allowed for non-protected PRs; Pi 4B as KVM runner; repo **public** (rulesets unavailable on private Free).
+- 2026-12-15: devcontainer for the toolchain; GitHub issues for tasks; auto-merge allowed for non-protected PRs; Pi 4B as KVM runner; repo **public** (rulesets unavailable on private Free); license **Apache-2.0**.
