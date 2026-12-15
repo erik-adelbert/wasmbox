@@ -1,0 +1,25 @@
+name: Task
+description: A unit of work the agent can pick up and finish in one PR.
+labels: ["task"]
+body:
+  - type: textarea
+    id: goal
+    attributes:
+      label: Goal
+      description: What and why, in two or three sentences.
+    validations:
+      required: true
+  - type: textarea
+    id: acceptance
+    attributes:
+      label: Acceptance criteria
+      description: Checkable statements, each mapping to a test, a benchmark or a command output.
+      placeholder: |
+        - [ ] `make run-hello` prints "hello" from hello.wasm inside the unikernel
+        - [ ] cold start < 50 ms on the Pi (bench/results/coldstart.json)
+    validations:
+      required: true
+  - type: textarea
+    id: notes
+    attributes:
+      label: Notes / constraints

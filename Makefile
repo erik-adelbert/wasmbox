@@ -1,0 +1,99 @@
+# WasmBox: single entry point for humans, the agent, git hooks and CI.
+#
+#   make check   full gate (the definition of "done"), runs inside the devcontainer image
+#   make hooks   install git hooks (once per clone)
+#   make lock    regenerate harness.lock after an approved protected-file change
+#
+# Outside the devcontainer, every target re-executes itself inside the pinned image,
+# so the sandbox, the Mac (colima) and CI all run the exact same tools.
+
+SHELL := bash
+.SHELLFLAGS := -euo pipefail -c
+.DEFAULT_GOAL := check
+
+IMAGE_TAG := $(shell git hash-object .devcontainer/Dockerfile | cut -c1-12)
+IMAGE     ?= wasmbox-dev:$(IMAGE_TAG)
+# Commits to lint: everything not yet on origin/main (or all of HEAD on a fresh clone).
+BASE      ?= $(shell git rev-parse -q --verify origin/main 2>/dev/null || true)
+RANGE     := $(if $(BASE),$(BASE)..HEAD,HEAD)
+
+INNER_TARGETS := check lint lint-shell lint-yaml lint-actions lint-docker lint-tf lint-c \
+                 secrets secrets-staged lock-verify commits test
+
+.PHONY: $(INNER_TARGETS) hooks lock image shell help
+
+ifeq ($(WASMBOX_DEVCONTAINER),)
+# ---- host side: delegate to the container ---------------------------------------------
+$(INNER_TARGETS): image
+	@docker run --rm -v "$(CURDIR)":/workspace -w /workspace \
+	  -e HOME=/tmp -e BASE="$(BASE)" \
+	  $(IMAGE) make --no-print-directory $@
+
+image:
+	@docker image inspect $(IMAGE) >/dev/null 2>&1 || \
+	  docker build -q -t $(IMAGE) .devcontainer >/dev/null
+
+shell: image
+	@docker run --rm -it -v "$(CURDIR)":/workspace -w /workspace $(IMAGE) bash
+else
+# ---- inside the devcontainer ---------------------------------------------------------
+SH_FILES := $(shell git ls-files -co --exclude-standard '*.sh' '.githooks/*')
+C_FILES  := $(shell git ls-files -co --exclude-standard '*.c' '*.h')
+
+check: lint secrets lock-verify commits test
+	@echo "== make check: OK"
+
+lint: lint-shell lint-yaml lint-actions lint-docker lint-tf lint-c
+
+lint-shell:
+	@echo "== shellcheck"; shellcheck -x $(SH_FILES)
+
+lint-yaml:
+	@echo "== yamllint"; yamllint -s .
+
+lint-actions:
+	@echo "== actionlint"; actionlint
+
+lint-docker:
+	@echo "== hadolint"; hadolint .devcontainer/Dockerfile
+
+lint-tf:
+	@echo "== terraform fmt + tflint"
+	@terraform fmt -check -recursive infra
+	@tflint --chdir=infra/github --config="$(CURDIR)/.tflint.hcl"
+
+lint-c:
+	@echo "== clang-format"
+	@$(if $(C_FILES),clang-format --dry-run --Werror $(C_FILES),true)
+
+secrets:
+	@echo "== gitleaks (history + working tree)"
+	@gitleaks git --redact --no-banner -l warn .
+	@gitleaks dir --redact --no-banner -l warn .
+
+secrets-staged:
+	@gitleaks git --staged --redact --no-banner -v .
+
+lock-verify:
+	@harness/lock.sh verify
+
+commits:
+	@echo "== commitlint $(RANGE)"
+	@if git rev-parse -q --verify HEAD >/dev/null; then \
+	  harness/commitlint.sh --range "$(RANGE)"; else echo "(no commits yet)"; fi
+
+test:
+	@echo "== harness self-tests"
+	@for t in tests/harness/test_*.sh; do bash "$$t"; done
+endif
+
+# ---- host-only helpers -------------------------------------------------------------
+hooks:
+	git config core.hooksPath .githooks
+	@echo "git hooks installed (.githooks)"
+
+lock:
+	harness/lock.sh gen
+
+help:
+	@sed -n '2,10p' Makefile

@@ -1,0 +1,78 @@
+name: ci
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  # The definition of done: same `make check` as local, inside the pinned toolchain image.
+  check:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Build toolchain image
+        run: docker build -t wasmbox-dev:ci .devcontainer
+      - name: make check
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+        run: >-
+          docker run --rm -v "$PWD":/workspace -w /workspace
+          -e HOME=/tmp -e BASE="$BASE" -e WASMBOX_DEVCONTAINER=1
+          wasmbox-dev:ci make check
+
+  # Trust gate. Runs the BASE branch's harness against the PR head, so a PR
+  # can't weaken the rules it is judged by. See harness/gate.sh.
+  gate:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Checkout base (trusted harness)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          path: base
+          persist-credentials: false
+      - name: Checkout head (untrusted)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          path: head
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Gate
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PR_TITLE: ${{ github.event.pull_request.title }}
+        run: |
+          git -C head fetch -q ../base HEAD
+          base/harness/gate.sh base head "$BASE_SHA" "$HEAD_SHA" "$PR_TITLE"
+
+  # Real KVM on the Pi. Only for trusted code: pushes to main and same-repo PRs.
+  # Switched on by the repository variable KVM_RUNNER=true once the runner exists.
+  kvm-smoke:
+    if: >-
+      vars.KVM_RUNNER == 'true' &&
+      (github.event_name == 'push' ||
+       github.event.pull_request.head.repo.full_name == github.repository)
+    runs-on: [self-hosted, linux, arm64, kvm]
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: KVM smoke test
+        run: make -C tests/kvm run

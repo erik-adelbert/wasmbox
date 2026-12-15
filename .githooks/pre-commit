@@ -1,0 +1,11 @@
+#!/usr/bin/env bash
+# Fast local gates on what is being committed. The full suite runs on pre-push.
+set -euo pipefail
+root="$(git rev-parse --show-toplevel)"
+cd "$root"
+if command -v gitleaks >/dev/null 2>&1; then
+  gitleaks git --staged --redact --no-banner -v
+else
+  make --no-print-directory secrets-staged
+fi
+"$root/harness/lock.sh" verify

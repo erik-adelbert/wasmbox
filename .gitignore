@@ -1,0 +1,10 @@
+.terraform/
+*.tfstate
+*.tfstate.*
+*.tfvars
+!*.tfvars.example
+.terraform.lock.hcl.bak
+build/
+.DS_Store
+.claude/settings.local.json
+tests/kvm/kvm_smoke

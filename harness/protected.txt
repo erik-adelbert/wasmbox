@@ -1,0 +1,25 @@
+# Protected paths: changes here need a commit signed by a key in .github/allowed_signers
+# (verified in CI against the *base* branch's copy of this list and of the signers).
+#
+# Syntax: one bash glob per line, relative to the repo root. `*` also matches `/`,
+# so `dir/*` covers the whole subtree. Blank lines and `#` comments are ignored.
+.github/*
+.githooks/*
+.claude/settings.json
+.claude/hooks/*
+.devcontainer/*
+harness/*
+harness.lock
+tests/harness/*
+tests/security/*
+infra/github/*
+Makefile
+CLAUDE.md
+.gitleaks.toml
+.yamllint.yaml
+.hadolint.yaml
+.shellcheckrc
+.clang-format
+.clang-tidy
+.tflint.hcl
+.editorconfig

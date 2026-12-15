@@ -1,0 +1,4 @@
+external-sources=true
+source-path=SCRIPTDIR
+# SC2020: tr with repeated replacement chars is deliberate (portable newline split)
+disable=SC2020

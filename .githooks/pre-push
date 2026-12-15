@@ -1,0 +1,5 @@
+#!/usr/bin/env bash
+# Never push something that would fail CI.
+set -euo pipefail
+cd "$(git rev-parse --show-toplevel)"
+exec make --no-print-directory check

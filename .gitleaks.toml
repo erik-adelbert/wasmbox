@@ -1,0 +1,8 @@
+title = "wasmbox"
+
+[extend]
+useDefault = true
+
+[allowlist]
+description = "harness.lock holds sha256 file digests, not secrets"
+paths = ['''^harness\.lock$''']

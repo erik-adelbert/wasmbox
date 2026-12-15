@@ -1,0 +1,17 @@
+{
+  "name": "wasmbox",
+  "build": { "dockerfile": "Dockerfile" },
+  "workspaceFolder": "/workspace",
+  "workspaceMount": "source=${localWorkspaceFolder},target=/workspace,type=bind",
+  "postCreateCommand": "make hooks",
+  "customizations": {
+    "vscode": {
+      "extensions": [
+        "timonwong.shellcheck",
+        "hashicorp.terraform",
+        "llvm-vs-code-extensions.vscode-clangd",
+        "editorconfig.editorconfig"
+      ]
+    }
+  }
+}
