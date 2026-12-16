@@ -58,6 +58,35 @@ net.ipv6.conf.default.disable_ipv6 = 1
 net.ipv6.conf.lo.disable_ipv6 = 0
 SYSCTL
 sysctl -p /etc/sysctl.d/89-wasmbox-noipv6.conf >/dev/null
+# The sysctl alone isn't enough: systemd-networkd re-enables IPv6 on the interfaces it
+# manages at every boot (netplan's default is IPv6 link-local + router advertisements).
+# Tell netplan not to, for every wired interface it already configures.
+# Use netplan's own keys, not kernel names: a drop-in only merges into the definition with the
+# same key. A different key would make a second, DHCP-less definition for the same NIC, and IPv4
+# would be gone after the next reboot. Start clean so re-runs don't pile up stale drop-ins.
+rm -f /etc/netplan/60-wasmbox-noipv6-*.yaml
+keys="$(netplan get ethernets 2>/dev/null | awk -F: '/^[^[:space:]#][^:]*:/ {print $1}')"
+[[ -n "$keys" ]] || { echo "netplan defines no ethernets: can't keep IPv6 off across boots" >&2; exit 1; }
+for key in $keys; do
+  dropin="/etc/netplan/60-wasmbox-noipv6-${key}.yaml"
+  dhcp_before="$(netplan get "ethernets.${key}.dhcp4")"
+  install -m 0600 /dev/stdin "$dropin" <<NETPLAN
+network:
+  version: 2
+  ethernets:
+    ${key}:
+      link-local: []
+      accept-ra: false
+NETPLAN
+  dhcp_after="$(netplan get "ethernets.${key}.dhcp4")"
+  if [[ "$dhcp_after" != "$dhcp_before" ]]; then
+    rm -f "$dropin"
+    echo "netplan merge changed ${key}.dhcp4 (${dhcp_before} -> ${dhcp_after}); drop-in removed" >&2
+    exit 1
+  fi
+done
+netplan generate
+# Running state: writing all.disable_ipv6=1 above already set every existing interface to 1.
 
 say "2. SSH: keys only, no root, admin user from admin IP only"
 cat > /etc/ssh/sshd_config.d/10-wasmbox.conf <<EOF

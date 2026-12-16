@@ -5,7 +5,8 @@
 #                       (+ systemd sandbox checks when run inside a CI job, GITHUB_ACTIONS=true)
 #   sudo pi-check admin host-level checks (firewall, sshd, service drop-in), network, kernel
 #
-# Exit 0 only if every check passes.
+# Exit 0 only if every check passes. Output never contains site addresses: it ends up in
+# public CI logs.
 set -uo pipefail
 conf=/etc/wasmbox-pi.conf
 # shellcheck source=/dev/null
@@ -25,6 +26,15 @@ tcp() { timeout 3 bash -c "</dev/tcp/$1/$2"; }
 mem_capped() { ! grep -qx max "/sys/fs/cgroup$(cut -d: -f3 /proc/self/cgroup)/memory.max"; }
 bpf_off() { [[ "$(cat /proc/sys/kernel/unprivileged_bpf_disabled)" != 0 ]]; }
 sysctl_is() { [[ "$(cat "/proc/sys/${1//.//}" 2>/dev/null)" == "$2" ]]; }
+ipv6_off_everywhere() { # every interface and the default for new ones, not only "all"
+  [[ -d /proc/sys/net/ipv6/conf ]] || return 0 # ipv6.disable=1 on the kernel command line
+  local f
+  for f in /proc/sys/net/ipv6/conf/*/disable_ipv6; do
+    case "$f" in */lo/*) continue ;; esac
+    [[ -r "$f" ]] || continue # interface removed while looping
+    [[ "$(cat "$f")" == 1 ]] || return 1
+  done
+}
 
 echo "== KVM"
 check  "/dev/kvm is readable and writable"            test -r /dev/kvm -a -w /dev/kvm
@@ -49,13 +59,13 @@ check  "site config present ($conf, written by harden.sh)" test -n "$ROUTER_IP"
 check  "DNS resolves (via router)"                     getent hosts github.com
 check  "HTTPS to github.com works"                     tcp github.com 443
 if [[ -n "$ROUTER_IP" ]]; then
-  refuse "router admin UI ($ROUTER_IP:80) is unreachable"  tcp "$ROUTER_IP" 80
-  refuse "router admin UI ($ROUTER_IP:443) is unreachable" tcp "$ROUTER_IP" 443
+  refuse "router admin UI (:80) is unreachable"         tcp "$ROUTER_IP" 80
+  refuse "router admin UI (:443) is unreachable"        tcp "$ROUTER_IP" 443
 fi
 if [[ -n "$ADMIN_IP" ]]; then
-  refuse "admin host ($ADMIN_IP:22) is unreachable"     tcp "$ADMIN_IP" 22
+  refuse "admin host (:22) is unreachable"              tcp "$ADMIN_IP" 22
 fi
-check  "IPv6 disabled on all interfaces"              sysctl_is net.ipv6.conf.all.disable_ipv6 1
+check  "IPv6 disabled on every interface"             ipv6_off_everywhere
 refuse "no global IPv6 address"                        bash -c 'ip -6 addr show scope global | grep -q inet6'
 refuse "IPv6 internet unreachable"                     tcp ipv6.google.com 443
 refuse "Wi-Fi interface is absent"                     test -e /sys/class/net/wlan0
@@ -74,7 +84,7 @@ if [[ "${1:-}" == admin ]]; then
   check  "sshd: AllowUsers restricted"                 bash -c 'sshd -T | grep -q "^allowusers "'
   check  "runner service has a sandbox drop-in"        bash -c 'ls /etc/systemd/system/actions.runner.*.d/10-sandbox.conf'
   check  "unattended-upgrades enabled"                 systemctl is-enabled unattended-upgrades
-  refuse "bluetooth service running"                   systemctl is-active bluetooth
+  refuse "bluetooth service is not running"            systemctl is-active bluetooth
 fi
 
 echo "== $pass passed, $fail failed"
