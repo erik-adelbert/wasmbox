@@ -64,16 +64,57 @@ Pi's side. The Pi's firewall denies all LAN destinations, so it can't reach them
 2. Device: **Raspberry Pi 4**. OS: *Other general-purpose OS → Ubuntu → Ubuntu Server 24.04.x LTS (64-bit)*.
 3. **Edit settings** (OS customisation) before writing:
    - Hostname: `wasmbox-pi`
-   - Username: your admin account (`<admin-user>`), with a strong password
-   - Services: enable SSH with **public-key authentication only**, and paste your `~/.ssh/id_ed25519.pub`
-   - Locale and timezone as you like. No Wi-Fi needed (you use Ethernet).
-4. Write, insert the card, and boot the Pi on Ethernet.
+   - Username: your admin account (`<admin-user>`), **all lowercase**, with a strong password.
+     Copy both from your password manager.
+   - Services: enable SSH with **public-key authentication only**. Imager pre-fills the key field
+     with `~/.ssh/id_rsa.pub` if it exists: clear it and paste `~/.ssh/id_ed25519.pub`.
+   - Wi-Fi: leave it unconfigured (skip that step). The Pi uses Ethernet, and §8 turns the radio off.
+   - Locale and timezone as you like.
+4. Write the card, then **check it before the first boot**: re-insert it if Imager ejected it.
+   Imager's settings are applied once, at first boot; a wrong username or key then means a reflash.
+   ```bash
+   grep -nE 'hostname|name:|lock_passwd|ssh_pwauth|sudo' /Volumes/system-boot/user-data
+   grep -cF "$(cut -d' ' -f2 ~/.ssh/id_ed25519.pub)" /Volumes/system-boot/user-data   # must print 1
+   ```
+   Expect the hostname `wasmbox-pi`, your exact username, `lock_passwd: false`, `ssh_pwauth: false`,
+   and your key found once. If a `sudo:` line grants `NOPASSWD`, any process running as your
+   admin user can become root without your password: remove that line, or delete
+   `/etc/sudoers.d/90-cloud-init-users` after the first login, once `sudo -v` accepts your password.
+5. Optional, for a serial console (USB-serial adapter on GPIO 14/15): add these under `[all]` in
+   `/Volumes/system-boot/config.txt`. `enable_uart=1` fixes the serial clock, which otherwise
+   drifts with the CPU clock and gives garbage, or corrupted input that makes every login fail.
+   `disable-bt` puts the full UART on GPIO 14/15 (`harden.sh` adds it anyway).
+   ```
+   enable_uart=1
+   dtoverlay=disable-bt
+   ```
+   Then `ls /dev/cu.*` to find the adapter, and `screen /dev/cu.<adapter> 115200`.
+6. Insert the card and boot the Pi on Ethernet. First-boot setup takes 2–3 minutes.
 
 ## 2. First login and base system
 
+Add the Pi to `~/.ssh/config` on the Mac, so `ssh wasmbox-pi` picks the right user and key
+(plain `ssh <ip>` logs in as your Mac username, which doesn't exist on the Pi):
+```
+Host wasmbox-pi
+  HostName <PI_IP>
+  User <admin-user>
+  IdentityFile ~/.ssh/id_ed25519
+  IdentitiesOnly yes
+```
+
+First, check the apt sources. Some images lack `noble-updates`: `apt` then misses bug-fix
+updates, and installs fail with *"held broken packages"*.
 ```bash
-ssh <admin-user>@wasmbox-pi.local   # or the IP from the ISP box's DHCP table
-sudo apt update && sudo apt full-upgrade -y
+ssh wasmbox-pi
+grep -n Suites /etc/apt/sources.list.d/ubuntu.sources
+# If the first line reads only "Suites: noble", add the missing sources:
+sudo sed -i 's/^Suites: noble$/Suites: noble noble-updates noble-backports/' /etc/apt/sources.list.d/ubuntu.sources
+```
+
+Then update and install:
+```bash
+sudo apt update && sudo apt full-upgrade -y     # the update list must include noble-updates
 sudo apt install -y build-essential qemu-system-arm qemu-utils cpu-checker git curl jq unattended-upgrades
 sudo reboot
 ```
@@ -129,10 +170,8 @@ tar xzf actions-runner-linux-arm64-2.339.0.tar.gz
             --work _work \
             --unattended
 exit                                   # back to your admin user
-cd /home/runner/actions-runner
-sudo ./svc.sh install runner           # install the systemd service running as user 'runner'
-sudo ./svc.sh start
-sudo ./svc.sh status
+# /home/runner is private to 'runner' (mode 750 on 24.04): keep it so, and go through sudo.
+sudo bash -c 'cd /home/runner/actions-runner && ./svc.sh install runner && ./svc.sh start && ./svc.sh status'
 ```
 
 The labels `self-hosted`, `linux` and `arm64` are added automatically. `kvm` is ours.
@@ -163,7 +202,13 @@ workspace, and only trusted events (see `design/erika.md` §0b) are routed to th
 | runner service | systemd sandbox: `NoNewPrivileges`, read-only OS, other homes invisible, private `/tmp`, devices limited to `/dev/kvm`, no capabilities; caps: 6 GB RAM, 3.5 cores, 1024 tasks |
 | job cleanup | the workspace and the runner's temp files are wiped after every job |
 
-Keep a second SSH session open (or have a keyboard and HDMI screen ready): a wrong admin IP locks SSH out.
+Keep a second SSH session open, and have the serial console (§1, step 5) or a keyboard and
+HDMI screen ready: a wrong admin IP locks SSH out. Read both addresses on the Pi rather than
+guessing them:
+```bash
+echo "$SSH_CLIENT" | cut -d' ' -f1        # ADMIN_IP: where your SSH comes from, as the Pi sees it
+ip route | awk '/^default/ {print $3}'    # ROUTER_IP: the ISP box
+```
 
 ```bash
 # from the Mac, at the repo root
@@ -188,7 +233,7 @@ sudo -u runner pi-check       # as the runner: no sudo, no LAN access (sandbox c
 The full runner-side check (sandbox included) runs **inside a CI job** on the Pi. Claude will
 propose a `harness` PR that adds it to the `kvm-smoke` job, so the hardening is re-verified on every run.
 
-Recovery if locked out: keyboard and HDMI, log in, `sudo ufw disable`, fix, `sudo ./harden.sh <ADMIN_IP> <ROUTER_IP>` with the right values.
+Recovery if locked out: serial console (or keyboard and HDMI), log in, `sudo ufw disable`, fix, `sudo ./harden.sh <ADMIN_IP> <ROUTER_IP>` with the right values.
 
 ## Maintenance
 
