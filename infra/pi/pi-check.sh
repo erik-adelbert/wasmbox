@@ -26,10 +26,12 @@ tcp() { timeout 3 bash -c "</dev/tcp/$1/$2"; }
 mem_capped() { ! grep -qx max "/sys/fs/cgroup$(cut -d: -f3 /proc/self/cgroup)/memory.max"; }
 bpf_off() { [[ "$(cat /proc/sys/kernel/unprivileged_bpf_disabled)" != 0 ]]; }
 sysctl_is() { [[ "$(cat "/proc/sys/${1//.//}" 2>/dev/null)" == "$2" ]]; }
-ipv6_off_everywhere() { # every real interface, not only the "all" default
+ipv6_off_everywhere() { # every interface and the default for new ones, not only "all"
+  [[ -d /proc/sys/net/ipv6/conf ]] || return 0 # ipv6.disable=1 on the kernel command line
   local f
   for f in /proc/sys/net/ipv6/conf/*/disable_ipv6; do
-    case "$f" in */lo/*|*/default/*) continue ;; esac
+    case "$f" in */lo/*) continue ;; esac
+    [[ -r "$f" ]] || continue # interface removed while looping
     [[ "$(cat "$f")" == 1 ]] || return 1
   done
 }
