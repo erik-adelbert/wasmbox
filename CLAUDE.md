@@ -55,7 +55,7 @@ If a guard blocks you, don't look for a way around it. Say so and ask.
 |---|---|---|
 | This sandbox (arm64 Linux, Docker) | no | building, unit tests, QEMU TCG functional boots |
 | Pi 4B runner (`[self-hosted, kvm]`, GICv2) | yes | KVM boots, **all performance numbers** |
-| Erika's Mac (colima) | maybe | her local checks |
+| Erika's Mac (colima) | maybe | his local checks |
 
 Never publish performance numbers from TCG. Benchmarks go to `bench/results/*.json` with
 machine, kernel, commit and toolchain versions recorded.
@@ -72,6 +72,6 @@ machine, kernel, commit and toolchain versions recorded.
 
 ## Talking to Erika
 
-- Things she must do go in `design/erika.md` (checkbox, exact commands, sandbox `claude-wasmbox`).
+- Things he must do go in `design/erika.md` (checkbox, exact commands, sandbox `claude-wasmbox`).
 - Questions go in issues labeled `needs-erika`.
 - Be plain about failures: what broke, the output, what you tried.
