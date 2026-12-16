@@ -122,7 +122,7 @@ Full instructions: [`design/pi-setup.md`](pi-setup.md) (Ubuntu Server 24.04, KVM
   sbx policy approval ls          # sandbox claude-wasmbox, host unikraft.org
   sbx policy approval respond <approval-id> --option <option-id>
   ```
-- [ ] Deny the pending requests for `unikraft.io` and `registry.terraform.io`. Neither is needed:
+- [X] Deny the pending requests for `unikraft.io` and `registry.terraform.io`. Neither is needed:
   `unikraft.io` was approved by mistake and its rule removed, and you run Terraform on the Mac.
   Claude re-sent both requests on 2026-12-16 while checking the network.
 - Others will show up as M1 starts (likely `github.com` downloads for kraftkit).
@@ -149,8 +149,8 @@ Full instructions: [`design/pi-setup.md`](pi-setup.md) (Ubuntu Server 24.04, KVM
 ## Milestone 0 sign-off (Claude demonstrates each; you tick)
 
 - [X] `make check` passes locally and in CI.
-- [ ] The guard blocked the agent: already observed during bootstrap (bypassing git hooks and regenerating the lock were refused); Claude will show the log.
-- [ ] A non-conventional commit message is rejected (commit-msg hook plus CI).
-- [ ] A fake token in a commit is rejected by gitleaks.
-- [ ] An unsigned PR touching a protected path is red on `gate`, and turns green after your signed commit.
-- [ ] `kvm-smoke` is green on the Pi.
+- [X] The guard blocked the agent: already observed during bootstrap (bypassing git hooks and regenerating the lock were refused); Claude showed the session's blocks on 2026-12-16.
+- [X] A non-conventional commit message is rejected (commit-msg hook plus CI).
+- [X] A fake token in a commit is rejected by gitleaks.
+- [X] An unsigned PR touching a protected path is red on `gate`, and turns green after your signed commit.
+- [X] `kvm-smoke` is green on the Pi.

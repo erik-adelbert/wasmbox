@@ -1,7 +1,8 @@
 # Milestones
 
 Each milestone lists acceptance criteria that a machine or a reproducible measurement can check.
-Status: `M0` is in progress. `M1`–`M4` are **proposed drafts**: Erika accepts or edits them
+Status: `M0` is complete (signed off 2026-12-16; follow-ups in the GitHub milestone).
+`M1` is accepted (2026-12-17). `M2`–`M4` are **proposed drafts**: Erika accepts or edits them
 before work starts. Tasks live in GitHub issues under the matching GitHub milestone.
 
 ## M0: Harness (constrained dev and CI)
@@ -15,11 +16,11 @@ Goal: the agent can work autonomously, and its output is verified mechanically.
 - [x] `harness.lock` tripwire and the signed-commit `gate` (ADR 0001), with end-to-end tests
 - [x] CI workflow: `check`, `gate`, `kvm-smoke`
 - [x] Terraform for repository settings and the `main` ruleset
-- [ ] Erika: bootstrap reviewed and signed, ruleset applied, least-privilege token swapped in
-- [ ] Pi runner online and `kvm-smoke` green
-- [ ] First agent PR auto-merged through the full pipeline
+- [x] Erika: bootstrap reviewed and signed, ruleset applied, least-privilege token swapped in
+- [x] Pi runner online and `kvm-smoke` green
+- [x] First agent PR auto-merged through the full pipeline
 
-## M1: Unikraft + WAMR "hello" (proposed)
+## M1: Unikraft + WAMR "hello" (accepted 2026-12-17)
 
 Goal: a Unikraft unikernel embedding WAMR runs a WASI `hello.wasm` under QEMU/KVM on arm64.
 
