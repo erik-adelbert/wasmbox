@@ -7,7 +7,9 @@ Last updated: 2026-12-17 by Claude.
 **Milestone 0 (harness): complete.** Erika signed off all six items on 2026-12-16
 (`design/erika.md`, end of file). Follow-ups are open issues under the GitHub milestone "M0: Harness".
 **M1 (Unikraft + WAMR "hello") accepted by Erika on 2026-12-17**, as written in
-`design/milestones/README.md`. Starting with the research spike.
+`design/milestones/README.md`. Issues #13–#17. Spike (#13), day 1 done: unmodified WAMR
+prints `hello from wasm` on Unikraft 0.21 (elfloader, Cortex-A72, QEMU TCG), but the guest crashes
+on exit. Findings and a reproducible script: `design/research/m1-spike/`.
 
 - `main` is pushed and Erika's signing key is the trusted signer. The repo is **public**, with the
   `main` ruleset (Terraform), fork-PR approval required, and a fine-grained, repo-scoped token in
@@ -21,7 +23,9 @@ Last updated: 2026-12-17 by Claude.
 ## Blocked on Erika (see design/erika.md)
 
 - Sign the `harness` PRs for the follow-ups below, as they come.
-- Network approvals for M1 hosts, listed in `design/erika.md` §6 as they get blocked.
+- Network approvals for any new M1 host, listed in `design/erika.md` §6 when it gets blocked
+  (2026-12-17: kraftkit and unikraft.io hosts denied, `www.musl-libc.org` approved,
+  `sourceware.org` and `fossies.org` denied).
 - Accept or edit M2–M4 when M1 nears completion.
 
 ## Next (agent)
@@ -31,15 +35,18 @@ Last updated: 2026-12-17 by Claude.
    - #9 the bash guard blocks commands that only *mention* protected actions;
    - #10 move off the deprecated `vulnerability_alerts` argument;
    - #11 run `pi-check` inside `kvm-smoke`.
-2. M1: its GitHub milestone and issues, then the research spike, Unikraft (kraftkit) + WAMR
-   on arm64 under QEMU TCG in the sandbox. `unikraft.org` is approved; expect more hosts
-   (kraftkit downloads).
+2. M1 spike (#13), approach 2: the native WAMR port to Unikraft (time-boxed to ~3 days), then the
+   ADRs comparing it with the elfloader baseline (#14, plus one for the approach).
 
 ## Known facts / gotchas
 
 - The sandbox has **no /dev/kvm**: QEMU TCG only. Performance numbers come from the Pi only.
 - KVM works on the Pi (`kvm-ok`) and on Erika's Mac through colima (`--vm-type vz --nested-virtualization`).
 - The Pi 4B has **GICv2**: guests need `gic-version=2` (or `host`).
+- The Pi 4's Cortex-A72 is **ARMv8.0**: no LSE atomics, no `RNDR`. Unikraft's defaults build for
+  v8.5 (via `LIBUKRANDOM_LCPU`). Build with `MCPU_ARM64_CORTEX_A72` and test under TCG with
+  `-cpu cortex-a72`, never `-cpu max` (see `design/research/m1-spike/`).
+- Unikraft's kernel command line: the first word is `argv[0]` and is never parsed as a parameter.
 - Claude Code project hooks are live in the agent's session as soon as `.claude/settings.json`
   exists. The guards also apply to the agent's own work.
 - Docker in the sandbox runs the toolchain container as root (uid mapping), so `make check` writes nothing to the tree.
@@ -61,4 +68,6 @@ Last updated: 2026-12-17 by Claude.
 - 2026-12-16: Pi runner on the ISP-box side of the double NAT, IPv6 off; Pi docs kept generic, site values in gitignored `infra/pi/site.env`.
 - 2026-12-16: `infra/pi/*` is protected. Local hooks only warn on a stale lock (#2, option 2); the server-side checks are unchanged.
 - 2026-12-16: Milestone 0 signed off by Erika (all six items).
-- 2026-12-17: M1 accepted by Erika as written.
+- 2026-12-17: M1 accepted by Erika as written. Plan for #13: elfloader baseline first, then the
+  native port time-boxed to ~3 days, then an ADR on measured results. Sources from GitHub at pinned
+  commits, not kraftkit's index.
