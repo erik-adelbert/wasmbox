@@ -1,11 +1,12 @@
 # STATE
 
-Last updated: 2026-12-15 by Claude.
+Last updated: 2026-12-16 by Claude.
 
 ## Now
 
 **Milestone 0 (harness)**: built locally and waiting for Erika's bootstrap review.
-Nothing is pushed yet. `main` is unborn, and the bootstrap commit is local in the shared working tree.
+Nothing is pushed yet. `main` exists only locally in the shared working tree: the bootstrap commit,
+the license, then the Pi runner guide (`design/pi-setup.md`, `infra/pi/harden.sh`, `infra/pi/pi-check.sh`).
 
 ## Blocked on Erika (see design/erika.md)
 
@@ -28,7 +29,10 @@ Nothing is pushed yet. `main` is unborn, and the bootstrap commit is local in th
 - Claude Code project hooks are live in the agent's session as soon as `.claude/settings.json`
   exists. The guards also apply to the agent's own bootstrap work.
 - Docker in the sandbox runs the toolchain container as root (uid mapping), so `make check` writes nothing to the tree.
+- The repo is public: **no site-specific network details** (IPs, router models, ISP, usernames) in
+  committed files. They live in `infra/pi/site.env` on Erika's Mac (gitignored).
 
 ## Decisions log
 
 - 2026-12-15: devcontainer for the toolchain; GitHub issues for tasks; auto-merge allowed for non-protected PRs; Pi 4B as KVM runner; repo **public** (rulesets unavailable on private Free); license **Apache-2.0**.
+- 2026-12-16: Pi runner on the ISP-box side of the double NAT, IPv6 off; Pi docs kept generic, site values in gitignored `infra/pi/site.env`.

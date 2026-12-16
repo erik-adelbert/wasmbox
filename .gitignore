@@ -8,3 +8,6 @@ build/
 .DS_Store
 .claude/settings.local.json
 tests/kvm/kvm_smoke
+
+# Pi runner: site-specific network details (public repo)
+infra/pi/site.env

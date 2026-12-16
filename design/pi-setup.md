@@ -14,13 +14,57 @@ Hardware notes:
 
 ---
 
+## 0. Network (double NAT, IPv4 + IPv6)
+
+This guide assumes a common home setup: an **ISP box** (outer router), and behind it an **inner
+router** that serves your Mac and other devices. Your own addresses, router models and
+admin user go in `infra/pi/site.env` (copy `site.env.example`). That file is gitignored and stays
+on your Mac: **never commit site-specific network details**. The repo is public.
+
+```
+Internet ── ISP box  <ROUTER_IP>  (outer LAN)
+              ├── inner router  WAN <ADMIN_IP> ── inner LAN: Mac + your devices
+              └── Pi  <PI_IP>   ← plug the Pi into an ISP box Ethernet port
+```
+
+**Why the outer side:** the inner router's NAT drops every connection the Pi tries to open
+towards the inner LAN, so your Mac is out of the Pi's reach at the network level, not only by the
+Pi's own firewall. You can still SSH from the Mac to the Pi (outbound through the inner router).
+The Pi sees those connections as coming from the inner router's WAN address, `<ADMIN_IP>`.
+
+Find `<ROUTER_IP>`: the inner router's status page shows its WAN gateway.
+
+### ISP box
+
+1. **Static DHCP leases**:
+   - the inner router's WAN → `<ADMIN_IP>`. **Required**: the Pi's firewall only accepts SSH from this IP.
+   - the Pi → a fixed `<PI_IP>` (add it after its first boot).
+2. **UPnP off**, so no device on the outer LAN can open inbound ports by itself.
+3. **IPv6 firewall on** (usually the default): with IPv6 there is no NAT, and this firewall stops
+   unsolicited inbound connections from the internet.
+4. A DMZ or port forward pointing at the inner router is fine. Nothing should point at the Pi:
+   the runner only makes outbound connections.
+
+### Inner router
+
+1. **Web admin from WAN off**, router **SSH LAN-only** (or off).
+   This matters: the Pi sits on the inner router's WAN side.
+2. **UPnP off**.
+3. **IPv6 firewall on**. With IPv6 there's no NAT, so this is what stops the outer side (Pi
+   included) from opening connections to your devices' global IPv6 addresses. The Pi also has
+   IPv6 disabled (§8), as a second layer.
+4. Keep its firmware current. If the model is end-of-life, plan to replace it.
+
+Other devices on the **outer** LAN (TV decoder, anything on the ISP box's Wi-Fi) are on the
+Pi's side. The Pi's firewall denies all LAN destinations, so it can't reach them either.
+
 ## 1. Flash (on the Mac)
 
 1. Install Raspberry Pi Imager: `brew install --cask raspberry-pi-imager`.
 2. Device: **Raspberry Pi 4**. OS: *Other general-purpose OS → Ubuntu → Ubuntu Server 24.04.x LTS (64-bit)*.
 3. **Edit settings** (OS customisation) before writing:
    - Hostname: `wasmbox-pi`
-   - Username: `erika` (your admin account), with a strong password
+   - Username: your admin account (`<admin-user>`), with a strong password
    - Services: enable SSH with **public-key authentication only**, and paste your `~/.ssh/id_ed25519.pub`
    - Locale and timezone as you like. No Wi-Fi needed (you use Ethernet).
 4. Write, insert the card, and boot the Pi on Ethernet.
@@ -28,13 +72,13 @@ Hardware notes:
 ## 2. First login and base system
 
 ```bash
-ssh erika@wasmbox-pi.local          # or the IP from your router's DHCP table
+ssh <admin-user>@wasmbox-pi.local   # or the IP from the ISP box's DHCP table
 sudo apt update && sudo apt full-upgrade -y
 sudo apt install -y build-essential qemu-system-arm qemu-utils cpu-checker git curl jq unattended-upgrades
 sudo reboot
 ```
 
-Give the Pi a **fixed IP**. A DHCP reservation on your router is the easiest way, and it leaves the Pi's config untouched.
+Give the Pi a **fixed IP** with a static lease on the ISP box (§0).
 
 ## 3. Check KVM
 
@@ -102,6 +146,49 @@ workspace, and only trusted events (see `design/erika.md` §0b) are routed to th
 - GitHub → Settings → Actions → Runners shows `wasmbox-pi` as **Idle**.
 - Tick §3 in `design/erika.md`. Claude will then push a `kvm-smoke` workflow job that runs
   `kvm-ok` and boots a tiny QEMU/KVM guest, which completes the milestone 0 checklist item.
+
+## 8. Harden (after the runner is installed)
+
+`infra/pi/harden.sh` applies, idempotently:
+
+| Control | Effect |
+|---|---|
+| ufw: inbound | SSH from `<ADMIN_IP>` only (the inner router's WAN, i.e. your Mac behind it) |
+| IPv6 | **disabled** (sysctl), all IPv6 egress denied: with IPv6 there's no NAT, so LAN devices have global addresses the Pi could otherwise reach |
+| ufw: outbound | internet over IPv4 on 80/443/123 only, DNS/DHCP to the ISP box; **every private LAN range denied**, so a compromised job can't reach the ISP box's UI, the inner router or other devices on the outer LAN |
+| sshd | keys only, no root login, `AllowUsers <admin-user>@<ADMIN_IP>`, no forwarding |
+| sysctl | restricted BPF, `ptrace`, `dmesg`, kernel pointers and kexec |
+| Wi-Fi/BT | disabled in firmware (`dtoverlay`); avahi, bluetooth and ModemManager off |
+| updates | unattended upgrades with automatic reboot at 04:00 |
+| runner service | systemd sandbox: `NoNewPrivileges`, read-only OS, other homes invisible, private `/tmp`, devices limited to `/dev/kvm`, no capabilities; caps: 6 GB RAM, 3.5 cores, 1024 tasks |
+| job cleanup | the workspace and the runner's temp files are wiped after every job |
+
+Keep a second SSH session open (or have a keyboard and HDMI screen ready): a wrong admin IP locks SSH out.
+
+```bash
+# from the Mac, at the repo root
+. infra/pi/site.env                       # your local values (gitignored)
+scp infra/pi/harden.sh infra/pi/pi-check.sh "$ADMIN_USER@$PI_IP":
+ssh "$ADMIN_USER@$PI_IP"
+sudo ./harden.sh <ADMIN_IP> <ROUTER_IP>   # type the values from site.env
+sudo reboot
+```
+
+After the reboot, connect by **IPv4 address** (`ssh <admin-user>@<PI_IP>`): mDNS (`.local`) and
+IPv6 are off on the Pi.
+
+Then verify. The checks **try** things (reach the Mac, write to `/usr`, use sudo...) rather than read configs:
+
+```bash
+sudo install -m 0755 pi-check.sh /usr/local/bin/pi-check
+sudo pi-check admin           # host-level: firewall, sshd, sandbox drop-in, network, kernel
+sudo -u runner pi-check       # as the runner: no sudo, no LAN access (sandbox checks need a CI job)
+```
+
+The full runner-side check (sandbox included) runs **inside a CI job** on the Pi. Claude will
+propose a `harness` PR that adds it to the `kvm-smoke` job, so the hardening is re-verified on every run.
+
+Recovery if locked out: keyboard and HDMI, log in, `sudo ufw disable`, fix, `sudo ./harden.sh <ADMIN_IP> <ROUTER_IP>` with the right values.
 
 ## Maintenance
 

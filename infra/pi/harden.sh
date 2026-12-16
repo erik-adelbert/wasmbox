@@ -1,0 +1,162 @@
+#!/usr/bin/env bash
+# Harden the wasmbox Pi 4B runner (Ubuntu Server 24.04). Idempotent: safe to re-run.
+#
+#   sudo ./harden.sh <ADMIN_IP> <ROUTER_IP>
+#
+#   ADMIN_IP   where your SSH comes from, as the Pi sees it. Behind a double NAT that's the
+#              inner router's WAN IP: the only host allowed to SSH in.
+#   ROUTER_IP  the ISP box (outer router). The only LAN host the Pi may reach (DNS, DHCP).
+#
+# Both are site-specific: keep them in infra/pi/site.env on your Mac (gitignored), never in the repo.
+#
+# Run it from a physical console or keep a second SSH session open: a wrong ADMIN_IP locks
+# SSH out (recovery: keyboard + HDMI, `sudo ufw disable`).
+set -euo pipefail
+
+usage="usage: sudo ./harden.sh <ADMIN_IP> <ROUTER_IP>"
+ADMIN_IP="${1:?$usage}"
+ROUTER_IP="${2:?$usage}"
+ADMIN_USER="${SUDO_USER:?run with sudo from your admin account, not as root}"
+RUNNER_USER=runner
+[[ $EUID -eq 0 ]] || { echo "run with sudo" >&2; exit 1; }
+id "$RUNNER_USER" >/dev/null 2>&1 || { echo "create the '$RUNNER_USER' user first (pi-setup.md §5)" >&2; exit 1; }
+
+say() { printf '\n== %s\n' "$*"; }
+
+# Shared config, read by pi-check.sh (world-readable, no secrets).
+cat > /etc/wasmbox-pi.conf <<EOF
+ADMIN_IP=$ADMIN_IP
+ROUTER_IP=$ROUTER_IP
+EOF
+chmod 0644 /etc/wasmbox-pi.conf
+
+say "1. Firewall: inbound SSH from $ADMIN_IP only; outbound internet only, no LAN"
+apt-get install -y ufw >/dev/null
+ufw --force reset >/dev/null
+ufw default deny incoming
+ufw default deny outgoing
+ufw allow in proto tcp from "$ADMIN_IP" to any port 22 comment 'ssh from admin Mac'
+ufw allow out to "$ROUTER_IP" port 53 comment 'dns via router'
+ufw allow out proto udp to "$ROUTER_IP" port 67 comment 'dhcp renewal'
+ufw allow out proto udp to 255.255.255.255 port 67 comment 'dhcp discover'
+# LAN and other private ranges are denied BEFORE the internet allows (first match wins).
+for net in 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 169.254.0.0/16 100.64.0.0/10; do
+  ufw deny out to "$net" comment 'no lateral movement'
+done
+# IPv6: LAN devices have *global* IPv6 addresses (no NAT), so range-based LAN blocking
+# can't work. IPv6 is disabled outright (step 1b); this rule is a second safeguard.
+ufw deny out to ::/0 comment 'no IPv6 egress at all'
+ufw allow out 443/tcp comment 'https: github, actions, downloads'
+ufw allow out 80/tcp comment 'http: ubuntu apt mirrors'
+ufw allow out 123/udp comment 'ntp'
+ufw --force enable
+
+say "1b. IPv6 off (the runner doesn't need it: github.com is IPv4-only)"
+cat > /etc/sysctl.d/89-wasmbox-noipv6.conf <<'SYSCTL'
+net.ipv6.conf.all.disable_ipv6 = 1
+net.ipv6.conf.default.disable_ipv6 = 1
+net.ipv6.conf.lo.disable_ipv6 = 0
+SYSCTL
+sysctl -p /etc/sysctl.d/89-wasmbox-noipv6.conf >/dev/null
+
+say "2. SSH: keys only, no root, admin user from admin IP only"
+cat > /etc/ssh/sshd_config.d/10-wasmbox.conf <<EOF
+PasswordAuthentication no
+KbdInteractiveAuthentication no
+PermitRootLogin no
+AllowUsers ${ADMIN_USER}@${ADMIN_IP}
+X11Forwarding no
+AllowAgentForwarding no
+AllowTcpForwarding no
+MaxAuthTries 3
+EOF
+sshd -t
+systemctl restart ssh
+
+say "3. Kernel hardening"
+cat > /etc/sysctl.d/90-wasmbox.conf <<'EOF'
+kernel.unprivileged_bpf_disabled = 1
+net.core.bpf_jit_harden = 2
+kernel.kptr_restrict = 2
+kernel.dmesg_restrict = 1
+kernel.yama.ptrace_scope = 2
+kernel.kexec_load_disabled = 1
+fs.protected_hardlinks = 1
+fs.protected_symlinks = 1
+fs.suid_dumpable = 0
+EOF
+sysctl --system >/dev/null
+
+say "4. Attack surface: no Wi-Fi/Bluetooth, no unneeded services"
+cfg=/boot/firmware/config.txt
+for ov in disable-wifi disable-bt; do
+  grep -qx "dtoverlay=$ov" "$cfg" || echo "dtoverlay=$ov" >> "$cfg"
+done
+for svc in bluetooth avahi-daemon ModemManager wpa_supplicant cups; do
+  systemctl disable --now "$svc" >/dev/null 2>&1 || true
+done
+
+say "5. Updates: unattended, with automatic reboot at 04:00 when needed"
+apt-get install -y unattended-upgrades >/dev/null
+cat > /etc/apt/apt.conf.d/52wasmbox <<'EOF'
+Unattended-Upgrade::Automatic-Reboot "true";
+Unattended-Upgrade::Automatic-Reboot-Time "04:00";
+EOF
+
+say "6. Runner service sandbox (systemd)"
+unit="$(systemctl list-unit-files 'actions.runner.*' --no-legend | awk '{print $1}' | head -n1)"
+if [[ -z "$unit" ]]; then
+  echo "runner service not installed yet: re-run this script after pi-setup.md §6"
+else
+  mkdir -p "/etc/systemd/system/${unit}.d"
+  cat > "/etc/systemd/system/${unit}.d/10-sandbox.conf" <<EOF
+[Service]
+# Privileges
+NoNewPrivileges=yes
+RestrictSUIDSGID=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+LockPersonality=yes
+RestrictRealtime=yes
+# Filesystem: OS read-only, other homes invisible, private /tmp
+ProtectSystem=strict
+ProtectHome=tmpfs
+BindPaths=/home/${RUNNER_USER}
+ReadWritePaths=/home/${RUNNER_USER}
+PrivateTmp=yes
+# Devices: standard pseudo-devices + KVM only
+DevicePolicy=closed
+DeviceAllow=/dev/kvm rw
+# Kernel
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+# Resources: a runaway job can't take the Pi down (8 GB / 4 cores)
+MemoryMax=6G
+CPUQuota=350%
+TasksMax=1024
+EOF
+  systemctl daemon-reload
+  systemctl restart "$unit"
+fi
+
+say "7. Clean workspace after every job"
+install -o "$RUNNER_USER" -g "$RUNNER_USER" -m 0755 /dev/stdin "/home/${RUNNER_USER}/job-cleanup.sh" <<'EOF'
+#!/usr/bin/env bash
+# ACTIONS_RUNNER_HOOK_JOB_COMPLETED: leave nothing behind for the next job.
+set -u
+[[ -n "${RUNNER_WORKSPACE:-}" && -d "$RUNNER_WORKSPACE" ]] && find "$RUNNER_WORKSPACE" -mindepth 1 -delete 2>/dev/null
+find /tmp /var/tmp -mindepth 1 -user "$(id -un)" -delete 2>/dev/null
+exit 0
+EOF
+envf="/home/${RUNNER_USER}/actions-runner/.env"
+if [[ -f "$envf" ]]; then
+  grep -q '^ACTIONS_RUNNER_HOOK_JOB_COMPLETED=' "$envf" \
+    || echo "ACTIONS_RUNNER_HOOK_JOB_COMPLETED=/home/${RUNNER_USER}/job-cleanup.sh" >> "$envf"
+  [[ -n "$unit" ]] && systemctl restart "$unit"
+fi
+
+say "Done. Reboot once to apply the Wi-Fi/BT overlays, then run: ./pi-check.sh"

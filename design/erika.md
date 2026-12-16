@@ -86,6 +86,10 @@ Full instructions: [`design/pi-setup.md`](pi-setup.md) (Ubuntu Server 24.04, KVM
 
 - [ ] Pi flashed, on Ethernet, fixed IP, `kvm-ok` reports success.
 - [ ] Runner `wasmbox-pi` registered with label `kvm`, and shown as *Idle* in Settings → Actions → Runners.
+- [ ] Network done (`pi-setup.md` §0): Pi on an **ISP box** port; static leases for the inner router's WAN and the Pi; UPnP off on both; inner router WAN admin off and IPv6 firewall on.
+  Your addresses go in `infra/pi/site.env` on your Mac (`cp infra/pi/site.env.example infra/pi/site.env`).
+  It's gitignored: **don't write them here**, this file is public.
+- [ ] Hardening applied and `sudo pi-check admin` all ok (`pi-setup.md` §8).
 - [ ] Switch the KVM job on: Settings → Secrets and variables → Actions → **Variables** → New:
   `KVM_RUNNER` = `true`.
 
