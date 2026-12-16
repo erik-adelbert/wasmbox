@@ -1,3 +1,3 @@
 # Documents ownership. Enforcement is the signed-commit gate (harness/gate.sh): the agent
-# opens PRs under Erika's GitHub identity, so a GitHub "review" by her is impossible.
+# opens PRs under Erika's GitHub identity, so a GitHub "review" by him is impossible.
 * @erik-adelbert

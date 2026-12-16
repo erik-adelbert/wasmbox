@@ -1,4 +1,4 @@
-# Server-side guardrails for wasmbox. Applied by Erika from her host (design/erika.md §6).
+# Server-side guardrails for wasmbox. Applied by Erika from his host (design/erika.md §3).
 # The agent's token has no Administration permission, so it can't undo any of this.
 
 import {
@@ -32,7 +32,7 @@ resource "github_repository" "wasmbox" {
   }
 }
 
-# No bypass actors: Erika goes through PRs too; her authority is the commit signature.
+# No bypass actors: Erika goes through PRs too; his authority is the commit signature.
 resource "github_repository_ruleset" "main" {
   count       = var.enable_ruleset ? 1 : 0
   name        = "main"

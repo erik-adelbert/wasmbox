@@ -13,6 +13,6 @@ case "$path" in "$root"/*) rel="${path#"$root"/}" ;; /*) exit 0 ;; *) rel="$path
 
 if wb_is_protected "$rel" "$root/harness/protected.txt"; then
   jq -n --arg p "$rel" '{hookSpecificOutput:{hookEventName:"PreToolUse",permissionDecision:"ask",
-    permissionDecisionReason:("\($p) is a protected harness file. Changes need Erika: approve here, and the PR will also need her signed commit.")}}'
+    permissionDecisionReason:("\($p) is a protected harness file. Changes need Erika: approve here, and the PR will also need his signed commit.")}}'
 fi
 exit 0
