@@ -17,7 +17,7 @@ IMAGE     ?= wasmbox-dev:$(IMAGE_TAG)
 BASE      ?= $(shell git rev-parse -q --verify origin/main 2>/dev/null || true)
 RANGE     := $(if $(BASE),$(BASE)..HEAD,HEAD)
 
-INNER_TARGETS := check lint lint-shell lint-yaml lint-actions lint-docker lint-tf lint-c \
+INNER_TARGETS := check check-prepush lint lint-shell lint-yaml lint-actions lint-docker lint-tf lint-c \
                  secrets secrets-staged lock-verify commits test
 
 .PHONY: $(INNER_TARGETS) hooks lock image shell help
@@ -42,6 +42,15 @@ C_FILES  := $(shell git ls-files -co --exclude-standard '*.c' '*.h')
 
 check: lint secrets lock-verify commits test
 	@echo "== make check: OK"
+
+# The pre-push hook: everything in `check`, but a stale harness.lock only warns. Only Erika
+# may update the lock, so without this the agent could never push a protected-path change
+# for him to sign (issue #2). The merge stays blocked: CI runs the full `check`, and `gate`
+# requires his signed head commit. tests/harness/test_prepush.sh keeps the two lists in sync.
+check-prepush: lint secrets commits test
+	@harness/lock.sh verify || \
+	  echo "== WARNING: harness.lock is stale. Push allowed; CI 'check' and 'gate' block the merge until Erika's signed commit updates it." >&2
+	@echo "== make check-prepush: OK"
 
 lint: lint-shell lint-yaml lint-actions lint-docker lint-tf lint-c
 

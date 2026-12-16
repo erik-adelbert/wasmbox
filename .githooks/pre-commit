@@ -8,4 +8,7 @@ if command -v gitleaks >/dev/null 2>&1; then
 else
   make --no-print-directory secrets-staged
 fi
-"$root/harness/lock.sh" verify
+# A stale lock only warns: only Erika may update it, and CI's `check` and `gate` still block
+# the merge until his signed commit does (issue #2).
+"$root/harness/lock.sh" verify ||
+  echo "== WARNING: harness.lock is stale. Commit allowed; CI 'check' and 'gate' block the merge until Erika's signed commit updates it." >&2
