@@ -1,0 +1,27 @@
+# Syscall trace of the glibc iwasm under Unikraft, up to the exit crash.
+# Debug run on 2026-12-17: spike kernel config plus CONFIG_LIBSYSCALL_SHIM_STRACE=y,
+# iwasm built with WAMR SIMD on (spike.sh now turns it off). Banner, timestamps and registers removed.
+brk(0xffffffffffffffda, 0x0, ...) = Function not implemented (-38)
+brk(0xffffffffffffffda, 0x0, ...) = Function not implemented (-38)
+mmap(va:0x1000079000, 2816, PROT_READ|PROT_WRITE, MAP_PRIVATE|MAP_ANONYMOUS, fd:-1, 0) = va:0x1000079000
+set_tid_address(0x2, 0x1000308100, ...) = 0x2
+set_robust_list(0xffffffffffffffda, 0x18, ...) = Function not implemented (-38)
+rseq(0xffffffffffffffda, 0x20, ...) = Function not implemented (-38)
+prlimit64(0x0, 0x3, ...) = 0x0
+readlinkat(dirfd:-2, "/proc/self/exe", <out>buf:0x1000073cf0, 4096) = No such file or directory (-2)
+getrandom(0x8, 0x8, ...) = 0x8
+brk(0xffffffffffffffda, 0x0, ...) = Function not implemented (-38)
+mmap(va:0x100007a000, 1048576, PROT_READ|PROT_WRITE, MAP_PRIVATE|MAP_ANONYMOUS, fd:-1, 0) = va:0x100007a000
+mprotect(NULL, 20480, PROT_READ) = OK
+fstat(fd:0, <out>stat:{st_size=77540, st_mode=0100755, ...}) = OK
+read(fd:77540, <out>"\x00asm\x01\x00\x00\x00\x01\\x0E`\x03\x7F\x7F\x7F\x01\x7F`\x03\x7F~\x7F\x01"..., 77540) = 77540
+close(fd:0) = OK
+mmap(va:0x100017a000, 131072, PROT_NONE, MAP_PRIVATE|MAP_ANONYMOUS, fd:-1, 0) = va:0x100017a000
+mprotect(NULL, 131072, PROT_READ|PROT_WRITE) = OK
+fcntl(0x1, 0x3, ...) = 0x1
+hello from wasm
+writev(0x10, 0x100008d720, ...) = 0x10
+munmap(NULL) = OK
+CRIT: ESR_EL1: 0x0000000086000006
+CRIT: ELR_EL1: 0x0000000000000000
+CRIT: LR:      0x0000000000000000

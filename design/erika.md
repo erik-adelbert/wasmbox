@@ -125,8 +125,12 @@ Full instructions: [`design/pi-setup.md`](pi-setup.md) (Ubuntu Server 24.04, KVM
 - [X] Deny the pending requests for `unikraft.io` and `registry.terraform.io`. Neither is needed:
   `unikraft.io` was approved by mistake and its rule removed, and you run Terraform on the Mac.
   Claude re-sent both requests on 2026-12-16 while checking the network.
-- Others will show up as M1 starts (likely `github.com` downloads for kraftkit).
-  Claude will list each one here when it gets blocked.
+- [X] M1, 2026-12-17: deny `get.kraftkit.sh`, `manifests.kraftkit.sh` and `index.unikraft.io`.
+  Sources come from GitHub at pinned commits instead of kraftkit's package index.
+- [X] M1, 2026-12-17: approve `www.musl-libc.org` (`lib-musl` fetches musl 1.2.3 from it); deny
+  `sourceware.org` and `fossies.org` (Claude's probes). The spike's working path doesn't use
+  musl-libc.org yet (it uses Debian's musl); the native port will.
+- Claude will list any new host here when it gets blocked.
 
 ## 7. Your recurring role
 
