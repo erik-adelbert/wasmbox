@@ -58,6 +58,22 @@ net.ipv6.conf.default.disable_ipv6 = 1
 net.ipv6.conf.lo.disable_ipv6 = 0
 SYSCTL
 sysctl -p /etc/sysctl.d/89-wasmbox-noipv6.conf >/dev/null
+# The sysctl alone isn't enough: systemd-networkd re-enables IPv6 on the interfaces it
+# manages at every boot (netplan's default is IPv6 link-local + router advertisements).
+# Tell netplan not to, for every wired interface it already configures.
+for iface in $(networkctl list --no-legend 2>/dev/null | awk '$3 == "ether" {print $2}'); do
+  install -m 0600 /dev/stdin "/etc/netplan/60-wasmbox-noipv6-${iface}.yaml" <<NETPLAN
+network:
+  version: 2
+  ethernets:
+    ${iface}:
+      link-local: []
+      accept-ra: false
+NETPLAN
+  # Now too, without a reboot or a netplan apply (SSH runs over IPv4, so it isn't affected).
+  sysctl -qw "net.ipv6.conf.${iface}.disable_ipv6=1"
+done
+netplan generate
 
 say "2. SSH: keys only, no root, admin user from admin IP only"
 cat > /etc/ssh/sshd_config.d/10-wasmbox.conf <<EOF
