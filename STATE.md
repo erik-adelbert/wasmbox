@@ -1,34 +1,39 @@
 # STATE
 
-Last updated: 2026-12-16 by Claude.
+Last updated: 2026-12-17 by Claude.
 
 ## Now
 
-**Milestone 0 (harness)**: in place on GitHub, finishing touches and sign-off.
+**Milestone 0 (harness): complete.** Erika signed off all six items on 2026-12-16
+(`design/erika.md`, end of file). Follow-ups are open issues under the GitHub milestone "M0: Harness".
+**M1 (Unikraft + WAMR "hello") accepted by Erika on 2026-12-17**, as written in
+`design/milestones/README.md`. Starting with the research spike.
 
 - `main` is pushed and Erika's signing key is the trusted signer. The repo is **public**, with the
   `main` ruleset (Terraform), fork-PR approval required, and a fine-grained, repo-scoped token in
   the sandbox (expires in March 2027).
 - The Pi 4B runner `wasmbox-pi` is registered, hardened (`pi-check admin` 22/22 after the #3 fix and a reboot), and green on `kvm-smoke`.
 - Merged PRs: #1 Terraform provider pin; #3 Pi IPv6 kept off across boots, no site IPs in CI
-  output; #4 local hooks only warn on a stale lock (closes #2).
+  output; #4 local hooks only warn on a stale lock (closes #2); #5 and #6 docs (#6 is the
+  first agent PR shown auto-merged through the full pipeline); #7 he/him in protected files, the sign-off
+  demo of `gate` (red unsigned, green after Erika's signed commit).
 
 ## Blocked on Erika (see design/erika.md)
 
-- §6: deny the pending `unikraft.io` and `registry.terraform.io` network requests.
-- Milestone 0 sign-off items (`design/erika.md`, end of file).
+- Sign the `harness` PRs for the follow-ups below, as they come.
+- Network approvals for M1 hosts, listed in `design/erika.md` §6 as they get blocked.
+- Accept or edit M2–M4 when M1 nears completion.
 
 ## Next (agent)
 
-1. Milestones on GitHub, plus M0 follow-up issues:
-   - he/him for Erika in protected files (`.claude/hooks/guard-edit.sh`, `.github/CODEOWNERS`, `infra/github/`);
-   - the stop hook should treat a stale lock as a warning, like the git hooks (#4);
-   - the bash guard matches text, so it also blocks commands that only *mention* the lock or the hooks path;
-   - `vulnerability_alerts` is deprecated in the GitHub provider: move to `github_repository_vulnerability_alerts`;
-   - run `pi-check` inside `kvm-smoke`, so CI re-verifies the runner's hardening on every run.
-2. Demonstrate the remaining M0 sign-off items (commit-msg rejection, gitleaks rejection, guard log).
-3. M1 research spike: Unikraft (kraftkit) + WAMR on arm64 under QEMU TCG in the sandbox.
-   `unikraft.org` is approved; expect more hosts (kraftkit downloads).
+1. M0 follow-ups (milestone "M0: Harness"), all `harness` PRs:
+   - #8 the stop hook should only warn on a stale lock;
+   - #9 the bash guard blocks commands that only *mention* protected actions;
+   - #10 move off the deprecated `vulnerability_alerts` argument;
+   - #11 run `pi-check` inside `kvm-smoke`.
+2. M1: its GitHub milestone and issues, then the research spike, Unikraft (kraftkit) + WAMR
+   on arm64 under QEMU TCG in the sandbox. `unikraft.org` is approved; expect more hosts
+   (kraftkit downloads).
 
 ## Known facts / gotchas
 
@@ -55,3 +60,5 @@ Last updated: 2026-12-16 by Claude.
 - 2026-12-15: devcontainer for the toolchain; GitHub issues for tasks; auto-merge allowed for non-protected PRs; Pi 4B as KVM runner; repo **public** (rulesets unavailable on private Free); license **Apache-2.0**.
 - 2026-12-16: Pi runner on the ISP-box side of the double NAT, IPv6 off; Pi docs kept generic, site values in gitignored `infra/pi/site.env`.
 - 2026-12-16: `infra/pi/*` is protected. Local hooks only warn on a stale lock (#2, option 2); the server-side checks are unchanged.
+- 2026-12-16: Milestone 0 signed off by Erika (all six items).
+- 2026-12-17: M1 accepted by Erika as written.
