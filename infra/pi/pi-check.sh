@@ -5,7 +5,8 @@
 #                       (+ systemd sandbox checks when run inside a CI job, GITHUB_ACTIONS=true)
 #   sudo pi-check admin host-level checks (firewall, sshd, service drop-in), network, kernel
 #
-# Exit 0 only if every check passes.
+# Exit 0 only if every check passes. Output never contains site addresses: it ends up in
+# public CI logs.
 set -uo pipefail
 conf=/etc/wasmbox-pi.conf
 # shellcheck source=/dev/null
@@ -56,11 +57,11 @@ check  "site config present ($conf, written by harden.sh)" test -n "$ROUTER_IP"
 check  "DNS resolves (via router)"                     getent hosts github.com
 check  "HTTPS to github.com works"                     tcp github.com 443
 if [[ -n "$ROUTER_IP" ]]; then
-  refuse "router admin UI ($ROUTER_IP:80) is unreachable"  tcp "$ROUTER_IP" 80
-  refuse "router admin UI ($ROUTER_IP:443) is unreachable" tcp "$ROUTER_IP" 443
+  refuse "router admin UI (:80) is unreachable"         tcp "$ROUTER_IP" 80
+  refuse "router admin UI (:443) is unreachable"        tcp "$ROUTER_IP" 443
 fi
 if [[ -n "$ADMIN_IP" ]]; then
-  refuse "admin host ($ADMIN_IP:22) is unreachable"     tcp "$ADMIN_IP" 22
+  refuse "admin host (:22) is unreachable"              tcp "$ADMIN_IP" 22
 fi
 check  "IPv6 disabled on every interface"             ipv6_off_everywhere
 refuse "no global IPv6 address"                        bash -c 'ip -6 addr show scope global | grep -q inet6'

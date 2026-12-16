@@ -30,7 +30,7 @@ the license, then the Pi runner guide (`design/pi-setup.md`, `infra/pi/harden.sh
   exists. The guards also apply to the agent's own bootstrap work.
 - Docker in the sandbox runs the toolchain container as root (uid mapping), so `make check` writes nothing to the tree.
 - The repo is public: **no site-specific network details** (IPs, router models, ISP, usernames) in
-  committed files. They live in `infra/pi/site.env` on Erika's Mac (gitignored).
+  committed files, issues, PRs or CI output (Actions logs are public too). They live in `infra/pi/site.env` on Erika's Mac (gitignored).
 
 ## Decisions log
 
