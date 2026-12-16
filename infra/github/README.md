@@ -1,6 +1,6 @@
 # infra/github
 
-Repository settings and the `main` ruleset as code. **Applied by Erika from her host**, never
+Repository settings and the `main` ruleset as code. **Applied by Erika from his host**, never
 from the sandbox (the sandbox token deliberately lacks the Administration permission).
 
 ```bash
