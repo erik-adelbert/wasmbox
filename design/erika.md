@@ -90,7 +90,8 @@ Full instructions: [`design/pi-setup.md`](pi-setup.md) (Ubuntu Server 24.04, KVM
   Your addresses go in `infra/pi/site.env` on your Mac (`cp infra/pi/site.env.example infra/pi/site.env`).
   It's gitignored: **don't write them here**, this file is public.
 - [X] Hardening applied and `sudo pi-check admin` all ok (`pi-setup.md` §8).
-- [ ] Re-apply the hardening fixed in PR #3 (IPv6 stayed on at boot), then reboot and re-check.
+- [X] Re-apply the hardening fixed in PR #3 (IPv6 stayed on at boot), then reboot and re-check.
+  > result (2026-12-16): drop-in for `eth0` present, `pi-check admin`: 22 passed, 0 failed.
   Already done if this prints a file name and `0 failed` on the Pi:
   `ls /etc/netplan/60-wasmbox-noipv6-*.yaml && sudo pi-check admin | tail -1`.
   Otherwise, from the Mac, at the repo root on an up-to-date `main`:
