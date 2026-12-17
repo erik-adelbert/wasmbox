@@ -28,8 +28,6 @@ TCG, `-cpu cortex-a72`:
 
 ## Blocked on Erika (see design/erika.md)
 
-- Run `terraform init && terraform plan` in `infra/github` (#10, merged in #36): it should show
-  one import and no changes; then `apply`.
 - Network approvals for any new M1 host, listed in `design/erika.md` §6 when it gets blocked
   (2026-12-17: kraftkit and unikraft.io hosts denied, `www.musl-libc.org` approved,
   `sourceware.org` and `fossies.org` denied).
@@ -45,8 +43,9 @@ TCG, `-cpu cortex-a72`:
    2 x limit + 1.5 x module + 17 x code + 32 MiB, measured; QEMU peak RSS on the Pi is about
    2 x limit + 55 MiB) and the run I/O security corpus (`tests/security/runio/`, #52) are done.
    #40 done (#55): ADR 0005 accepted (`--cpu-ms` from the host for every run; `--fuel`, WAMR
-   metering, in a separate fuel kernel because metering costs 8 to 15% on the Pi). #41: a write
-   past `--max-output` stops the module (status `output-limit`); `--timeout` covers sleeping.
+   metering, in a separate fuel kernel because metering costs 8 to 15% on the Pi). #41 done (#57):
+   a write past `--max-output` stops the module (status `output-limit`); `--timeout` covers
+   sleeping; host memory follows the cap, not the flood (checked for QEMU too on the Pi).
    Next, in issue order: WASI grants (#42), cold start (#43), pooling ADR 0006 (#44),
    baselines (#45).
 2. M1: the product build lives in `unikernel/` (#15, done): `make m1-build`/`m1-run`/`m1-test`,
