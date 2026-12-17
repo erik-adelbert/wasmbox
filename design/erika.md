@@ -132,6 +132,15 @@ Full instructions: [`design/pi-setup.md`](pi-setup.md) (Ubuntu Server 24.04, KVM
   musl-libc.org yet (it uses Debian's musl); the native port will.
 - Claude will list any new host here when it gets blocked.
 
+## 6b. Pi runner: QEMU for the M1 KVM boot
+
+- [ ] Check that QEMU is on the Pi (`design/pi-setup.md` §2 installs `qemu-system-arm`):
+  ```bash
+  qemu-system-aarch64 --version
+  ```
+  If it's missing, run `sudo apt-get install -y qemu-system-arm`. The `kvm` job of the `m1-native`
+  workflow needs it, and fails at "Check QEMU on the runner" without it (not a required check).
+
 ## 7. Your recurring role
 
 - Sign PRs labeled `harness`. Claude pushes them with a stale `harness.lock` (the hooks only warn),
