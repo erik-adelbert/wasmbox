@@ -241,8 +241,11 @@ def run(opts, module, argv):
                 stdin = open(opts.stdin, "rb")
             old = os.umask(0o077)
             try:
-                wbio.build_input(os.path.join(tmp, "in.img"), module,
-                                 [os.path.basename(module)] + argv, opts.env, stdin)
+                if opts.input_disk:  # test-only: a crafted disk, as is
+                    shutil.copyfile(opts.input_disk, os.path.join(tmp, "in.img"))
+                else:
+                    wbio.build_input(os.path.join(tmp, "in.img"), module,
+                                     [os.path.basename(module)] + argv, opts.env, stdin)
                 out_size = wbio.make_output(os.path.join(tmp, "out.img"), opts.max_output)
                 rootfs = opts.rootfs
                 if not rootfs:
@@ -281,6 +284,9 @@ def run(opts, module, argv):
             rss = resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss
             result["qemu_peak_rss_kib"] = rss // 1024 if sys.platform == "darwin" else rss
         out = wbio.parse_output(os.path.join(tmp, "out.img"), out_size)
+        if opts.input_disk:
+            with open(opts.input_disk, "rb") as a, open(os.path.join(tmp, "in.img"), "rb") as b:
+                result["input_disk_unchanged"] = a.read() == b.read()
     # The guest's cap can exceed the request by up to 511 bytes: trim to the request.
     room = opts.max_output
     stdout = bytes(out.stdout[:room])
@@ -320,6 +326,8 @@ def main():
     r.add_argument("--max-output", type=int, default=1 << 20)
     r.add_argument("--memory", type=parse_size, default="64M")
     r.add_argument("--guest-ram", type=int, help=argparse.SUPPRESS)  # MiB, for measurements
+    # Test-only (tests/security/runio): boot on this input disk as is; MODULE still sizes RAM.
+    r.add_argument("--input-disk", help=argparse.SUPPRESS)
     r.add_argument("--json")
     r.add_argument("--console")
     r.add_argument("--accel", choices=["kvm", "tcg"], default=os.environ.get("WASMBOX_ACCEL"))

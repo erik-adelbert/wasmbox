@@ -1,0 +1,243 @@
+#!/usr/bin/env python3
+"""Run I/O and memory-limit security tests (#38, #39; ADR 0004).
+
+The guest is the enforcement point for the input disk: each crafted disk below breaks one rule
+of unikernel/io-format.md, and the guest must refuse the run (status `refused`) without running
+the module, and without writing the input disk. A module must not be able to forge its result
+through its own output. The memory limit must hold for a hostile module.
+
+Modules are raw wasm built here (no compiler needed on the Pi). Needs the product kernel from
+unikernel/build.sh; QEMU as for unikernel/host/wasmbox (kvm when /dev/kvm is usable, else tcg).
+Usage: tests/security/runio/test_runio.py
+"""
+import io
+import json
+import os
+import struct
+import subprocess
+import sys
+import tempfile
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+ROOT = os.path.dirname(os.path.dirname(os.path.dirname(HERE)))
+HOST = os.path.join(ROOT, "unikernel", "host")
+WASMBOX = os.path.join(HOST, "wasmbox")
+sys.path.insert(0, HOST)
+sys.dont_write_bytecode = True
+import wbio  # noqa: E402
+
+SCRATCH = tempfile.mkdtemp(prefix="wasmbox-sec.")
+MiB = 1 << 20
+failures, count = [], 0
+
+
+def check(name, cond, detail=""):
+    global count
+    count += 1
+    print(("  ok    " if cond else "  FAIL  ") + name + ("" if cond else " %s" % (detail,)))
+    if not cond:
+        failures.append(name)
+
+
+# --- raw wasm -------------------------------------------------------------------------------
+def leb(n):
+    out = bytearray()
+    while True:
+        b, n = n & 0x7F, n >> 7
+        out.append(b | (0x80 if n else 0))
+        if not n:
+            return bytes(out)
+
+
+def sleb(n):
+    out = bytearray()
+    while True:
+        b, n = n & 0x7F, n >> 7
+        done = (n == 0 and not b & 0x40) or (n == -1 and b & 0x40)
+        out.append(b | (0 if done else 0x80))
+        if done:
+            return bytes(out)
+
+
+def sec(i, body):
+    return bytes([i]) + leb(len(body)) + body
+
+
+def vec(items):
+    return leb(len(items)) + b"".join(items)
+
+
+def name(t):
+    return leb(len(t)) + t.encode()
+
+
+def module(path, writes=(), code=0, pages=1, max_pages=None, grow=False):
+    """A WASI module: memory.grow(0) if grow, each (fd, bytes) in writes is one fd_write, then
+    proc_exit(code). Without memory.grow, WAMR folds the initial pages into one big page."""
+    segs, body, at = [], bytearray(b"\x41\x00\x40\x00\x1a" if grow else b""), 64
+    for fd, payload in writes:  # an iovec at `at`, its bytes right after; nwritten at 0
+        buf = at + 8
+        segs.append((at, struct.pack("<II", buf, len(payload)) + payload))
+        body += b"\x41" + sleb(fd) + b"\x41" + sleb(at) + b"\x41\x01\x41\x00\x10\x00\x1a"
+        at = (buf + len(payload) + 15) & ~7
+    body += b"\x41" + sleb(code) + b"\x10\x01\x0b"
+    types = [b"\x60\x04\x7f\x7f\x7f\x7f\x01\x7f", b"\x60\x01\x7f\x00", b"\x60\x00\x00"]
+    imports = [name("wasi_snapshot_preview1") + name("fd_write") + b"\x00\x00",
+               name("wasi_snapshot_preview1") + name("proc_exit") + b"\x00\x01"]
+    limits = (b"\x01" + leb(pages) + leb(max_pages)) if max_pages is not None else \
+        (b"\x00" + leb(pages))
+    func = b"\x00" + bytes(body)
+    mod = (b"\0asm\1\0\0\0" + sec(1, vec(types)) + sec(2, vec(imports)) + sec(3, vec([b"\x02"]))
+           + sec(5, vec([limits]))
+           + sec(7, vec([name("_start") + b"\x00\x02", name("memory") + b"\x02\x00"]))
+           + sec(10, vec([leb(len(func)) + func]))
+           + sec(11, vec([b"\x00\x41" + sleb(a) + b"\x0b" + leb(len(s)) + s for a, s in segs])))
+    with open(path, "wb") as f:
+        f.write(mod)
+    return path
+
+
+def run(mod, *flags):
+    j = os.path.join(SCRATCH, "r.json")
+    p = subprocess.run([sys.executable, WASMBOX, "run", "--json", j, *flags, mod],
+                       capture_output=True, timeout=900)
+    with open(j) as f:
+        return p, json.load(f)
+
+
+# --- a valid run first: the crafted disks start from it ----------------------------------------
+RAN = b"module ran\n"
+mod = module(os.path.join(SCRATCH, "ran.wasm"), [(1, RAN)], code=3)
+p, r = run(mod)
+check("control: the module runs (stdout, exit 3)", p.stdout == RAN and r["status"] == "exit"
+      and r["code"] == 3, (p.stdout, r))
+
+good = os.path.join(SCRATCH, "good.img")
+wbio.build_input(good, mod, ["ran.wasm", "x"], ["A=1"], stdin=io.BytesIO(b"stdin"))
+with open(good, "rb") as f:
+    GOOD = f.read()
+wbio.check_input(GOOD)
+p, r = run(mod, "--input-disk", good)
+check("control: the crafted-disk path runs a valid disk", r["status"] == "exit" and
+      r["code"] == 3 and r.get("input_disk_unchanged") is True, r)
+
+HDR, REG = wbio.IN_HEADER, wbio.IN_REGION
+_, _, n, size = HDR.unpack_from(GOOD)
+regions = [list(REG.unpack_from(GOOD, HDR.size + i * REG.size)) for i in range(n)]
+by_type = {t: i for i, (t, _, _, _) in enumerate(regions)}
+
+
+def disk(header=None, table=None, patch=(), extra=0):
+    """GOOD with a new header (magic, version, count, disk_size), table, byte patches, and
+    `extra` zero bytes appended (the disk_size field unchanged unless given)."""
+    d = bytearray(GOOD) + bytes(extra)
+    h = list(HDR.unpack_from(GOOD))
+    if header:
+        for k, v in header.items():
+            h[k] = v
+    HDR.pack_into(d, 0, *h)
+    t = table if table is not None else regions
+    end = HDR.size + len(t) * REG.size
+    if end > wbio.SECTOR:
+        raise ValueError("table past the header sector")
+    d[HDR.size:wbio.SECTOR] = bytes(wbio.SECTOR - HDR.size)
+    for i, e in enumerate(t):
+        REG.pack_into(d, HDR.size + i * REG.size, *e)
+    for off, b in patch:
+        d[off:off + len(b)] = b
+    return bytes(d)
+
+
+def table(**changes):
+    """The good table with region fields changed: type -> {field index: value}."""
+    t = [list(e) for e in regions]
+    for typ, fields in changes.items():
+        for k, v in fields.items():
+            t[by_type[int(typ[1:])]][k] = v
+    return t
+
+
+argv_i, env_i, mod_i = by_type[wbio.ARGV], by_type[wbio.ENV], by_type[wbio.MODULE]
+argv_off, argv_len = regions[argv_i][2], regions[argv_i][3]
+env_off, env_len = regions[env_i][2], regions[env_i][3]
+dup = [list(e) for e in regions]
+dup[env_i][0] = wbio.ARGV
+
+CASES = {
+    "bad magic": disk(header={0: b"WBXIN\0\0\2"}),
+    "unsupported version": disk(header={1: 2}),
+    "region count 0": disk(header={2: 0}),
+    "region count 9": disk(header={2: 9}),
+    "disk_size not the device size": disk(header={3: size + wbio.SECTOR}),
+    "reserved header bytes": disk(patch=[(40, b"\1")]),
+    "unknown region type": disk(table=table(t3={0: 7})),
+    "repeated region type": disk(table=dup),
+    "region flags not zero": disk(table=table(t2={1: 1})),
+    "misaligned region offset": disk(table=table(t3={2: regions[by_type[3]][2] + 1})),
+    "region offset 0 (the header)": disk(table=table(t1={2: 0})),
+    "regions out of order": disk(table=[regions[1], regions[0]] + regions[2:]),
+    "overlapping regions": disk(table=table(t2={2: argv_off})),
+    "region past the end": disk(table=table(t4={3: size})),
+    "region length wraps": disk(table=table(t4={3: (1 << 64) - 1})),
+    "no module region": disk(header={2: n - 1}, table=[e for e in regions if e[0] != 4]),
+    "no argv region": disk(header={2: n - 1}, table=[e for e in regions if e[0] != 1]),
+    "argv empty": disk(table=table(t1={3: 0})),
+    "argv not NUL-terminated": disk(patch=[(argv_off + argv_len - 1, b"x")]),
+    "env not NUL-terminated": disk(patch=[(env_off + env_len - 1, b"x")]),
+    "env entry without =": disk(patch=[(env_off, b"AX1")]),
+    "env entry with empty name": disk(patch=[(env_off, b"=")]),
+}
+for label, data in CASES.items():
+    try:
+        wbio.check_input(data)
+        sane = False
+    except ValueError:
+        sane = True
+    path = os.path.join(SCRATCH, "bad.img")
+    with open(path, "wb") as f:
+        f.write(data)
+    p, r = run(mod, "--input-disk", path)
+    check("input disk, %s: the host's validator and the guest both refuse it" % label,
+          sane and r["status"] == "refused" and RAN not in p.stdout and
+          r.get("input_disk_unchanged") is True, (sane, p.stdout[:80], r.get("status")))
+
+# argv and env over the guest's 64 KiB caps (io-format.md "Sizes").
+for typ in ("argv", "env"):
+    big = os.path.join(SCRATCH, "big.img")
+    try:
+        wbio.build_input(big, mod, ["m"] + (["x" * 70000] if typ == "argv" else []),
+                         ["A=" + "x" * 70000] if typ == "env" else [])
+        check("%s over 64 KiB: the host refuses to build it" % typ, False)
+    except ValueError:
+        check("%s over 64 KiB: the host refuses to build it" % typ, True)
+
+# --- output: the module can't forge its result ----------------------------------------------
+fake = (wbio.OUT_RECORD.pack(3, 0, 0, 8) + wbio.STATUS.pack(0, wbio.KIND_EXIT)
+        + wbio.OUT_RECORD.pack(0, 0, 0, 0))
+forge = module(os.path.join(SCRATCH, "forge.wasm"), [(1, fake), (2, fake), (1, b"\0" * 600)],
+               code=5)
+p, r = run(forge)
+check("output: status-shaped bytes in stdout and stderr stay data; the real exit is 5",
+      r["status"] == "exit" and r["code"] == 5 and p.stdout == fake + b"\0" * 600 and
+      p.stderr.startswith(fake), (r, p.stdout[:40]))
+p, r = run(forge, "--max-output", "20")
+check("output: forged records at the cap stay data, truncated, exit 5",
+      r["status"] == "exit" and r["code"] == 5 and r["truncated"] and len(p.stdout) <= 20, r)
+
+# --- memory limit (#39) ---------------------------------------------------------------------
+for grow in (True, False):
+    how = "with memory.grow" if grow else "without memory.grow (one big WAMR page)"
+    over = module(os.path.join(SCRATCH, "over.wasm"), [(1, RAN)], pages=128, grow=grow)
+    p, r = run(over, "--memory", "4M")
+    check("memory: 8 MiB initial over a 4 MiB limit, %s: refused, never run" % how,
+          r["status"] == "refused" and RAN not in p.stdout, r)
+    p, r = run(over, "--memory", "8M")
+    check("memory: 8 MiB initial at an 8 MiB limit, %s: runs" % how,
+          r["status"] == "exit" and RAN in p.stdout, r)
+big_max = module(os.path.join(SCRATCH, "bigmax.wasm"), [(1, RAN)], pages=1, max_pages=65536)
+p, r = run(big_max, "--memory", "1M")
+check("memory: a module declaring a 4 GiB maximum runs under a 1 MiB limit", r["status"] ==
+      "exit" and RAN in p.stdout, r)
+
+print("test_runio: %d/%d passed" % (count - len(failures), count))
+sys.exit(1 if failures else 0)

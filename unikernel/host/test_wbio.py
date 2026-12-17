@@ -142,7 +142,8 @@ class Rootfs(Tmp):
     def test_rootfs_is_mount_points_only(self):
         p = self.path("r.cpio")
         wbio.write_rootfs(p)
-        data = open(p, "rb").read()
+        with open(p, "rb") as f:
+            data = f.read()
         self.assertEqual(data[:6], b"070701")
         self.assertIn(b"dev\0", data)
         self.assertIn(b"tmp\0", data)
