@@ -144,6 +144,9 @@ Full instructions: [`design/pi-setup.md`](pi-setup.md) (Ubuntu Server 24.04, KVM
   ```
   `--allow-empty` covers a PR whose lock is already current.
 - Accept or reject ADRs in `design/adr/` (status `proposed` → `accepted`).
+- [ ] ADR 0002 (2026-12-17): embed WAMR as a native Unikraft application, not through the
+  elfloader. Evidence: `design/research/m1-spike/`. Accept by changing its status, or comment on
+  the PR.
 - Accept or edit the milestone drafts in `design/milestones/README.md` (M1–M4 are proposals).
 - Answer issues labeled `needs-erika`.
 - `STATE.md` is always the current status.
