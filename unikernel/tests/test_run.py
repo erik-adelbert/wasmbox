@@ -170,7 +170,7 @@ def leb(n):
             return bytes(out)
 
 
-def wasm(path, table=None, memory=True, code=b""):
+def wasm(path, table=None, memory=True, code=b"", pages=1):
     """A minimal module: _start runs `code`; optional funcref table (min entries), one page of
     exported memory unless memory=False."""
     def sec(i, body):
@@ -187,7 +187,7 @@ def wasm(path, table=None, memory=True, code=b""):
     if table is not None:
         secs += sec(4, vec([b"\x70\0" + leb(table)]))
     if memory:
-        secs += sec(5, vec([b"\0\1"]))
+        secs += sec(5, vec([b"\0" + leb(pages)]))
         exports.append(name("memory") + b"\2\0")
     body = b"\0" + code + b"\x0b"
     secs += sec(7, vec(exports)) + sec(10, vec([leb(len(body)) + body]))
@@ -224,7 +224,7 @@ check("memory: limit just over 1 MiB (17 pages)", r["code"] == 1 and b"expected 
 
 p, r = run("mem_init8m.wasm", "0", flags=["--memory", "4M"])
 check("memory: initial memory over the limit: refused by the guest's check", r["status"] ==
-      "refused" and p.returncode == 126 and "128 pages initial, limit 64" in
+      "refused" and p.returncode == 126 and "8192 KiB initial, 8192 KiB maximum, limit 4096 KiB" in
       r.get("console_tail", ""), r)
 p, r = run("mem_init8m.wasm", str(8 * MiB), flags=["--memory", "8M"])
 check("memory: initial memory at the limit: runs", r["code"] == 0 and
@@ -246,6 +246,14 @@ check("memory 64 MiB: unbounded grow (16 MiB steps) refused, clean exit", r["cod
 p, r = run("mem_limit.wasm", str(64 * MiB), flags=["--memory", "64M", "--guest-ram", "100"])
 check("memory: guest RAM short of the limit: clean refusal, no crash", r["status"] == "exit"
       and r["code"] == 1, (p.stdout[-200:], r))
+
+# No memory.grow in the module: WAMR folds its initial pages into one big page. The limit
+# still holds, in bytes.
+p, r = run(wasm(os.path.join(SCRATCH, "bigpage.wasm"), pages=128), flags=["--memory", "4M"])
+check("memory: no memory.grow, 8 MiB initial (one 8 MiB WAMR page) over a 4 MiB limit: "
+      "refused", r["status"] == "refused" and "8192 KiB initial" in r.get("console_tail", ""), r)
+p, r = run(wasm(os.path.join(SCRATCH, "bigpage_ok.wasm"), pages=64), flags=["--memory", "4M"])
+check("memory: no memory.grow, 4 MiB initial at a 4 MiB limit: runs", r["status"] == "exit", r)
 
 # Module-controlled allocations outside linear memory: bounded by guest RAM, failing cleanly.
 p, r = run(wasm(os.path.join(SCRATCH, "table.wasm"), table=1 << 25), flags=["--memory", "1M"])
