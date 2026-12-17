@@ -7,6 +7,7 @@
 #   tight    test-only variant: WAMR's native stack bound is set 2 KiB below the caller
 #   wxprobe  test-only: tests/security/wx/wxprobe.c in place of main.c, same config (W^X tests)
 #   fuel     product plus WAMR's instruction metering: wasmbox run --fuel uses it (ADR 0005)
+#   quiet    bench-only (#43): product without the boot banner
 # Work dir: $WASMBOX_WORK (default ~/.cache/wasmbox/unikernel, outside the repo so make check
 #   doesn't lint the fetched sources): sources, builds, and out/ with
 #   out/<variant>/wasmbox_qemu-arm64, out/hello.wasm and out/hello.cpio.
@@ -22,7 +23,7 @@ if [[ "${1:-}" != --inside ]]; then
   case "$(uname -m)" in arm64 | aarch64) ;; *) echo "arm64 hosts only" >&2; exit 1 ;; esac
   variants="${*:-product}"
   for v in $variants; do
-    case "$v" in product | tight | wxprobe | fuel) ;; *) echo "unknown variant: $v" >&2; exit 2 ;; esac
+    case "$v" in product | tight | wxprobe | fuel | quiet) ;; *) echo "unknown variant: $v" >&2; exit 2 ;; esac
   done
   work="${WASMBOX_WORK:-${XDG_CACHE_HOME:-$HOME/.cache}/wasmbox/unikernel}"
   mkdir -p "$work/dl"
@@ -88,6 +89,8 @@ build() { # build <variant>
   cp /u/app/* "$app/"
   [[ "$v" != wxprobe ]] || cp /s/wxprobe.c "$app/main.c"   # the W^X probe replaces the loader
   cp /u/defconfig "$app/.config"
+  # quiet: no boot banner, about 400 characters, each a trap to QEMU under KVM (#43).
+  [[ "$v" != quiet ]] || echo "CONFIG_LIBUKBOOT_BANNER_NONE=y" >> "$app/.config"
   cp "$W/dl/$MUSL_TGZ" "$out/libmusl/"   # checked on the host; lib-musl skips its download
   uk() {
     make -C "$W/src/unikraft" A="$app" L="$W/src/libs/musl" O="$out" APPWAMR_WAMR="$W/src/wamr" \
