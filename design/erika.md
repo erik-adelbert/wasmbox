@@ -137,6 +137,13 @@ Full instructions: [`design/pi-setup.md`](pi-setup.md) (Ubuntu Server 24.04, KVM
   sbx policy ls claude-wasmbox --wide | grep musl-libc
   sbx policy rm network --sandbox claude-wasmbox --resource www.musl-libc.org
   ```
+- [ ] M2, 2026-12-17: deny the pending request for `cdn.kernel.org`. It was Claude's probe for
+  #45's baselines, and isn't needed: Firecracker's guest kernel comes from Firecracker's own
+  artifacts (pinned by sha256).
+  ```bash
+  sbx policy approval ls          # sandbox claude-wasmbox, host cdn.kernel.org
+  sbx policy approval respond <approval-id> --option <deny-option-id>
+  ```
 - Claude will list any new host here when it gets blocked.
 
 ## 6b. Pi runner: QEMU for the M1 KVM boot
@@ -147,6 +154,40 @@ Full instructions: [`design/pi-setup.md`](pi-setup.md) (Ubuntu Server 24.04, KVM
   ```
   If it's missing, run `sudo apt-get install -y qemu-system-arm`. The `kvm` job of the `m1-native`
   workflow needs it, and fails at "Check QEMU on the runner" without it (not a required check).
+
+## 6c. Pi runner: rootless Podman for the M2 baselines (#45)
+
+#45 compares WasmBox against wasmtime in a container, wasmtime under gVisor, and Firecracker.
+
+**What the runner needs, and what it doesn't:**
+- **No new network rules.** The Pi already allows HTTPS out. Every baseline (wasmtime, gVisor's
+  `runsc`, Firecracker and its guest kernel and rootfs) is fetched by CI, pinned by version and
+  checksum.
+- **No new rights for Firecracker.** It runs as the runner with `/dev/kvm`, which the `kvm` group
+  already gives.
+- **Rootless Podman, for the two container baselines.** `design/pi-setup.md` §5 kept Docker off
+  the Pi: membership of the `docker` group amounts to root. Rootless Podman needs no group and no
+  daemon. The runner gets no new rights beyond its own user namespace, and `pi-check.sh`'s group
+  check still passes. The container image comes from CI as an OCI archive (`podman load`), so the
+  Pi pulls from no registry.
+
+- [ ] On the Pi, as your admin user:
+  ```bash
+  sudo apt-get update && sudo apt-get install -y podman uidmap
+  grep '^runner:' /etc/subuid /etc/subgid    # both must print a range
+  sudo loginctl enable-linger runner          # gives the runner /run/user/<uid> without a login
+  sudo -iu runner bash -c 'export XDG_RUNTIME_DIR=/run/user/$(id -u); \
+    podman info --format "rootless={{.Host.Security.Rootless}}"; \
+    podman unshare true && echo userns-ok'
+  ```
+  - **If `grep` prints nothing:** run
+    `sudo usermod --add-subuids 200000-265535 --add-subgids 200000-265535 runner`.
+  - **If `podman unshare` fails:** paste the error here. Ubuntu 24.04 restricts unprivileged
+    user namespaces through AppArmor. Claude will propose the narrowest fix, a profile for
+    podman alone, rather than turning the restriction off.
+- [ ] Then tell Claude. A bench PR adds the baselines to the `bench` job (a `harness` PR,
+  pushed by you because it changes the workflow). Firecracker on the Pi 4's GICv2 is not
+  officially supported; if it doesn't boot, the PR says so with the evidence.
 
 ## 7. Your recurring role
 
@@ -166,6 +207,12 @@ Full instructions: [`design/pi-setup.md`](pi-setup.md) (Ubuntu Server 24.04, KVM
 - [X] ADR 0003 (2026-12-17): WAMR execution mode. Fast interpreter for M1, no JIT in the guest,
   AOT only after Pi measurements and with W^X. Accept by changing its status (or tell Claude), or
   comment on the PR.
+- [ ] ADR 0007 (2026-12-17): WASI capability grants. It sets an import allowlist, and directories
+  are copied in and copied out. All three steps are built and merged (#59, #61, #63). Accept by
+  changing its status.
+- [ ] ADR 0006 (2026-12-17, PR #67): cold start through a pool of paused, unbooted QEMUs (#44).
+  #43 already met M2's bar, so the question is whether to build the pool now. Accept by
+  changing its status, or answer on #44.
 - Accept or edit the milestone drafts in `design/milestones/README.md` (M1–M4 are proposals).
 - Answer issues labeled `needs-erika`.
 - `STATE.md` is always the current status.
