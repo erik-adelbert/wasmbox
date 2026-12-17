@@ -60,7 +60,8 @@ TCG, `-cpu cortex-a72`:
 - **W^X needs paging** (`LIBUKVMEM`, `LIBPOSIX_MMAP`, `ENFORCE_W_XOR_X`, on since #24). With
   paging, anonymous memory is allocated on first touch, so running out of RAM crashes the guest
   instead of failing `mmap()`: `unikernel/app/uk_memmap.c` maps linear memory with `MAP_POPULATE`;
-  the Unikraft heap itself is still demand-paged (#28). An exec from
+  the Unikraft heap is demand-paged over the same frames, so 16 MiB stays free for it and WAMR's
+  host allocations are checked against free RAM (`uk_malloc.c`, #28). An exec from
   heap memory is stopped only by a `ukvmem` assertion: keep `LIBUKDEBUG_ENABLE_ASSERT`.
 - `unikernel/run.sh` exits with the module's status (125 on a WAMR exception or a guest crash,
   124 on timeout);

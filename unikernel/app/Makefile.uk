@@ -16,17 +16,20 @@ APPWAMR_CFLAGS-y += -Wno-unused-parameter -Wno-sign-compare -Wno-unused-variable
 
 # WAMR's mmap layer is replaced by uk_memmap.c: populated, never-executable mappings (#24).
 # (Unikraft's mremap() is a stub, N7: uk_memmap.c copies instead.)
-APPWAMR_SRCS-y := $(filter-out %/posix_memmap.c,$(APPWAMR_SRCS-y))
+# Its host allocator by uk_malloc.c: requests checked against free RAM (#28).
+APPWAMR_SRCS-y := $(filter-out %/posix_memmap.c %/posix_malloc.c,$(APPWAMR_SRCS-y))
 
 # Our own code: no warnings allowed.
 APPWAMR_SRCS-y += $(APPWAMR_BASE)/main.c
 APPWAMR_SRCS-y += $(APPWAMR_BASE)/uk_platform.c
 APPWAMR_SRCS-y += $(APPWAMR_BASE)/uk_memmap.c
+APPWAMR_SRCS-y += $(APPWAMR_BASE)/uk_malloc.c
 # The -Wno-* above reach our files too, and a specific -Wno-x beats -Wall: turn them back on.
 OUR_WARNINGS := -Wall -Wextra -Werror -Wunused-parameter -Wsign-compare -Wunused-variable
 APPWAMR_MAIN_FLAGS-y += $(OUR_WARNINGS)
 APPWAMR_UK_PLATFORM_FLAGS-y += $(OUR_WARNINGS)
 APPWAMR_UK_MEMMAP_FLAGS-y += $(OUR_WARNINGS)
+APPWAMR_UK_MALLOC_FLAGS-y += $(OUR_WARNINGS)
 
 # Test builds only (the "tight" kernel): honoured only as a make command-line variable.
 # build.sh also clears MAKEFLAGS, so neither the environment nor MAKEFLAGS can set it.
