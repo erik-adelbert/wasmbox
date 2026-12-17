@@ -15,6 +15,7 @@ import secrets
 import shutil
 import stat
 import struct
+import sys
 import tempfile
 
 SECTOR = 512
@@ -472,7 +473,7 @@ class Output:
             self.status, len(self.stdout), len(self.stderr), self.truncated, self.error)
 
 
-def parse_output(path, size):
+def parse_output(path, size, stream_cap=None):
     """Parse the output disk at `path`, of the size the host created (`size`, a multiple of
     512): bytes beyond it are ignored. Raises only for a bad `size` (a host bug), never for
     malformed content."""
@@ -484,7 +485,10 @@ def parse_output(path, size):
         data = mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) if os.fstat(
             f.fileno()).st_size else b""
     end = min(len(data), size)
-    cap = max(end - STATUS_RESERVE, 0)  # stdout/stderr records end at or before this
+    cap = max(end - STATUS_RESERVE, 0)  # records end at or before this
+    # stdout/stderr records end at or before this: the guest's -o, when given (the disk is
+    # larger by the copy-out room).
+    scap = cap if stream_cap is None else min(cap, stream_cap)
     pos = 0
     while True:
         if end - pos < OUT_RECORD.size:
@@ -500,7 +504,7 @@ def parse_output(path, size):
             res.error = "malformed record header at %d" % at
             return res
         if typ in (OUT_STDOUT, OUT_STDERR):
-            if flags or length == 0 or length > MAX_RECORD or length > cap - min(pos, cap):
+            if flags or length == 0 or length > MAX_RECORD or length > scap - min(pos, scap):
                 res.error = "bad %s record at %d" % ("stdout" if typ == 1 else "stderr", at)
                 return res
             (res.stdout if typ == OUT_STDOUT else res.stderr).extend(data[pos:pos + length])
@@ -516,6 +520,12 @@ def parse_output(path, size):
             if flags & TREE_SKIP:
                 t["skip"] = COPY_SKIP.unpack_from(data, pos)
             else:
+                # The guest's records are whole chunks but a grant's last: no more after a
+                # short one (a compromised guest's 1-byte records would cost the host a span
+                # each).
+                if t["spans"] and t["spans"][-1][1] != COPY_OUT_CHUNK:
+                    res.error = "tree record after a grant's last at %d" % at
+                    return res
                 t["spans"].append((pos, length))
             pos += length
             continue
@@ -584,7 +594,9 @@ def _extract(rd, top, limit):
             raise GrantError("bad name")
         name = name[:-1]
         if name == b"TRAILER!!!":
-            if mode or size or rd.left:
+            if mode:
+                raise GrantError("a file named TRAILER!!! (the archive format reserves it)")
+            if size or rd.left:
                 raise GrantError("data after the trailer")
             return entries, total
         parts = name.split(b"/")
@@ -615,19 +627,61 @@ def _extract(rd, top, limit):
         try:
             left = size
             while left:
-                b = rd.read(min(left, 1 << 20))
-                os.write(fd, b)
+                b = memoryview(rd.read(min(left, 1 << 20)))
                 left -= len(b)
+                while b:
+                    b = b[os.write(fd, b):]
         finally:
             os.close(fd)
         rd.read(-size % 4)
+
+
+def _rmtree(path):
+    """Remove a tree, also where it has read-only directories (copy-in accepts them): those are
+    made writable through descriptors opened O_NOFOLLOW, never through a symlink. Returns True
+    if it is gone."""
+    try:
+        shutil.rmtree(path)
+    except OSError:
+        for dirpath, dirnames, _ in os.walk(path):
+            for d in [dirpath] + [os.path.join(dirpath, n) for n in dirnames]:
+                try:
+                    fd = os.open(d, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+                except OSError:
+                    continue
+                try:
+                    os.fchmod(fd, 0o700)
+                except OSError:
+                    pass
+                finally:
+                    os.close(fd)
+        shutil.rmtree(path, ignore_errors=True)
+    return not os.path.lexists(path)
+
+
+def swap_ok(host_dir):
+    """Why copy_back couldn't swap host_dir in, checked before the run (None if it can): its
+    parent must be writable, the same filesystem (a mount point can't be renamed), and the
+    staging names must fit."""
+    host_dir = os.path.abspath(host_dir)
+    parent, base = os.path.split(host_dir)
+    if not base:
+        return "/ can't be a read-write grant"
+    if len(os.fsencode(base)) > 200:
+        return "a name over 200 bytes (the staging names wouldn't fit)"
+    if not os.access(parent, os.W_OK | os.X_OK):
+        return "%s isn't writable (the grant is swapped in from beside it)" % parent
+    if os.stat(parent).st_dev != os.stat(host_dir).st_dev:
+        return "a mount point (it can't be swapped)"
+    return None
 
 
 def copy_back(disk, spans, host_dir, limit):
     """Replace host_dir's contents with the grant's archive (its tree records' spans on the
     output disk at `disk`): extracted and checked in a fresh sibling directory first; then two
     renames put it in place, and the old tree goes. Raises GrantError, leaving host_dir as it
-    was, if anything is refused. Returns (entries, bytes)."""
+    was, if anything is refused; if host_dir can't be put back after a failed swap, the error
+    names where it is. Returns (entries, bytes)."""
     host_dir = os.path.abspath(host_dir)
     st = os.lstat(host_dir)
     if not stat.S_ISDIR(st.st_mode):
@@ -637,6 +691,8 @@ def copy_back(disk, spans, host_dir, limit):
         staging = tempfile.mkdtemp(prefix=".%s.wasmbox-new-" % base, dir=parent)
     except OSError as e:
         raise GrantError("cannot stage beside %s: %s" % (host_dir, e.strerror))
+    old = os.path.join(parent, ".%s.wasmbox-old-%s" % (base, secrets.token_hex(8)))
+    moved = False  # host_dir is at `old`
     try:
         top = os.open(staging, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
         try:
@@ -647,17 +703,23 @@ def copy_back(disk, spans, host_dir, limit):
         finally:
             os.close(top)
         os.chmod(staging, stat.S_IMODE(st.st_mode))
-        old = os.path.join(parent, ".%s.wasmbox-old-%s" % (base, secrets.token_hex(8)))
         # Not one atomic step: if this process dies between the renames, host_dir is missing
         # and `old` holds it as it was (io-format.md).
         os.rename(host_dir, old)
-        try:
-            os.rename(staging, host_dir)
-        except OSError:
-            os.rename(old, host_dir)
-            raise
-    except BaseException:
-        shutil.rmtree(staging, ignore_errors=True)
+        moved = True
+        os.rename(staging, host_dir)
+        moved = False
+    except BaseException as e:  # Ctrl-C between the renames too
+        if moved:
+            try:
+                os.rename(old, host_dir)
+            except OSError as e2:
+                raise GrantError("the swap failed (%s) and %s couldn't be put back (%s): it is "
+                                 "at %s, as it was" % (e, host_dir, e2.strerror, old))
+        _rmtree(staging)
+        if isinstance(e, OSError):
+            raise GrantError("left as it was: %s" % e)
         raise
-    shutil.rmtree(old, ignore_errors=True)
+    if not _rmtree(old):
+        sys.stderr.write("wasmbox: %s: the previous contents are left at %s\n" % (host_dir, old))
     return got

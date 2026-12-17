@@ -175,7 +175,33 @@ def parse_dir(text):
     host = os.path.normpath(host)
     if not os.path.isdir(host) or os.path.islink(host):
         raise wbio.GrantError("%s: not a directory" % host)
+    if mode == "rw":
+        why = wbio.swap_ok(host)
+        if why:
+            raise wbio.GrantError("%s: can't be read-write: %s" % (host, why))
     return host, guest, mode == "rw"
+
+
+def _chain(path):
+    """(st_dev, st_ino) of path and each directory above it."""
+    out, path = [], os.path.realpath(path)
+    while True:
+        st = os.stat(path)
+        out.append((st.st_dev, st.st_ino))
+        up = os.path.dirname(path)
+        if up == path:
+            return out
+        path = up
+
+
+def overlap(grants):
+    """Refuse a :rw grant whose host directory is, holds or lies in another grant's: one
+    write-back would undo the other's. By device and inode, so case-insensitive aliases count."""
+    chains = [_chain(h) for h, _, _ in grants]
+    for i, (h, _, rw) in enumerate(grants):
+        for j, (h2, _, rw2) in enumerate(grants):
+            if i < j and (rw or rw2) and (chains[i][0] in chains[j] or chains[j][0] in chains[i]):
+                raise wbio.GrantError("%s and %s overlap, and one is read-write" % (h, h2))
 
 
 def tree_room(opts):
@@ -434,7 +460,7 @@ def run(opts, module, argv):
             result["qemu_peak_rss_kib"] = ru.ru_maxrss // 1024 if sys.platform == "darwin" \
                 else ru.ru_maxrss
             result["qemu_cpu_ms"] = int((ru.ru_utime + ru.ru_stime) * 1000)
-        out = wbio.parse_output(os.path.join(tmp, "out.img"), out_size)
+        out = wbio.parse_output(os.path.join(tmp, "out.img"), out_size, opts.max_output)
         if opts.rw:
             result["grants"] = copy_back(opts, out, os.path.join(tmp, "out.img"))
         # This process's own peak RSS (KiB on Linux): bounded by the output disk, not by what
@@ -543,6 +569,7 @@ def main():
     if opts.dir:
         try:
             opts.grants = [parse_dir(d) for d in opts.dir]
+            overlap(opts.grants)
             opts.tree = wbio.build_tree(opts.grants, opts.dir_max, opts.tree_stats)
         except (wbio.GrantError, OSError) as e:
             ap.error("--dir: %s" % e)

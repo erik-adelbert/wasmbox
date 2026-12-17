@@ -497,7 +497,14 @@ int main(int argc, char *argv[])
 
 		/* Only after a clean exit, and before the status record: a
 		 * run stopped any other way, or killed while this writes,
-		 * leaves the host's directories as they were. */
+		 * leaves the host's directories as they were. The instance
+		 * goes first: its linear memory and open fds are freed. */
+		wasm_runtime_deinstantiate(inst);
+		inst = NULL;
+		if (runio_output_over()) { /* can't be: proc_exit follows */
+			runio_status(RUNIO_KIND_OUTPUT, 0);
+			goto out_module;
+		}
 		grants_copy_out(grants, ngrants, tree_cap, pfx);
 		runio_status(RUNIO_KIND_EXIT, code);
 
@@ -509,7 +516,8 @@ int main(int argc, char *argv[])
 		ret = code > 255 ? 255 : (int)code;
 	}
 out_inst:
-	wasm_runtime_deinstantiate(inst);
+	if (inst)
+		wasm_runtime_deinstantiate(inst);
 out_module:
 	wasm_runtime_unload(module);
 out_buf:

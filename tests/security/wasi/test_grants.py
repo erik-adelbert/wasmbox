@@ -391,6 +391,26 @@ os.makedirs(os.path.join(C, "one-more"))
 p, r = run(capmod, "--dir", C + ":/c")
 check("host: 16385 is a usage error", p.returncode == 2 and b"16384" in p.stderr,
       p.stderr[-200:])
+for label, flags in (
+        ("the same directory twice, one read-write", ["--dir", A + ":/x:rw", "--dir", A + ":/y"]),
+        ("a read-write grant inside another grant", ["--dir", A + "/sub:/x:rw", "--dir",
+                                                     A + ":/y"]),
+        ("a grant inside a read-write grant", ["--dir", A + "/sub:/x", "--dir", A + ":/y:rw"]),
+        ("the same directory by another path", ["--dir", A + ":/x:rw", "--dir",
+                                                 A + "/sub/..:/y"])):
+    p, r = run(mod, *flags)
+    check("host: %s is refused (one write-back would undo the other)" % label,
+          p.returncode == 2 and b"overlap" in p.stderr, p.stderr[-200:])
+LOCKED = os.path.join(SCRATCH, "locked")
+os.makedirs(os.path.join(LOCKED, "g"))
+os.chmod(LOCKED, 0o555)
+if os.access(LOCKED, os.W_OK):  # root writes anywhere
+    print("  skip  a read-write grant in a read-only directory: running as root")
+else:
+    p, r = run(mod, "--dir", os.path.join(LOCKED, "g") + ":/g:rw")
+    check("host: a read-write grant whose parent isn't writable is refused before the run",
+          p.returncode == 2 and b"isn't writable" in p.stderr, p.stderr[-200:])
+os.chmod(LOCKED, 0o755)
 p, r = run(mod, "--dir", A + ":/a:rx")
 check("host: an unknown mode (:rx) is refused", p.returncode == 2, p.stderr[-200:])
 p, r = run(mod, "--dir", A + ":/a", "--dir", B + ":/a/b")
@@ -499,22 +519,24 @@ def leftovers(d):
     return [n for n in os.listdir(parent) if n.startswith("." + base + ".wasmbox-")]
 
 
-WRITE = [open_(3, "new", R_WRITE, O_CREAT), ("fd_write", [FD, ("iov", b"written"), 8])]
+MARK = b"wrote\n"  # printed once the write is done: the stop came after it
+WRITE = [open_(3, "new", R_WRITE, O_CREAT), ("fd_write", [FD, ("iov", b"written"), 8]),
+         ("fd_write", [1, ("iov", MARK), 8])]
 # A module that wrote, then was stopped: the host directory stays as it was.
 STOPS = {
     "a trap": (WRITE + [("trap", [])], [], "trap"),
     "the instruction limit": (WRITE + [("spin", [])], ["--fuel", "100000"], "fuel"),
-    "the CPU limit": (WRITE + [("spin", [])], ["--cpu-ms", "300"], "cpu-limit"),
+    "the CPU limit": (WRITE + [("spin", [])], ["--cpu-ms", "3000"], "cpu-limit"),
     "the output cap": (WRITE + [("fd_write", [1, ("iov", b"x" * 512), 8], "loop")],
                        ["--max-output", "4096"], "output-limit"),
-    "the timeout": (WRITE + [("spin", [])], ["--timeout", "4"], None),
+    "the timeout": (WRITE + [("spin", [])], ["--timeout", "20"], "timeout"),
 }
 for label, (steps, flags, status) in STOPS.items():
     D = rw_dir("stop")
     before = snapshot(D)
     p, r = run(module(os.path.join(SCRATCH, "stop.wasm"), steps), "--dir", D + ":/w:rw", *flags)
     check("rw grant: stopped by %s after writing, the host directory is as it was" % label,
-          (status is None or r.get("status") == status) and r.get("status") != "exit" and
+          r.get("status") == status and p.stdout.startswith(MARK) and
           snapshot(D) == before and not leftovers(D) and
           r.get("grants", [{}])[0].get("written_back") is False,
           (r.get("status"), r.get("grants")))
@@ -534,6 +556,16 @@ for path in ("../1/secret", "../../dev/null", "/grants/1/secret", "sub/../../1/x
 e, r = errno_of([open_(4, "new", R_WRITE, O_CREAT)], "rwro", flags=["--dir", D + ":/w:rw",
                                                                    "--dir", B + ":/b"])
 check("rw grant beside a ro one: creating in the ro one is EROFS", e == EROFS, e)
+# Links: WAMR's path_symlink checks a target only if it exists, and vfscore's open with O_CREAT
+# follows a link; the kernel has no symlinkat or linkat, so neither can be made. Pinned: if a
+# kernel upgrade adds them, these fail, and path_symlink and path_link must leave the allowlist
+# (or be confined) first.
+for label, step in (("path_symlink to a dangling absolute target",
+                     ("path_symlink", ["/evil", 3, "l"])),
+                    ("path_symlink to ../", ("path_symlink", ["../1/secret", 3, "l"])),
+                    ("path_link", ("path_link", [3, 0, "f.txt", 3, "h"]))):
+    e, r = errno_of([step], "rwlink", flags=["--dir", D + ":/w:rw", "--dir", B + ":/b"])
+    check("rw grant: %s is ENOSYS (no links in this kernel)" % label, e == ENOSYS, e)
 shutil.rmtree(D)
 
 
@@ -565,46 +597,58 @@ def copy_back(archive, limit=1 << 20, split=None, d=None):
 D = rw_dir("cb")
 good = (cpio("a", 0o40755) + cpio("a/x", 0o100644, b"hello") + cpio("b", 0o100755, b"#!") +
         TRAILER)
-got = copy_back(good, split=7, d=D)
-check("copy-back: a valid archive, split across records at odd places, replaces the directory",
-      got == (3, 7) and snapshot(D) == {"a": "dir", "a/x": b"hello", "b": b"#!"} and
+AX = len(cpio("a", 0o40755))  # where a/x's header starts
+BIG = bytes(range(256)) * 1200  # 300 KiB: the archive takes two records, split mid-file
+got = copy_back(cpio("a", 0o40755) + cpio("a/x", 0o100644, b"hello") + cpio("b", 0o100755, b"#!")
+                + cpio("big", 0o100644, BIG) + TRAILER, split=wbio.COPY_OUT_CHUNK, d=D)
+check("copy-back: a valid archive in records as the guest writes them replaces the directory",
+      got == (4, 7 + len(BIG)) and snapshot(D) == {"a": "dir", "a/x": b"hello", "b": b"#!",
+                                                   "big": BIG} and
       os.stat(os.path.join(D, "b")).st_mode & 0o777 == 0o755 and not leftovers(D),
       (got, snapshot(D)))
+# (archive, the refusal's own words): each case fails its own check.
 HOSTILE = {
-    "..": cpio("../x", 0o100644, b"x") + TRAILER,
-    "a .. component": cpio("a", 0o40755) + cpio("a/../../x", 0o100644, b"x") + TRAILER,
-    "an absolute name": cpio("/tmp/x", 0o100644, b"x") + TRAILER,
-    "an empty component": cpio("a", 0o40755) + cpio("a//x", 0o100644, b"x") + TRAILER,
-    "a . component": cpio("./x", 0o100644, b"x") + TRAILER,
-    "a 256-byte component": cpio("n" * 256, 0o100644, b"x") + TRAILER,
-    "a symlink": cpio("l", 0o120777, b"/etc") + TRAILER,
-    "a device": cpio("d", 0o20644) + TRAILER,
-    "a FIFO": cpio("p", 0o10644) + TRAILER,
-    "a hard link": cpio("h", 0o100644, b"x", nlink=2) + TRAILER,
-    "setuid": cpio("s", 0o104755, b"x") + TRAILER,
-    "a directory with data": cpio("d", 0o40755, b"abcd") + TRAILER,
-    "a name twice": cpio("x", 0o100644, b"1") + cpio("x", 0o100644, b"2") + TRAILER,
-    "a file then a directory of its name": cpio("x", 0o100644, b"1") + cpio("x", 0o40755) +
-                                           TRAILER,
-    "a child before its directory": cpio("a/x", 0o100644, b"x") + cpio("a", 0o40755) + TRAILER,
-    "a child of a file": cpio("f", 0o100644, b"x") + cpio("f/x", 0o100644, b"x") + TRAILER,
-    "no trailer": cpio("x", 0o100644, b"x"),
-    "data after the trailer": cpio("x", 0o100644, b"x") + TRAILER + cpio("y", 0o100644),
-    "bad magic": b"070702" + good[6:],
-    "a non-hex field": b"070701" + b"G" * 8 + good[14:],
-    "a file past the end": good[:54] + b"%08X" % 0x7FFFFFF0 + good[62:],
-    "a NUL inside a name": cpio("a\0b", 0o100644, b"x") + TRAILER,
-    "over the byte limit": cpio("big", 0o100644, b"x" * 4097) + TRAILER,
-    "more than 16384 entries": b"".join(cpio("d%05d" % i, 0o40755) for i in range(16385)) +
-                               TRAILER,
+    "..": (cpio("../x", 0o100644, b"x") + TRAILER, "bad name"),
+    "a .. component": (cpio("a", 0o40755) + cpio("a/../../x", 0o100644, b"x") + TRAILER,
+                       "bad name"),
+    "an absolute name": (cpio("/tmp/x", 0o100644, b"x") + TRAILER, "bad name"),
+    "an empty component": (cpio("a", 0o40755) + cpio("a//x", 0o100644, b"x") + TRAILER,
+                           "bad name"),
+    "a . component": (cpio("./x", 0o100644, b"x") + TRAILER, "bad name"),
+    "a 256-byte component": (cpio("n" * 256, 0o100644, b"x") + TRAILER, "bad name"),
+    "a NUL inside a name": (cpio("a\0b", 0o100644, b"x") + TRAILER, "bad name"),
+    "a symlink": (cpio("l", 0o120777, b"/etc") + TRAILER, "not a plain file"),
+    "a device": (cpio("d", 0o20644) + TRAILER, "not a plain file"),
+    "a FIFO": (cpio("p", 0o10644) + TRAILER, "not a plain file"),
+    "a hard link": (cpio("h", 0o100644, b"x", nlink=2) + TRAILER, "not a plain file"),
+    "setuid": (cpio("s", 0o104755, b"x") + TRAILER, "not a plain file"),
+    "a directory with data": (cpio("d", 0o40755, b"abcd") + TRAILER, "a directory with data"),
+    "a name twice": (cpio("x", 0o100644, b"1") + cpio("x", 0o100644, b"2") + TRAILER, "twice"),
+    "a file then a directory of its name": (cpio("x", 0o100644, b"1") + cpio("x", 0o40755) +
+                                            TRAILER, "twice"),
+    "a child before its directory": (cpio("a/x", 0o100644, b"x") + cpio("a", 0o40755) + TRAILER,
+                                     "before its directory"),
+    "a child of a file": (cpio("f", 0o100644, b"x") + cpio("f/x", 0o100644, b"x") + TRAILER,
+                          "before its directory"),
+    "no trailer": (cpio("x", 0o100644, b"x"), "ends early"),
+    "a file past the end": (good[:AX + 54] + b"%08X" % 0x800 + good[AX + 62:], "ends early"),
+    "data after the trailer": (cpio("x", 0o100644, b"x") + TRAILER + cpio("y", 0o100644),
+                               "data after the trailer"),
+    "a file named TRAILER!!!": (cpio("TRAILER!!!", 0o100644, b"x") + TRAILER, "reserves it"),
+    "bad magic": (b"070702" + good[6:], "bad entry header"),
+    "a non-hex field": (b"070701" + b"G" * 8 + good[14:], "bad entry header"),
+    "over the byte limit": (cpio("big", 0o100644, b"x" * 4097) + TRAILER,
+                            "more than --dir-out-max"),
+    "more than 16384 entries": (b"".join(cpio("d%05d" % i, 0o40755) for i in range(16385)) +
+                                TRAILER, "more than 16384"),
 }
-for label, arc in HOSTILE.items():
+for label, (arc, why) in HOSTILE.items():
     D = rw_dir("hostile")
     before = snapshot(D)
     got = copy_back(arc, limit=4096, d=D)
-    check("copy-back refuses %s; the directory is as it was, nothing left beside it" % label,
-          isinstance(got, wbio.GrantError) and snapshot(D) == before and not leftovers(D),
-          (got, snapshot(D) == before, leftovers(D)))
+    check("copy-back refuses %s (%s); the directory is as it was, nothing left beside it"
+          % (label, why), isinstance(got, wbio.GrantError) and why in str(got) and
+          snapshot(D) == before and not leftovers(D), (got, snapshot(D) == before, leftovers(D)))
     shutil.rmtree(D)
 # Swapped for a symlink while the module ran: refused, and the link's target untouched.
 D, T2 = rw_dir("swapped"), rw_dir("target")
@@ -629,6 +673,55 @@ path, size = out_disk([(wbio.OUT_TREE, 0, good)], status=False)
 out = wbio.parse_output(path, size)
 check("output: tree records without a status record (a guest killed mid-copy): no status",
       out.status is None, out)
+path, size = out_disk([(wbio.OUT_TREE, 0, good), (wbio.OUT_TREE, 0x80,
+                                                  wbio.COPY_SKIP.pack(2, 5, 0))])
+out = wbio.parse_output(path, size)
+CH = wbio.COPY_OUT_CHUNK
+for label, recs in (
+        ("1-byte records (each would cost the host a span)",
+         [(wbio.OUT_TREE, 0, good[i:i + 1]) for i in range(len(good))]),
+        ("a record after a short one", [(wbio.OUT_TREE, 0, good), (wbio.OUT_TREE, 0, good)])):
+    path, size = out_disk(recs)
+    out = wbio.parse_output(path, size)
+    check("output: tree %s stop the parser" % label, out.status is None and out.error, out)
+path, size = out_disk([(wbio.OUT_STDOUT, 0, b"x" * 100)])
+out = wbio.parse_output(path, size, stream_cap=64)
+check("output: a stdout record past -o stops the parser (the disk's copy-out room isn't for it)",
+      out.status is None and out.error, out)
+# The swap's failures: the directory comes back, or the error says where it is.
+real_rename = wbio.os.rename
+
+
+def failing_rename(fail_at):
+    calls = []
+
+    def rename(a, b):
+        calls.append(a)
+        if len(calls) in fail_at:
+            raise OSError(5, "injected")
+        return real_rename(a, b)
+    return rename
+
+
+D = rw_dir("swapfail")
+before = snapshot(D)
+wbio.os.rename = failing_rename({2})
+try:
+    got = copy_back(good, d=D)
+finally:
+    wbio.os.rename = real_rename
+check("copy-back: the second rename fails: put back, as it was, nothing beside it",
+      isinstance(got, wbio.GrantError) and snapshot(D) == before and not leftovers(D),
+      (got, leftovers(D)))
+wbio.os.rename = failing_rename({2, 3})
+try:
+    got = copy_back(good, d=D)
+finally:
+    wbio.os.rename = real_rename
+old = [n for n in leftovers(D) if "-old-" in n]
+check("copy-back: ... and putting it back fails too: the error names where it is, intact",
+      isinstance(got, wbio.GrantError) and len(old) == 1 and old[0] in str(got) and
+      snapshot(os.path.join(os.path.dirname(D), old[0])) == before, (got, leftovers(D)))
 path, size = out_disk([(wbio.OUT_TREE, 0, good), (wbio.OUT_TREE, 0x80,
                                                   wbio.COPY_SKIP.pack(2, 5, 0))])
 out = wbio.parse_output(path, size)

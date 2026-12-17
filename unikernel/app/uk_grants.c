@@ -459,7 +459,9 @@ static void co_walk(struct co *c, int depth)
 			co_header(c, c->path + c->root_len + 1, 040755, 0);
 			co_walk(c, depth + 1);
 		} else if (!S_ISREG(st.st_mode)) {
-			c->err = EINVAL; /* the module can't make one */
+			/* Symlinks, devices: the kernel has no symlinkat or
+			 * mknod (test_grants pins path_symlink's ENOSYS). */
+			c->err = EINVAL;
 		} else if ((uint64_t)st.st_size > 0xffffffffu) {
 			c->err = EFBIG; /* newc sizes are 32-bit */
 		} else {

@@ -504,6 +504,16 @@ check("rw grants share --dir-out-max: the first fits and comes back, the second 
       "was", p.returncode == 126 and len(snapshot(W1).get("f", b"")) == 1 << 20 and
       snapshot(W2) == before and [g["written_back"] for g in r["grants"]] == [True, False],
       (p.returncode, r.get("grants")))
+W = rw_tree("rw-oom")
+before = snapshot(W)
+p, r = run("fs_probe.wasm", "big", "/w/a", "400", "big", "/w/b", "400",
+           flags=["--dir", W + ":/w:rw"])
+check("rw grant: a module that fills guest RAM in it (800 MiB) exits; nothing comes back, 126",
+      r["status"] == "exit" and b"big /w/a: " in p.stdout and b"big /w/b: " in p.stdout,
+      (p.stdout[-200:], r.get("status")))
+check("... and the host directory is as it was", snapshot(W) == before and
+      r.get("grants", [{}])[0].get("written_back") is False and p.returncode == 126,
+      (p.returncode, r.get("grants")))
 W, RO = rw_tree("rw-mixed"), rw_tree("ro-mixed")
 before = snapshot(RO)
 p, r = run("fs_probe.wasm", "write", "/w/new.txt", "x", "write", "/r/new.txt", "x",

@@ -111,7 +111,9 @@ length  u32   stdout and stderr: >= 1, and at most 2^30 (larger writes become se
   leaves no status record: the host then changes nothing.
 - **Content:** a grant's records, in order, hold one newc archive, written as io-format's tree
   region archives are (relative names, files and directories, `nlink` 1, a directory before what
-  it holds), each record at most 256 KiB.
+  it holds), in records of exactly 256 KiB but a grant's last. The host refuses a record after a
+  grant's short one, and stdout and stderr records past `-o`: the disk's copy-out room is only
+  for tree records.
 - **Skip record:** flags = index | 0x80, length 16: `reason u32` (1 over the budget, 2 the guest
   couldn't read the grant back), `errno u32`, `size u64` (the archive's bytes; for reason 1, what
   it would have taken). It voids the grant's records before it.

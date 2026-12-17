@@ -137,8 +137,23 @@ test in `tests/security/wasi/`.
   - **The exit status.** A `:rw` grant not written back after an exit (over the budget, refused,
     or the guest couldn't read it back) makes `wasmbox` exit 126, so that a caller going by the
     exit status can't miss it; the JSON keeps the module's code.
-  - **Guest limits.** The walk stops at 16384 entries and 64 directory levels (a skip record);
-    it goes through a static buffer, so a module that filled the heap can still be copied out.
+  - **Guest limits.** The walk stops at 16384 entries and 64 directory levels (a skip record).
+    It runs after the instance is freed (its linear memory and open fds), through a static
+    buffer; a grant that filled the guest's RAM is over the budget anyway.
+  - **Refused before the run.** A `:rw` grant overlapping another grant's host directory (equal,
+    inside or holding it, by device and inode): one write-back would undo the other. A `:rw`
+    grant whose parent isn't writable, that is a mount point, or whose name is over 200 bytes:
+    it couldn't be swapped in.
+  - **Not covered.** `proc_exit` while instantiating (a start function) is a refused run, not an
+    exit: nothing comes back. A host process killed outright (SIGKILL) during copy-back leaves a
+    `.NAME.wasmbox-new-*` directory, or, between the renames, `-old-` as above. A grant that is
+    some shell's working directory leaves that shell in the removed old tree. Ownership, ACLs
+    and extended attributes aren't kept. On macOS, names that collide by case or Unicode
+    normalisation are refused (the grant isn't written back).
+  - **Links.** `path_symlink` and `path_link` are allowed (section 1), and a symlink in a `:rw`
+    grant could reach past the preopen (WAMR checks only targets that exist; vfscore's open with
+    `O_CREAT` follows it). The kernel has no `symlinkat` or `linkat`, so both are ENOSYS;
+    `test_grants` pins that. A kernel that adds them must first take them off the allowlist.
   - **Guest RAM.** A `:rw` grant adds 3 x `--dir-out-max`: a growing file's buffer is
     reallocated, so a file briefly needs two.
 
