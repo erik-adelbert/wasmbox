@@ -121,8 +121,9 @@ m1-run:
 # The image (via m1-build), the test-only kernels, the source-list check, then every behaviour
 # test booted through run.sh (the m1-run path), the run I/O tests, and the security tests.
 m1-test: m1-build
-	unikernel/build.sh tight wxprobe
+	unikernel/build.sh tight wxprobe fuel
 	unikernel/gen-wamr-sources.sh --check
 	unikernel/tests/run-tests.sh
 	tests/security/wx/test_wx.sh
 	PYTHONDONTWRITEBYTECODE=1 tests/security/runio/test_runio.py
+	PYTHONDONTWRITEBYTECODE=1 tests/security/limits/test_cpu.py

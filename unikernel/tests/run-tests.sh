@@ -16,8 +16,8 @@ PYTHONDONTWRITEBYTECODE=1 python3 "$here/host/test_wbio.py" 2>&1 | tail -1 | gre
   { PYTHONDONTWRITEBYTECODE=1 python3 "$here/host/test_wbio.py"; echo "host/test_wbio.py failed" >&2; exit 1; }
 echo "  host/test_wbio.py OK"
 
-for v in product tight; do
-  [[ -f "$out/$v/wasmbox_qemu-arm64" ]] || { echo "missing $v kernel: run unikernel/build.sh product tight" >&2; exit 2; }
+for v in product tight fuel; do
+  [[ -f "$out/$v/wasmbox_qemu-arm64" ]] || { echo "missing $v kernel: run unikernel/build.sh product tight fuel" >&2; exit 2; }
 done
 
 if [[ "${SKIP_MODULE_BUILD:-0}" != 1 ]]; then
@@ -31,7 +31,7 @@ if [[ "${SKIP_MODULE_BUILD:-0}" != 1 ]]; then
     rm -rf /t/rootfs && mkdir -p /t/rootfs/dev /t/rootfs/tmp
     "$WASI_SDK/bin/clang" --target=wasm32-wasip1 -O2 -o /t/rootfs/hello.wasm /u/examples/hello.c
     for m in exit3 exit256 nonl forge oob oob_edge oob_wrap recurse grow heapoom random escape wasi_escape loop \
-        io_args io_echo io_binary io_interleave io_flood io_spin io_writes; do
+        io_args io_echo io_binary io_interleave io_flood io_spin io_writes cpu_work cpu_random; do
       "$WASI_SDK/bin/clang" --target=wasm32-wasip1 -O1 -o "/t/rootfs/$m.wasm" "/u/tests/$m.c"
     done
     # #39: mem_limit as is, with an 8 MiB initial memory, and with a 2 MiB maximum.

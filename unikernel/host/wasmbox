@@ -12,6 +12,15 @@ Usage: wasmbox run [options] MODULE.wasm [ARG...]
                        the hard bound on everything else (tables, code, WASI buffers): those
                        fail cleanly when it runs out, and can make memory.grow fail early.
                        A run that needs more RAM than this machine has is a host-error.
+  --fuel N             instruction limit, 1..2^31-1 fast-interpreter dispatches; running out
+                       is status fuel. Deterministic, but not a CPU bound: host calls and bulk
+                       memory operations take time without fuel. Pair it with --cpu-ms. A
+                       module that runs code at instantiation (start section, _initialize,
+                       __post_instantiate) is refused. Runs on the fuel kernel (the product
+                       plus WAMR's metering, about 8% slower: ADR 0005).
+  --cpu-ms N           QEMU's CPU time limit (all threads, boot included); status cpu-limit.
+                       With the host's QEMU on Linux, polled every 20 ms; on macOS and in the
+                       build-image container, whole seconds (the kernel's RLIMIT_CPU).
   --max-output BYTES   cap on the guest's output log: stdout + stderr, plus 8 bytes of framing
                        per write (default 1 MiB); at most BYTES of output are returned
   --json FILE          write the result as JSON ('-' = stderr)
@@ -23,10 +32,11 @@ Usage: wasmbox run [options] MODULE.wasm [ARG...]
 The module's stdout and stderr go to this process's stdout and stderr, as written by the module
 (up to the cap). Exit status:
   the module's exit code (0..255; larger codes give 255) when it exited;
-  124 timeout; 125 trap, or the guest stopped without a status (crash);
+  124 a limit stopped it (timeout, cpu-limit, fuel); 125 trap, or the guest stopped without a
+  status (crash);
   126 WasmBox refused the module or the run failed on the host.
 The JSON result tells these apart exactly: status is one of exit, trap, refused, crash,
-timeout, host-error. Codes 124-126 from the module itself are only distinguishable there.
+timeout, cpu-limit, fuel, host-error. Codes 124-126 from the module itself are only distinguishable there.
 
 QEMU: qemu-system-aarch64 on the host if present, else the pinned build image (tcg only).
 Python standard library only.
@@ -146,7 +156,8 @@ def host_ram_mib():
     return None
 
 
-def qemu_command(accel, kernel, rootfs, tmp, timeout, tag, ram_mib, memory):
+def qemu_command(accel, kernel, rootfs, tmp, timeout, tag, ram_mib, memory, fuel=None,
+                 cpu_limit=None):
     """The QEMU command (a list) and the container name, if it runs in one."""
     if accel == "kvm":
         machine = ["-machine", "virt,gic-version=host", "-accel", "kvm", "-cpu", "host"]
@@ -163,7 +174,8 @@ def qemu_command(accel, kernel, rootfs, tmp, timeout, tag, ram_mib, memory):
             "-device", "virtio-blk-device,drive=in,discard=off,write-zeroes=off",
             "-drive", "file=%s/out.img,if=none,id=out,format=raw" % d,
             "-device", "virtio-blk-device,drive=out,discard=off,write-zeroes=off",
-            "-append", "wasmbox %s -- -t %s -m %d" % (fstab, tag, memory)]
+            "-append", "wasmbox %s -- -t %s -m %d%s" % (
+                fstab, tag, memory, " -f %d" % fuel if fuel else "")]
 
     if shutil.which("qemu-system-aarch64"):
         return ["qemu-system-aarch64"] + args(kernel, rootfs, tmp), None
@@ -176,7 +188,12 @@ def qemu_command(accel, kernel, rootfs, tmp, timeout, tag, ram_mib, memory):
     cmd = ["docker", "run", "--rm", "--name", name,
            "--user", "%d:%d" % (os.getuid(), os.getgid()),
            "-v", "%s:/k:ro" % kd, "-v", "%s:/r:ro" % rd, "-v", "%s:/d" % tmp, img,
-           "timeout", "-s", "KILL", str(int(timeout) + 1), "qemu-system-aarch64"]
+           "timeout", "-s", "KILL", str(int(timeout) + 1)]
+    if cpu_limit:  # whole seconds in the container: soft < hard, so the kill is SIGXCPU (152)
+        secs = -(-cpu_limit // 1000)
+        cmd += ["bash", "-c", 'ulimit -c 0 && ulimit -S -t "$0" && ulimit -H -t "$(($0 + 1))" '
+                '&& exec "$@"', str(secs)]
+    cmd += ["qemu-system-aarch64"]
     return cmd + args("/k/" + os.path.basename(kernel), "/r/" + os.path.basename(rootfs),
                       "/d"), name
 
@@ -210,22 +227,37 @@ class Console:
         return bytes(self.tail[-2048:]).decode("utf-8", "replace")
 
 
-def watch(proc, console, deadline):
-    """Stream the console until QEMU exits or the deadline passes. True if it timed out."""
+def cpu_ms(pid):
+    """CPU time (user + system, all threads) of a process, in ms; None if unknown."""
+    try:
+        with open("/proc/%d/stat" % pid) as f:
+            fields = f.read().rsplit(")", 1)[1].split()
+        return (int(fields[11]) + int(fields[12])) * 1000 // os.sysconf("SC_CLK_TCK")
+    except (OSError, ValueError, IndexError):
+        return None
+
+
+def watch(proc, console, deadline, cpu_limit=None):
+    """Stream the console until QEMU exits, the deadline passes, or (host QEMU, Linux) its CPU
+    time passes cpu_limit ms. Returns None, "timeout" or "cpu-limit"."""
     fd = proc.stdout.fileno()
     while True:
         left = deadline - time.monotonic()
         if left <= 0:
-            return True
-        ready, _, _ = select.select([fd], [], [], min(left, 1.0))
+            return "timeout"
+        if cpu_limit is not None:
+            used = cpu_ms(proc.pid)
+            if used is not None and used > cpu_limit:
+                return "cpu-limit"
+        ready, _, _ = select.select([fd], [], [], min(left, 0.02 if cpu_limit else 1.0))
         if ready:
             chunk = os.read(fd, 65536)
             if not chunk:
                 proc.wait()
-                return False
+                return None
             console.feed(chunk)
         elif proc.poll() is not None:
-            return False
+            return None
 
 
 def run(opts, module, argv):
@@ -262,15 +294,24 @@ def run(opts, module, argv):
             raise RuntimeError("the run needs %d MiB of guest RAM (--memory %d MiB and the "
                                "module), more than this machine's %d MiB" %
                                (ram, opts.memory >> 20, host))
-        result.update(memory=opts.memory, guest_ram_mib=ram)
+        result.update(memory=opts.memory, guest_ram_mib=ram,
+                      kernel=os.path.basename(os.path.dirname(opts.kernel)))
         cmd, container = qemu_command(opts.accel, opts.kernel, rootfs, tmp, opts.timeout, tag,
-                                      ram, opts.memory)
+                                      ram, opts.memory, opts.fuel, opts.cpu_ms)
         console = Console(opts.console, tag)
         start = time.monotonic()
+        def limit_cpu():  # host QEMU: the kernel's backstop, whole seconds (SIGXCPU)
+            resource.setrlimit(resource.RLIMIT_CPU, (backstop_s, backstop_s + 1))
+            resource.setrlimit(resource.RLIMIT_CORE, (0, 0))  # no core of guest RAM
+
+        backstop_s = -(-opts.cpu_ms // 1000) + 1 if opts.cpu_ms else None
+
         proc = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                                stderr=subprocess.STDOUT, start_new_session=True)
+                                stderr=subprocess.STDOUT, start_new_session=True,
+                                preexec_fn=limit_cpu if opts.cpu_ms and not container else None)
         try:
-            timed_out = watch(proc, console, start + opts.timeout)
+            stopped = watch(proc, console, start + opts.timeout,
+                            opts.cpu_ms if not container else None)
         finally:
             if proc.poll() is None:
                 if container:
@@ -281,8 +322,10 @@ def run(opts, module, argv):
         result["seconds"] = round(time.monotonic() - start, 3)
         if not container:
             # QEMU is this process's only waited-for child: its peak RSS (KiB on Linux).
-            rss = resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss
-            result["qemu_peak_rss_kib"] = rss // 1024 if sys.platform == "darwin" else rss
+            ru = resource.getrusage(resource.RUSAGE_CHILDREN)
+            result["qemu_peak_rss_kib"] = ru.ru_maxrss // 1024 if sys.platform == "darwin" \
+                else ru.ru_maxrss
+            result["qemu_cpu_ms"] = int((ru.ru_utime + ru.ru_stime) * 1000)
         out = wbio.parse_output(os.path.join(tmp, "out.img"), out_size)
         if opts.input_disk:
             with open(opts.input_disk, "rb") as a, open(os.path.join(tmp, "in.img"), "rb") as b:
@@ -293,10 +336,22 @@ def run(opts, module, argv):
     stderr = bytes(out.stderr[:max(room - len(stdout), 0)])
     truncated = out.truncated or len(stdout) < len(out.stdout) or len(stderr) < len(out.stderr)
     result.update(stdout_bytes=len(stdout), stderr_bytes=len(stderr), truncated=truncated)
-    if timed_out:
-        result.update(status="timeout", error="no result within %ss" % opts.timeout)
-    elif out.status:
+    # The kernel's CPU backstop: SIGXCPU (or the SIGKILL after it) on QEMU itself, or, in the
+    # container, the same signal seen through timeout(1) as 128 + signal.
+    # A SIGKILL counts only if QEMU's measured CPU time reached the backstop (not the OOM
+    # killer, say); in the container only SIGXCPU (152) does.
+    rc = proc.returncode
+    rlimit_hit = bool(opts.cpu_ms) and stopped is None and (
+        (container and rc == 128 + signal.SIGXCPU) or
+        (not container and (rc == -signal.SIGXCPU or (
+            rc == -signal.SIGKILL and
+            result.get("qemu_cpu_ms", 0) >= backstop_s * 1000))))
+    if out.status:  # the module finished: a limit that fired during shutdown doesn't count
         result.update(status=out.status[0], code=out.status[1])
+    elif stopped == "timeout":
+        result.update(status="timeout", error="no result within %ss" % opts.timeout)
+    elif stopped == "cpu-limit" or rlimit_hit:
+        result.update(status="cpu-limit", error="QEMU used more than %d ms of CPU" % opts.cpu_ms)
     elif not console.booted:
         result.update(status="host-error", console_tail=console.text(),
                       error="the guest never started (QEMU exit %s)" % proc.returncode)
@@ -312,7 +367,9 @@ def exit_status(result):
     if s == "exit":
         c = result["code"]
         return c if 0 <= c <= 255 else 255
-    return {"timeout": EXIT_TIMEOUT, "trap": EXIT_CRASH, "crash": EXIT_CRASH}.get(s, EXIT_HOST)
+    return {"timeout": EXIT_TIMEOUT, "fuel": EXIT_TIMEOUT, "cpu-limit": EXIT_TIMEOUT,
+            "trap": EXIT_CRASH,
+            "crash": EXIT_CRASH}.get(s, EXIT_HOST)
 
 
 def main():
@@ -325,6 +382,8 @@ def main():
     r.add_argument("--timeout", type=float)
     r.add_argument("--max-output", type=int, default=1 << 20)
     r.add_argument("--memory", type=parse_size, default="64M")
+    r.add_argument("--fuel", type=int)
+    r.add_argument("--cpu-ms", type=int)
     r.add_argument("--guest-ram", type=int, help=argparse.SUPPRESS)  # MiB, for measurements
     # Test-only (tests/security/runio): boot on this input disk as is; MODULE still sizes RAM.
     r.add_argument("--input-disk", help=argparse.SUPPRESS)
@@ -337,13 +396,19 @@ def main():
     r.add_argument("args", nargs=argparse.REMAINDER)
     opts = ap.parse_args()
     out = os.path.join(work_dir(), "out")
-    opts.kernel = os.path.abspath(opts.kernel or os.path.join(out, "product", "wasmbox_qemu-arm64"))
+    # --fuel needs WAMR's instruction metering: the fuel kernel (ADR 0005).
+    opts.kernel = os.path.abspath(opts.kernel or os.path.join(
+        out, "fuel" if opts.fuel else "product", "wasmbox_qemu-arm64"))
     opts.rootfs = os.path.abspath(opts.rootfs) if opts.rootfs else None
     opts.accel = opts.accel or ("kvm" if kvm_usable() else "tcg")
     if opts.timeout is None:
         opts.timeout = 60.0 if opts.accel == "kvm" else 300.0
     if not 0 <= opts.max_output <= MAX_OUTPUT or opts.timeout <= 0:
         ap.error("--max-output must be in 0..2^31 and --timeout > 0")
+    if opts.fuel is not None and not 1 <= opts.fuel <= (1 << 31) - 1:
+        ap.error("--fuel must be 1..2^31-1 (WAMR's instruction counter is an int)")
+    if opts.cpu_ms is not None and opts.cpu_ms < 1:
+        ap.error("--cpu-ms must be >= 1")
     if opts.guest_ram is not None and not 16 <= opts.guest_ram <= 1 << 20:
         ap.error("--guest-ram must be 16..2^20 MiB")
     if not 64 << 10 <= opts.memory <= MAX_MEMORY or opts.memory % (64 << 10):

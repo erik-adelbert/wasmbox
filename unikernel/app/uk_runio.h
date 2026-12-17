@@ -11,6 +11,7 @@
 #define RUNIO_KIND_EXIT 1
 #define RUNIO_KIND_TRAP 2
 #define RUNIO_KIND_REFUSED 3
+#define RUNIO_KIND_FUEL 4
 
 struct runio {
 	char **argv; /* argv[0] first, NULL-terminated, argc entries */

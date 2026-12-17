@@ -13,6 +13,7 @@
  * host picks a fresh random tag per run; the module never sees it (its argv
  * is only its own path), so it cannot forge the result line.
  */
+#include <limits.h>
 #include <stddef.h> /* before WAMR's headers: musl then defines offsetof first */
 #include <stdint.h>
 #include <stdio.h>
@@ -51,10 +52,75 @@ static uint32_t parse_mem_limit(const char *s)
 	return (uint32_t)(v / 65536);
 }
 
+/* Fuel: 1..INT_MAX fast-interp instructions (WAMR's counter is an int). */
+static long parse_fuel(const char *s)
+{
+	char *end;
+	unsigned long long v;
+
+	if (*s < '0' || *s > '9')
+		return 0;
+	v = strtoull(s, &end, 10);
+	if (*end || v < 1 || v > INT_MAX)
+		return 0;
+	return (long)v;
+}
+
+/* Reads an unsigned LEB128 u32 at *p (< end); 0 on success. */
+static int leb_u32(const uint8_t **p, const uint8_t *end, uint32_t *v)
+{
+	*v = 0;
+	for (int shift = 0; shift < 35; shift += 7) {
+		if (*p >= end)
+			return -1;
+		*v |= (uint32_t)(**p & 0x7f) << shift;
+		if (!(*(*p)++ & 0x80))
+			return 0;
+	}
+	return -1;
+}
+
+/*
+ * Does the module run code during instantiation? WAMR runs the start section,
+ * and an exported _initialize or __post_instantiate, inside instantiation on
+ * an exec env of its own, before the fuel limit can be set (ADR 0005). The
+ * module already passed WAMR's loader; a parse failure counts as yes.
+ */
+static int runs_at_instantiation(wasm_module_t module, const uint8_t *buf,
+				 uint32_t size)
+{
+	const uint8_t *p = buf + 8, *end = buf + size;
+	int32_t n = wasm_runtime_get_export_count(module);
+
+	for (int32_t i = 0; i < n; i++) {
+		wasm_export_t e;
+
+		wasm_runtime_get_export_type(module, i, &e);
+		if (e.kind == WASM_IMPORT_EXPORT_KIND_FUNC && e.name &&
+		    (!strcmp(e.name, "_initialize") ||
+		     !strcmp(e.name, "__post_instantiate")))
+			return 1;
+	}
+	if (size < 8)
+		return 1;
+	while (p < end) {
+		uint8_t id = *p++;
+		uint32_t len;
+
+		if (leb_u32(&p, end, &len) || len > (size_t)(end - p))
+			return 1;
+		if (id == 8) /* start */
+			return 1;
+		p += len;
+	}
+	return 0;
+}
+
 int main(int argc, char *argv[])
 {
 	const char *tag = NULL;
 	uint32_t mem_pages = 0;
+	long fuel = -1; /* -f N: instruction limit (WAMR metering); -1 none */
 	int mem_bad = 0;
 	InstantiationArgs iargs;
 	wasm_memory_inst_t mem;
@@ -77,9 +143,10 @@ int main(int argc, char *argv[])
 	while (argc > 2 && argv[1][0] == '-') {
 		if (!strcmp(argv[1], "-t"))
 			tag = argv[2];
-		else if (!strcmp(argv[1], "-m") &&
-			 !(mem_pages = parse_mem_limit(argv[2])))
-			mem_bad = 1;
+		else if (!strcmp(argv[1], "-f"))
+			fuel = parse_fuel(argv[2]);
+		else if (!strcmp(argv[1], "-m"))
+			mem_bad |= !(mem_pages = parse_mem_limit(argv[2]));
 		else
 			break;
 		argc -= 2;
@@ -119,6 +186,12 @@ int main(int argc, char *argv[])
 		runio_status(RUNIO_KIND_REFUSED, 0);
 		return 1;
 	}
+	if (!fuel) {
+		fprintf(stderr, "%s: bad -f: 1..%d instructions\n", pfx,
+			INT_MAX);
+		runio_status(RUNIO_KIND_REFUSED, 0);
+		return 1;
+	}
 	if (mem_bad || (disks == 0 && !mem_pages)) { /* disk runs need -m */
 		fprintf(stderr,
 			"%s: bad -m: a multiple of 64 KiB, 64 KiB..4 GiB\n",
@@ -154,6 +227,15 @@ int main(int argc, char *argv[])
 		fprintf(stderr, "%s: load: %s\n", pfx, err);
 		runio_status(RUNIO_KIND_REFUSED, 0);
 		goto out_buf;
+	}
+	if (fuel > 0 && runs_at_instantiation(module, buf, size)) {
+		fprintf(stderr,
+			"%s: -f: the module runs code at instantiation (a "
+			"start section, _initialize or __post_instantiate), "
+			"before fuel applies\n",
+			pfx);
+		runio_status(RUNIO_KIND_REFUSED, 0);
+		goto out_module;
 	}
 	if (disks == 0)
 		wasm_runtime_set_wasi_args_ex(
@@ -202,10 +284,34 @@ int main(int argc, char *argv[])
 		runio_status(RUNIO_KIND_REFUSED, 0);
 		goto out_inst;
 	}
+	if (fuel > 0) {
+#if WASM_ENABLE_INSTRUCTION_METERING != 0
+		wasm_exec_env_t env = wasm_runtime_get_exec_env_singleton(inst);
+
+		if (!env) {
+			fprintf(stderr, "%s: no exec env for the fuel limit\n",
+				pfx);
+			runio_status(RUNIO_KIND_REFUSED, 0);
+			goto out_inst;
+		}
+		wasm_runtime_set_instruction_count_limit(env, (int)fuel);
+#else
+		fprintf(stderr, "%s: -f: this kernel has no metering\n", pfx);
+		runio_status(RUNIO_KIND_REFUSED, 0);
+		goto out_inst;
+#endif
+	}
 	if (!wasm_application_execute_main(inst, 0, NULL)) {
-		fprintf(stderr, "%s: %s\n", pfx,
-			wasm_runtime_get_exception(inst));
-		runio_status(RUNIO_KIND_TRAP, 0);
+		const char *exc = wasm_runtime_get_exception(inst);
+
+		fprintf(stderr, "%s: %s\n", pfx, exc);
+		/* Exact: other exception texts can carry module-chosen
+		 * names (an unlinked import's, say). */
+		runio_status(exc && !strcmp(exc, "Exception: instruction "
+						 "limit exceeded")
+				 ? RUNIO_KIND_FUEL
+				 : RUNIO_KIND_TRAP,
+			     0);
 		goto out_inst;
 	}
 	{
