@@ -130,6 +130,13 @@ Full instructions: [`design/pi-setup.md`](pi-setup.md) (Ubuntu Server 24.04, KVM
 - [X] M1, 2026-12-17: approve `www.musl-libc.org` (`lib-musl` fetches musl 1.2.3 from it); deny
   `sourceware.org` and `fossies.org` (Claude's probes). The spike's working path doesn't use
   musl-libc.org yet (it uses Debian's musl); the native port will.
+- [ ] 2026-12-17: remove the allow rule for `www.musl-libc.org` (default deny then applies).
+  The build fetches musl only from snapshot.debian.org now (same file, pinned by sha256).
+  Find the rule, then remove it with the scope it shows (`--sandbox` or global):
+  ```bash
+  sbx policy ls claude-wasmbox --wide | grep musl-libc
+  sbx policy rm network --sandbox claude-wasmbox --resource www.musl-libc.org
+  ```
 - Claude will list any new host here when it gets blocked.
 
 ## 6b. Pi runner: QEMU for the M1 KVM boot

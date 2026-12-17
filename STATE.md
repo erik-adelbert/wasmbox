@@ -29,8 +29,8 @@ TCG, `-cpu cortex-a72`:
 ## Blocked on Erika (see design/erika.md)
 
 - Network approvals for any new M1 host, listed in `design/erika.md` §6 when it gets blocked
-  (2026-12-17: kraftkit and unikraft.io hosts denied, `www.musl-libc.org` approved,
-  `sourceware.org` and `fossies.org` denied).
+  (2026-12-17: kraftkit and unikraft.io hosts denied, `sourceware.org` and `fossies.org`
+  denied; `www.musl-libc.org` approved, now unused: remove its rule).
 - Optional (M1 review §6.3): make `unikernel / kvm` a required check. Not decided.
 
 ## Next (agent)
@@ -85,8 +85,9 @@ TCG, `-cpu cortex-a72`:
 - WAMR's macros come from its Linux CMake build. Under Unikraft three were wrong and failed
   silently (stack check off, `random_get` broken, `memory.grow` always refused): finding N3, N6, N7.
   Every port fix gets a behaviour test.
-- The sandbox's Docker containers can't reach `www.musl-libc.org`, though the sandbox itself can:
-  fetch it on the host, check the sha256, mount it in.
+- The musl tarball comes from snapshot.debian.org (pinned by sha256), fetched on the host and
+  mounted in: lib-musl doesn't check its own download. Not www.musl-libc.org: its outages and
+  20 s timeouts stalled every CI build.
 - Claude Code project hooks are live in the agent's session as soon as `.claude/settings.json`
   exists. The guards also apply to the agent's own work.
 - Docker in the sandbox runs the toolchain container as root (uid mapping), so `make check` writes nothing to the tree.
