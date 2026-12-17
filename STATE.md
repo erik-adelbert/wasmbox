@@ -34,11 +34,12 @@ TCG, `-cpu cortex-a72`:
   (2026-12-17: kraftkit and unikraft.io hosts denied, `www.musl-libc.org` approved,
   `sourceware.org` and `fossies.org` denied).
 - Optional (M1 review §6.3): make `unikernel / kvm` a required check. Not decided.
-- Accept ADRs proposed for M2 as they come (the first: how inputs and outputs cross the VM).
+- Accept or edit ADR 0004 (#37, how inputs and outputs cross the VM): the host CLI (#38) waits on it.
 
 ## Next (agent)
 
-1. M2, in issue order: host interface ADR, then the host CLI (module, args, stdin, limits in;
+1. M2 (#37–#45). #37: ADR 0004 proposed (virtio-blk input and output disks, serial for control;
+   probes in `design/research/m2-io/`), waiting for Erika. Then, in issue order, the host CLI (module, args, stdin, limits in;
    stdout, stderr, exit code out), per-run limits, WASI capability grants, cold start, benchmarks.
 2. M1: the product build lives in `unikernel/` (#15, done): `make m1-build`/`m1-run`/`m1-test`,
    16 behaviour tests, the `unikernel` workflow (TCG, then KVM on the Pi). Paging and W^X are on,
@@ -57,6 +58,9 @@ TCG, `-cpu cortex-a72`:
   v8.5 (via `LIBUKRANDOM_LCPU`). Build with `MCPU_ARM64_CORTEX_A72` and test under TCG with
   `-cpu cortex-a72`, never `-cpu max` (see `design/research/m1-spike/`).
 - Unikraft's kernel command line: the first word is `argv[0]` and is never parsed as a parameter.
+- QEMU's `virt` machine enumerates virtio-mmio devices in **reverse order**; Unikraft's
+  `uk_blkdev_sync_io` hangs without a queue event callback; its 9p client asserts at unmount when
+  files are still open. See `design/research/m2-io/`.
 - Unikraft compiles with `-U __linux__`: any `#ifdef __linux__` code in a ported library is
   silently dropped. In WAMR, that disabled the native stack overflow check
   (`design/research/m1-spike/README.md`, finding N3).
