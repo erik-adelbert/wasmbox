@@ -1,0 +1,65 @@
+{
+  "benchmark": "m2-memory",
+  "date": "2026-12-17T11:39:49+00:00",
+  "commit": "ba2482245e230d752b6aa83dbf872bad4491f195",
+  "kvm": true,
+  "machine": {
+    "model": "Raspberry Pi 4 Model B Rev 1.5",
+    "cpu": "0xd08",
+    "lscpu_model": "Cortex-A72",
+    "cpus": 4,
+    "ram": "7989308 kB",
+    "arch": "aarch64"
+  },
+  "kernel": "6.8.0-1068-raspi",
+  "toolchain": {
+    "qemu": "QEMU emulator version 8.2.2 (Debian 1:8.2.2+ds-0ubuntu1.20)",
+    "unikernel": "binutils 2.44-3\ngcc-14 14.2.0-19\nqemu-system-arm 1:10.0.13+ds-0+deb13u1",
+    "python": "3.12.3"
+  },
+  "module": {
+    "path": "mem_limit.wasm",
+    "size_bytes": 192339,
+    "sha256": "86444505c86743702a4afb8bb4437327a920f64fd1498e1a9d379abe761c5f7e"
+  },
+  "method": {
+    "module": "tests/mem_limit.c: grows linear memory to exactly the limit, checks one more page is refused, then makes WAMR attempt host allocations larger than guest RAM (they fail cleanly).",
+    "rss": "QEMU's peak resident set (getrusage RUSAGE_CHILDREN, KiB), from wasmbox run --json qemu_peak_rss_kib: guest RAM the guest touched, plus QEMU itself.",
+    "guest_ram": "wasmbox sizes guest RAM as 32 MiB + 2 x limit + 1.5 x module + 17 x code section (unikernel/host/wasmbox GUEST_RAM_*)."
+  },
+  "limits": {
+    "16": {
+      "limit_mib": 16,
+      "guest_ram_mib": 65,
+      "runs": 3,
+      "qemu_peak_rss_kib": [
+        88248,
+        88012,
+        88064
+      ],
+      "qemu_peak_rss_kib_median": 88064
+    },
+    "64": {
+      "limit_mib": 64,
+      "guest_ram_mib": 161,
+      "runs": 3,
+      "qemu_peak_rss_kib": [
+        192716,
+        192620,
+        192460
+      ],
+      "qemu_peak_rss_kib_median": 192620
+    },
+    "256": {
+      "limit_mib": 256,
+      "guest_ram_mib": 545,
+      "runs": 3,
+      "qemu_peak_rss_kib": [
+        600292,
+        600100,
+        600060
+      ],
+      "qemu_peak_rss_kib_median": 600100
+    }
+  }
+}
