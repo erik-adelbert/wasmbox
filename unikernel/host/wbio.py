@@ -13,6 +13,7 @@ import os
 import re
 import secrets
 import shutil
+import signal
 import stat
 import struct
 import sys
@@ -95,13 +96,15 @@ def _raise(e):
     raise e
 
 
-def pack_dir(host_dir, limit, stats=None):
+def pack_dir(host_dir, limit, stats=None, one_fs=False):
     """A newc archive of host_dir: its directories and regular files, never following a symlink
     (os.fwalk with directory fds; each file opened O_NOFOLLOW and checked by fstat). Anything
     else (a symlink, device, socket, FIFO, a hard-linked file, a name that isn't UTF-8 or is
     TRAILER!!!, an unreadable directory) raises GrantError naming it. limit: the most bytes the
     archive may take. stats: a dict whose "entries", "data" (heap blocks for the files' contents,
-    see buddy), "largest" (the largest of them) and "names" counts this updates."""
+    see buddy), "largest" (the largest of them) and "names" counts this updates. one_fs: refuse
+    anything on another filesystem (a mount inside a read-write grant: copy-back would empty
+    it)."""
     stats = stats if stats is not None else {}
     out, size = [], 0
 
@@ -113,6 +116,7 @@ def pack_dir(host_dir, limit, stats=None):
         out.append(b)
 
     top = os.open(host_dir, os.O_RDONLY | os.O_DIRECTORY | getattr(os, "O_NOFOLLOW", 0))
+    dev = os.fstat(top).st_dev
     try:
         for dirpath, dirnames, filenames, dfd in os.fwalk(".", dir_fd=top, follow_symlinks=False,
                                                           onerror=_raise):
@@ -134,6 +138,9 @@ def pack_dir(host_dir, limit, stats=None):
                     raise GrantError("%s: more than %d files and directories in all grants"
                                      % (host_dir, MAX_GRANT_ENTRIES))
                 st = os.stat(name, dir_fd=dfd, follow_symlinks=False)
+                if one_fs and st.st_dev != dev:
+                    raise GrantError("%s/%s: another filesystem (a mount) in a read-write grant"
+                                     % (host_dir, path))
                 if stat.S_ISDIR(st.st_mode):
                     add(_cpio_entry(path, 0o40755))
                 elif stat.S_ISREG(st.st_mode):
@@ -189,8 +196,8 @@ def build_tree(grants, limit, stats=None):
     left = limit - (8 + TREE_ENTRY.size * len(grants) + _up8(sum(len(p) for p in paths)))
     if left < 0:
         raise GrantError("--dir-max is smaller than the grant table")
-    for host, _, _ in grants:
-        a = pack_dir(host, left, stats)
+    for host, _, rw in grants:
+        a = pack_dir(host, left, stats, one_fs=rw)
         blk = buddy(cpio_region(len(a)))
         stats["regions"] = stats.get("regions", 0) + blk
         stats["largest"] = max(stats.get("largest", 0), blk)
@@ -637,9 +644,18 @@ def _extract(rd, top, limit):
 
 
 def _rmtree(path):
-    """Remove a tree, also where it has read-only directories (copy-in accepts them): those are
-    made writable through descriptors opened O_NOFOLLOW, never through a symlink. Returns True
-    if it is gone."""
+    """Remove a tree we moved aside, also where it has read-only directories (copy-in accepts
+    them; they are made writable through descriptors opened O_NOFOLLOW), and never across a
+    filesystem boundary: if anything under it is a mount, nothing is removed. Returns True if
+    it is gone."""
+    dev = os.lstat(path).st_dev
+    for dirpath, dirnames, _ in os.walk(path):
+        for n in dirnames:
+            try:
+                if os.lstat(os.path.join(dirpath, n)).st_dev != dev:
+                    return False
+            except OSError:
+                return False
     try:
         shutil.rmtree(path)
     except OSError:
@@ -692,7 +708,6 @@ def copy_back(disk, spans, host_dir, limit):
     except OSError as e:
         raise GrantError("cannot stage beside %s: %s" % (host_dir, e.strerror))
     old = os.path.join(parent, ".%s.wasmbox-old-%s" % (base, secrets.token_hex(8)))
-    moved = False  # host_dir is at `old`
     try:
         top = os.open(staging, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
         try:
@@ -703,23 +718,33 @@ def copy_back(disk, spans, host_dir, limit):
         finally:
             os.close(top)
         os.chmod(staging, stat.S_IMODE(st.st_mode))
-        # Not one atomic step: if this process dies between the renames, host_dir is missing
-        # and `old` holds it as it was (io-format.md).
-        os.rename(host_dir, old)
-        moved = True
-        os.rename(staging, host_dir)
-        moved = False
-    except BaseException as e:  # Ctrl-C between the renames too
-        if moved:
+    except BaseException:  # refused, or Ctrl-C while extracting
+        _rmtree(staging)
+        raise
+    # The swap: two renames, not one atomic step (io-format.md). No signal may land between
+    # them and the bookkeeping, so they are blocked meanwhile.
+    sigs = {signal.SIGINT, signal.SIGTERM, signal.SIGHUP}
+    was = signal.pthread_sigmask(signal.SIG_BLOCK, sigs)
+    try:
+        try:
+            os.rename(host_dir, old)
+        except OSError as e:
+            _rmtree(staging)
+            raise GrantError("left as it was: %s" % e)
+        try:
+            os.rename(staging, host_dir)
+        except OSError as e:
             try:
                 os.rename(old, host_dir)
             except OSError as e2:
                 raise GrantError("the swap failed (%s) and %s couldn't be put back (%s): it is "
-                                 "at %s, as it was" % (e, host_dir, e2.strerror, old))
-        _rmtree(staging)
-        if isinstance(e, OSError):
+                                 "at %s, as it was; the new tree is at %s"
+                                 % (e.strerror, host_dir, e2.strerror, old, staging))
+            _rmtree(staging)
             raise GrantError("left as it was: %s" % e)
-        raise
+    finally:
+        signal.pthread_sigmask(signal.SIG_SETMASK, was)
     if not _rmtree(old):
-        sys.stderr.write("wasmbox: %s: the previous contents are left at %s\n" % (host_dir, old))
+        sys.stderr.write("wasmbox: %s: the previous contents are left (in whole or part) at %s\n"
+                         % (host_dir, old))
     return got

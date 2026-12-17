@@ -391,26 +391,30 @@ os.makedirs(os.path.join(C, "one-more"))
 p, r = run(capmod, "--dir", C + ":/c")
 check("host: 16385 is a usage error", p.returncode == 2 and b"16384" in p.stderr,
       p.stderr[-200:])
+ALIAS = os.path.join(SCRATCH, "alias")
+os.symlink(SCRATCH, ALIAS)  # ALIAS/a is A by another path: only the inode says so
 for label, flags in (
         ("the same directory twice, one read-write", ["--dir", A + ":/x:rw", "--dir", A + ":/y"]),
         ("a read-write grant inside another grant", ["--dir", A + "/sub:/x:rw", "--dir",
                                                      A + ":/y"]),
         ("a grant inside a read-write grant", ["--dir", A + "/sub:/x", "--dir", A + ":/y:rw"]),
-        ("the same directory by another path", ["--dir", A + ":/x:rw", "--dir",
-                                                 A + "/sub/..:/y"])):
+        ("the same directory through a symlinked parent",
+         ["--dir", A + ":/x:rw", "--dir", os.path.join(ALIAS, os.path.basename(A)) + ":/y"])):
     p, r = run(mod, *flags)
     check("host: %s is refused (one write-back would undo the other)" % label,
           p.returncode == 2 and b"overlap" in p.stderr, p.stderr[-200:])
 LOCKED = os.path.join(SCRATCH, "locked")
 os.makedirs(os.path.join(LOCKED, "g"))
 os.chmod(LOCKED, 0o555)
-if os.access(LOCKED, os.W_OK):  # root writes anywhere
-    print("  skip  a read-write grant in a read-only directory: running as root")
-else:
-    p, r = run(mod, "--dir", os.path.join(LOCKED, "g") + ":/g:rw")
-    check("host: a read-write grant whose parent isn't writable is refused before the run",
-          p.returncode == 2 and b"isn't writable" in p.stderr, p.stderr[-200:])
-os.chmod(LOCKED, 0o755)
+try:
+    if os.access(LOCKED, os.W_OK):  # root writes anywhere
+        print("  skip  a read-write grant in a read-only directory: running as root")
+    else:
+        p, r = run(mod, "--dir", os.path.join(LOCKED, "g") + ":/g:rw")
+        check("host: a read-write grant whose parent isn't writable is refused before the run",
+              p.returncode == 2 and b"isn't writable" in p.stderr, p.stderr[-200:])
+finally:
+    os.chmod(LOCKED, 0o755)
 p, r = run(mod, "--dir", A + ":/a:rx")
 check("host: an unknown mode (:rx) is refused", p.returncode == 2, p.stderr[-200:])
 p, r = run(mod, "--dir", A + ":/a", "--dir", B + ":/a/b")
@@ -673,21 +677,25 @@ path, size = out_disk([(wbio.OUT_TREE, 0, good)], status=False)
 out = wbio.parse_output(path, size)
 check("output: tree records without a status record (a guest killed mid-copy): no status",
       out.status is None, out)
-path, size = out_disk([(wbio.OUT_TREE, 0, good), (wbio.OUT_TREE, 0x80,
-                                                  wbio.COPY_SKIP.pack(2, 5, 0))])
-out = wbio.parse_output(path, size)
-CH = wbio.COPY_OUT_CHUNK
 for label, recs in (
         ("1-byte records (each would cost the host a span)",
          [(wbio.OUT_TREE, 0, good[i:i + 1]) for i in range(len(good))]),
         ("a record after a short one", [(wbio.OUT_TREE, 0, good), (wbio.OUT_TREE, 0, good)])):
     path, size = out_disk(recs)
     out = wbio.parse_output(path, size)
-    check("output: tree %s stop the parser" % label, out.status is None and out.error, out)
+    check("output: tree %s stop the parser" % label, out.status is None and
+          "after a grant's last" in (out.error or ""), out)
 path, size = out_disk([(wbio.OUT_STDOUT, 0, b"x" * 100)])
 out = wbio.parse_output(path, size, stream_cap=64)
 check("output: a stdout record past -o stops the parser (the disk's copy-out room isn't for it)",
-      out.status is None and out.error, out)
+      out.status is None and "bad stdout record" in (out.error or ""), out)
+D = rw_dir("exact")
+EXACT = cpio("f", 0o100644, b"e" * (2 * wbio.COPY_OUT_CHUNK - 236)) + TRAILER
+got = copy_back(EXACT, limit=1 << 20, split=wbio.COPY_OUT_CHUNK, d=D)
+check("copy-back: an archive of exactly 2 x 256 KiB (its last record full) comes back",
+      len(EXACT) == 2 * wbio.COPY_OUT_CHUNK and got == (1, len(EXACT) - 236) and
+      snapshot(D) == {"f": b"e" * (len(EXACT) - 236)}, got)
+shutil.rmtree(D)
 # The swap's failures: the directory comes back, or the error says where it is.
 real_rename = wbio.os.rename
 
@@ -721,6 +729,7 @@ finally:
 old = [n for n in leftovers(D) if "-old-" in n]
 check("copy-back: ... and putting it back fails too: the error names where it is, intact",
       isinstance(got, wbio.GrantError) and len(old) == 1 and old[0] in str(got) and
+      "the new tree is at" in str(got) and
       snapshot(os.path.join(os.path.dirname(D), old[0])) == before, (got, leftovers(D)))
 path, size = out_disk([(wbio.OUT_TREE, 0, good), (wbio.OUT_TREE, 0x80,
                                                   wbio.COPY_SKIP.pack(2, 5, 0))])

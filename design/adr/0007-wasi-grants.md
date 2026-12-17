@@ -143,7 +143,12 @@ test in `tests/security/wasi/`.
   - **Refused before the run.** A `:rw` grant overlapping another grant's host directory (equal,
     inside or holding it, by device and inode): one write-back would undo the other. A `:rw`
     grant whose parent isn't writable, that is a mount point, or whose name is over 200 bytes:
-    it couldn't be swapped in.
+    it couldn't be swapped in. A `:rw` grant holding a mount (another filesystem): removing the
+    old tree would empty it. Removal never crosses a filesystem boundary anyway: if a mount
+    turns up under the old tree, it is left, and a warning names it.
+  - **The swap and signals.** SIGINT, SIGTERM and SIGHUP are blocked around the two renames, so
+    an interrupt can't leave the grant missing unnoticed; if putting it back fails, the error
+    names where the old and new trees are.
   - **Not covered.** `proc_exit` while instantiating (a start function) is a refused run, not an
     exit: nothing comes back. A host process killed outright (SIGKILL) during copy-back leaves a
     `.NAME.wasmbox-new-*` directory, or, between the renames, `-old-` as above. A grant that is

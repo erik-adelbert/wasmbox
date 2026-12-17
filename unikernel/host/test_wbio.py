@@ -318,6 +318,27 @@ class Tree(unittest.TestCase):
         with self.assertRaises(wbio.GrantError):
             wbio.build_tree([(self.a, "/a", False)], 100)  # over the limit
 
+    def test_rw_refuses_another_filesystem(self):
+        """A mount inside a read-write grant: copy-back would empty it. Faked: the device of
+        "sub" differs."""
+        real = os.stat
+
+        def fake(name, *a, **k):
+            st = real(name, *a, **k)
+            if name == "sub":
+                v = list(st)
+                v[2] += 1  # st_dev
+                return os.stat_result(v)
+            return st
+        wbio.os.stat = fake
+        try:
+            wbio.build_tree([(self.a, "/a", False)], 1 << 20)  # read-only: fine
+            with self.assertRaises(wbio.GrantError) as e:
+                wbio.build_tree([(self.a, "/a", True)], 1 << 20)
+            self.assertIn("another filesystem", str(e.exception))
+        finally:
+            wbio.os.stat = real
+
     def test_check_tree_mutations(self):
         t = bytearray(wbio.build_tree([(self.a, "/a", False)], 1 << 20))
         # 8: the flags (1, read-write, is valid since #62; 2 and 4 are not).

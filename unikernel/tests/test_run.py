@@ -509,10 +509,12 @@ before = snapshot(W)
 p, r = run("fs_probe.wasm", "big", "/w/a", "400", "big", "/w/b", "400",
            flags=["--dir", W + ":/w:rw"])
 check("rw grant: a module that fills guest RAM in it (800 MiB) exits; nothing comes back, 126",
-      r["status"] == "exit" and b"big /w/a: " in p.stdout and b"big /w/b: " in p.stdout,
+      r["status"] == "exit" and b"big /w/a: " in p.stdout and b"big /w/b: " in p.stdout and
+      (b"big /w/a: ok" not in p.stdout or b"big /w/b: ok" not in p.stdout),
       (p.stdout[-200:], r.get("status")))
-check("... and the host directory is as it was", snapshot(W) == before and
-      r.get("grants", [{}])[0].get("written_back") is False and p.returncode == 126,
+check("... and over --dir-out-max, the host directory is as it was, 126", snapshot(W) == before
+      and r.get("grants", [{}])[0].get("written_back") is False and
+      "over --dir-out-max" in (r["grants"][0]["error"] or "") and p.returncode == 126,
       (p.returncode, r.get("grants")))
 W, RO = rw_tree("rw-mixed"), rw_tree("ro-mixed")
 before = snapshot(RO)

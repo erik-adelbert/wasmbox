@@ -501,6 +501,7 @@ int main(int argc, char *argv[])
 		 * goes first: its linear memory and open fds are freed. */
 		wasm_runtime_deinstantiate(inst);
 		inst = NULL;
+		runio_stop_on_overflow(NULL);
 		if (runio_output_over()) { /* can't be: proc_exit follows */
 			runio_status(RUNIO_KIND_OUTPUT, 0);
 			goto out_module;
