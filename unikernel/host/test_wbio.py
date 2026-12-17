@@ -50,9 +50,10 @@ class Tmp(unittest.TestCase):
 
 
 class InputDisk(Tmp):
-    def build(self, argv=("m.wasm",), env=(), stdin=None, module=b"\0asm\1\0\0\0"):
+    def build(self, argv=("m.wasm",), env=(), stdin=None, module=b"\0asm\1\0\0\0",
+              params=None):
         p = self.path("in.img")
-        size = wbio.build_input(p, self.module(module), argv, env, stdin)
+        size = wbio.build_input(p, self.module(module), argv, env, stdin, params=params)
         with open(p, "rb") as f:
             data = f.read()
         self.assertEqual(size, len(data))
@@ -116,7 +117,8 @@ class InputDisk(Tmp):
             wbio.IN_REGION.pack_into(b, 64 + 24 * i, v["typ"], v["flags"], v["off"], v["n"])
 
         broken(lambda b: b.__setitem__(slice(0, 1), b"X"), 'bad magic')                  # magic
-        broken(lambda b: struct.pack_into("<I", b, 8, 2), 'unsupported version')                   # version
+        broken(lambda b: struct.pack_into("<I", b, 8, 3), 'unsupported version')                   # version
+        broken(lambda b: struct.pack_into("<I", b, 8, 2), 'params: tag')     # v2 needs its params
         broken(lambda b: struct.pack_into("<I", b, 12, 0), 'region count')                  # count 0
         broken(lambda b: struct.pack_into("<I", b, 12, 9), 'region count')                  # count > 8
         broken(lambda b: struct.pack_into("<Q", b, 16, len(good) + 512), 'disk_size')    # disk_size
@@ -137,6 +139,57 @@ class InputDisk(Tmp):
         broken(lambda b: b.__setitem__(slice(200, 201), b"x"), 'reserved header')  # table padding
         broken(lambda b: region(b, 0, n=0), 'argv empty')                   # empty argv      # argv not NUL-ended
         broken(lambda b: b.__setitem__(slice(0, len(b)), b[:-512]) or None, 'disk_size')  # size mismatch
+
+
+    PARAMS = dict(tag="0123456789abcdef", memory=1 << 20, out_cap=4096, tree_cap=0, fuel=0)
+
+    def test_version_2_round_trip(self):
+        data, _ = self.build(params=wbio.pack_params(**self.PARAMS))
+        self.assertEqual(struct.unpack_from("<I", data, 8)[0], wbio.IN_VERSION_PARAMS)
+        self.assertEqual(wbio.unpack_params(data), self.PARAMS)
+        p = dict(self.PARAMS, tag="7", tree_cap=1 << 40, fuel=(1 << 31) - 1)
+        data, _ = self.build(params=wbio.pack_params(**p))
+        self.assertEqual(wbio.unpack_params(data), p)
+
+    def test_version_1_has_no_params(self):
+        data, _ = self.build()
+        self.assertEqual(struct.unpack_from("<I", data, 8)[0], wbio.IN_VERSION)
+        self.assertFalse(any(data[64 + 4 * 24:512]))
+
+    def test_pack_params_refuses_what_the_guest_refuses(self):
+        for k, v in (("tag", ""), ("tag", "0" * 17), ("tag", "ABC"), ("tag", "g"),
+                     ("memory", 0), ("memory", 65535), ("memory", 65536 + 1),
+                     ("memory", (1 << 32) + 65536), ("fuel", 1 << 31), ("fuel", -1),
+                     ("out_cap", -1), ("tree_cap", 1 << 64)):
+            with self.subTest(**{k: v}), self.assertRaises(ValueError):
+                wbio.pack_params(**dict(self.PARAMS, **{k: v}))
+
+    def test_validator_rejects_each_broken_param(self):
+        good, _ = self.build(params=wbio.pack_params(**self.PARAMS))
+        at = wbio.IN_PARAMS_AT
+
+        def broken(mutate, rule):
+            b = bytearray(good)
+            mutate(b)
+            with self.assertRaisesRegex(ValueError, rule):
+                wbio.check_input(bytes(b))
+
+        broken(lambda b: b.__setitem__(slice(at, at + 16), bytes(16)), 'params: tag')  # empty
+        broken(lambda b: b.__setitem__(slice(at, at + 1), b"G"), 'params: tag')  # not hex
+        broken(lambda b: b.__setitem__(slice(at + 1, at + 2), b"\0"), 'params: tag')  # NUL inside
+        broken(lambda b: struct.pack_into("<Q", b, at + 16, 0), 'params: memory')
+        broken(lambda b: struct.pack_into("<Q", b, at + 16, 65536 + 512), 'params: memory')
+        broken(lambda b: struct.pack_into("<Q", b, at + 16, (1 << 32) + 65536), 'params: memory')
+        broken(lambda b: struct.pack_into("<I", b, at + 40, 1 << 31), 'params: fuel')
+        broken(lambda b: b.__setitem__(at + 44, 1), 'reserved header')  # after the block
+        broken(lambda b: b.__setitem__(511, 1), 'reserved header')
+        broken(lambda b: b.__setitem__(at - 1, 1), 'reserved header')  # between table and block
+        # The same bytes in a version 1 header are reserved.
+        v1, _ = self.build()
+        b = bytearray(v1)
+        b[at] = ord("a")
+        with self.assertRaisesRegex(ValueError, 'reserved header'):
+            wbio.check_input(bytes(b))
 
 
 class Rootfs(Tmp):

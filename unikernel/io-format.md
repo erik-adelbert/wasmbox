@@ -14,7 +14,7 @@ reverse. Any other combination is refused.
 
 ```
 offset 0   magic       8 bytes  "WBXIN\0\0\1"
-       8   version     u32      1
+       8   version     u32      1, or 2 with the run's parameters (below)
       12   count       u32      number of regions, 1..8
       16   disk_size   u64      the device's size in bytes; must equal it
       24   reserved    40 bytes zero
@@ -25,6 +25,37 @@ offset 0   magic       8 bytes  "WBXIN\0\0\1"
                          length  u64
            (then zero up to byte 512)
 ```
+
+**Version 2** adds the run's parameters after the region table, which ends by byte 256:
+
+```
+offset 256 tag         16 bytes  1..16 of [0-9a-f], then NUL padding
+       272 memory      u64       bytes: a multiple of 64 KiB, 64 KiB..4 GiB
+       280 out_cap     u64       bytes of output
+       288 tree_cap    u64       copy-out budget for read-write grants; 0 none
+       296 fuel        u32       instructions, 0..2^31-1; 0 no limit
+       300 (zero up to byte 512)
+```
+
+In version 1 these bytes are zero, and the kernel command line gives the parameters:
+- `-t` the tag;
+- `-m` the memory;
+- `-o` the output cap;
+- `-T` the tree cap;
+- `-f` the fuel.
+
+In version 2 the header gives them, and the command line's values are ceilings (ADR 0006: a
+pooled QEMU is started before its run is known):
+- memory, the output cap and the tree cap may not exceed the command line's. A disk run needs
+  `-m` in both versions. An absent `-T` is 0, and an absent `-o` sets no ceiling: the output
+  disk's size bounds the output anyway;
+- with `-f`, the header's fuel must be 1..`-f` (0, no limit, exceeds every limit);
+- once the parameters are accepted, the header's tag replaces the command line's for every line
+  the guest prints. A refusal before that (the header, a ceiling, a bad `-f` or `-m`) carries
+  the command line's tag.
+
+`wasmbox run` writes version 2 with the same values on both. A fuel limit still needs the fuel
+kernel.
 
 The guest refuses a disk that breaks any of these rules, and its status record then says so
 (kind 3).

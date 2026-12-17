@@ -15,6 +15,7 @@
  */
 #include <errno.h>
 #include <fcntl.h>
+#include <limits.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -46,6 +47,13 @@
 
 enum { R_ARGV = 1, R_ENV, R_STDIN, R_MODULE, R_TREE };
 #define MAX_TREE_BYTES (1ull << 30) /* io-format.md: the tree region */
+/* io-format.md, version 2: the run's parameters, after the region table. */
+#define P_TAG 256
+#define P_MEMORY 272
+#define P_OUT_CAP 280
+#define P_TREE_CAP 288
+#define P_FUEL 296
+#define P_END 300
 
 static const char IN_MAGIC[8] = {'W', 'B', 'X', 'I', 'N', 0, 0, 1};
 
@@ -227,16 +235,48 @@ struct region {
 };
 
 /* io-format.md, input disk: every rule, in check_input's order. */
-static int header_check(const uint8_t *h, struct region *reg, char *err,
+static int params_check(const uint8_t *h, struct runio *r, char *err,
 			size_t errlen)
 {
-	uint32_t count;
+	size_t n = 0;
+
+	while (n < 16 && h[P_TAG + n]) {
+		uint8_t c = h[P_TAG + n];
+
+		if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')))
+			return errf(err, errlen, "params: tag"), -EINVAL;
+		r->tag[n++] = (char)c;
+	}
+	r->tag[n] = 0;
+	if (!n)
+		return errf(err, errlen, "params: tag"), -EINVAL;
+	for (size_t i = P_TAG + n; i < P_TAG + 16; i++)
+		if (h[i])
+			return errf(err, errlen, "params: tag"), -EINVAL;
+	r->memory = le64(h + P_MEMORY);
+	if (r->memory < 65536 || r->memory > (1ULL << 32) || r->memory % 65536)
+		return errf(err, errlen, "params: memory"), -EINVAL;
+	r->out_cap = le64(h + P_OUT_CAP);
+	r->tree_cap = le64(h + P_TREE_CAP);
+	r->fuel = le32(h + P_FUEL);
+	if (r->fuel > INT_MAX)
+		return errf(err, errlen, "params: fuel"), -EINVAL;
+	r->has_params = 1;
+	return 0;
+}
+
+static int header_check(const uint8_t *h, struct region *reg, struct runio *r,
+			char *err, size_t errlen)
+{
+	uint32_t count, version;
 	uint64_t size, prev_end = SECTOR;
 	size_t table_end;
+	int rc;
 
 	if (memcmp(h, IN_MAGIC, sizeof(IN_MAGIC)))
 		return errf(err, errlen, "bad magic"), -EINVAL;
-	if (le32(h + 8) != 1)
+	version = le32(h + 8);
+	if (version != 1 && version != 2)
 		return errf(err, errlen, "unsupported version"), -EINVAL;
 	count = le32(h + 12);
 	if (count < 1 || count > MAX_REGIONS)
@@ -246,10 +286,15 @@ static int header_check(const uint8_t *h, struct region *reg, char *err,
 		return errf(err, errlen, "disk_size is not the device size"),
 		       -EINVAL;
 	table_end = 64 + (size_t)count * 24;
+	/* Version 2: bytes P_TAG..P_END are the parameters (the table ends by
+	 * 64 + 8 * 24 = 256). Every other byte past the fields is zero. */
 	for (size_t i = 24; i < SECTOR; i++)
-		if (h[i] && (i < 64 || i >= table_end))
+		if (h[i] && (i < 64 || i >= table_end) &&
+		    (version == 1 || i < P_TAG || i >= P_END))
 			return errf(err, errlen, "reserved header bytes"),
 			       -EINVAL;
+	if (version == 2 && (rc = params_check(h, r, err, errlen)))
+		return rc;
 	for (uint32_t i = 0; i < count; i++) {
 		const uint8_t *e = h + 64 + i * 24;
 		uint32_t type = le32(e), flags = le32(e + 4);
@@ -615,7 +660,7 @@ int runio_init(struct runio *r, char *err, size_t errlen)
 	if (!hdr)
 		return errf(err, errlen, "out of memory"), -ENOMEM;
 	if ((rc = blk_read(&din, 0, 1, hdr)) ||
-	    (rc = header_check(hdr, reg, err, errlen))) {
+	    (rc = header_check(hdr, reg, r, err, errlen))) {
 		if (!err[0])
 			errf(err, errlen, "cannot read the input header");
 		free(hdr);

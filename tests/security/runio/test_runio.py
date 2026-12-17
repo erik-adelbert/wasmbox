@@ -167,7 +167,7 @@ dup[env_i][0] = wbio.ARGV
 
 CASES = {
     "bad magic": disk(header={0: b"WBXIN\0\0\2"}),
-    "unsupported version": disk(header={1: 2}),
+    "unsupported version": disk(header={1: 3}),
     "region count 0": disk(header={2: 0}),
     "region count 9": disk(header={2: 9}),
     "disk_size not the device size": disk(header={3: size + wbio.SECTOR}),
@@ -202,6 +202,119 @@ for label, data in CASES.items():
     check("input disk, %s: the host's validator and the guest both refuse it" % label,
           sane and r["status"] == "refused" and RAN not in p.stdout and
           r.get("input_disk_unchanged") is True, (sane, p.stdout[:80], r.get("status")))
+
+# --- version 2: the run's parameters on the disk, the kernel's as ceilings (ADR 0006) --------
+# wasmbox's command line gives the ceilings: --memory (64 MiB by default), --max-output (1 MiB),
+# the tree cap (0 without a :rw grant), --fuel (none). The header's values must not exceed them.
+V2 = dict(tag="c0ffee", memory=64 * MiB, out_cap=MiB, tree_cap=0, fuel=0)
+
+
+def v2disk(mod_=None, patch=(), tree=None, **changes):
+    d = os.path.join(SCRATCH, "v2.img")
+    wbio.build_input(d, mod_ or mod, ["ran.wasm", "x"], ["A=1"], stdin=io.BytesIO(b"stdin"),
+                     tree=tree, params=wbio.pack_params(**dict(V2, **changes)))
+    if patch:  # past pack_params' own checks
+        with open(d, "r+b") as f:
+            for off, b in patch:
+                f.seek(off)
+                f.write(b)
+    return d
+
+
+def v2run(d, *flags):
+    """(host validator accepts, process, result, the guest's console)."""
+    with open(d, "rb") as f:
+        data = f.read()
+    try:
+        wbio.check_input(data)
+        sane = True
+    except ValueError:
+        sane = False
+    c = os.path.join(SCRATCH, "v2-console.txt")
+    p, r = run(mod, "--input-disk", d, "--console", c, *flags)
+    with open(c, "rb") as f:
+        return sane, p, r, f.read()
+
+
+sane, p, r, console = v2run(v2disk())
+check("v2: parameters at the kernel's ceilings run; the header's tag is the run's",
+      sane and r["status"] == "exit" and r["code"] == 3 and p.stdout == RAN and
+      b"wamr[c0ffee]:" in console, (sane, r, console[-300:]))
+sane, p, r, _ = v2run(v2disk(out_cap=4))
+check("v2: a lower output cap in the header applies (output-limit)",
+      sane and r["status"] == "output-limit" and RAN not in p.stdout, (sane, r))
+two = module(os.path.join(SCRATCH, "two-pages.wasm"), [(1, RAN)], pages=2, grow=True)
+sane, p, r, c = v2run(v2disk(two, memory=65536))
+check("v2: a lower memory limit in the header applies (2 pages over 64 KiB: refused)",
+      sane and r["status"] == "refused" and RAN not in p.stdout and
+      b"wamr[c0ffee]: memory: 128 KiB initial, 128 KiB maximum, limit 64 KiB" in c,
+      (sane, r, c[-200:]))
+sane, p, r, _ = v2run(v2disk(fuel=1000), "--fuel", "1000")
+check("v2: fuel at the kernel's ceiling runs (fuel kernel)",
+      sane and r["status"] == "exit" and p.stdout == RAN, (sane, r))
+sane, p, r, _ = v2run(v2disk(fuel=1), "--fuel", "1000")
+# The same module exits under the ceiling's 1000 (above), so status fuel is the header's limit.
+# WAMR's metering doesn't stop at exactly one instruction: the write may still happen.
+check("v2: a lower fuel in the header applies (1 instruction: status fuel, not exit)",
+      sane and r["status"] == "fuel", (sane, r))
+sane, p, r, c = v2run(v2disk(fuel=1000))
+check("v2: header fuel on the product kernel (no metering): refused",
+      sane and r["status"] == "refused" and RAN not in p.stdout and b"no metering" in c,
+      (sane, r, c[-200:]))
+
+# The tree cap reaches copy-out: a :rw grant's budget is the header's, under the kernel's -T
+# (wasmbox's --dir-out-max). A 100-byte file: written back at the ceiling, skipped under a
+# 1-byte cap, refused above the ceiling.
+rwdir = os.path.join(SCRATCH, "rw")
+os.mkdir(rwdir)
+with open(os.path.join(rwdir, "f"), "wb") as f:
+    f.write(b"y" * 100)
+rwtree = wbio.build_tree([(rwdir, "/w", True)], 64 * MiB)
+for cap, flags, want in ((64 * MiB, (), "written back"), (1, (), "skipped"),
+                         (2 * MiB, ("--dir-out-max", "1M"), "refused")):
+    sane, p, r, c = v2run(v2disk(tree=rwtree, tree_cap=cap), "--dir", rwdir + ":/w:rw", *flags)
+    got = r["status"] if r["status"] != "exit" else (
+        "written back" if r["grants"][0]["written_back"] else "skipped")
+    check("v2, :rw grant, header tree cap %d: %s" % (cap, want),
+          sane and got == want and (want != "refused" or b"tree cap above" in c) and
+          (want == "refused" or p.stdout == RAN), (sane, r, c[-200:]))
+
+OVER = {  # label: (wasmbox flags, header values, the guest's reason)
+    "memory above the kernel's": ((), dict(memory=128 * MiB), b"memory above"),
+    "output cap above the kernel's": ((), dict(out_cap=2 * MiB), b"output cap above"),
+    "a tree cap without the kernel's": ((), dict(tree_cap=1), b"tree cap above"),
+    "no fuel under the kernel's fuel": (("--fuel", "1000"), dict(fuel=0), b"fuel above"),
+    "fuel above the kernel's": (("--fuel", "1000"), dict(fuel=1001), b"fuel above"),
+}
+for label, (flags, changes, why) in OVER.items():
+    sane, p, r, c = v2run(v2disk(**changes), *flags)
+    check("v2, %s: the guest refuses it, the module never runs" % label,
+          sane and r["status"] == "refused" and RAN not in p.stdout and why in c and
+          r.get("input_disk_unchanged") is True, (sane, p.stdout[:80], r.get("status"), c[-200:]))
+
+at = wbio.IN_PARAMS_AT
+BAD = {  # label: (patch, the guest's reason)
+    "empty tag": ([(at, bytes(16))], b"params: tag"),
+    "tag not lowercase hex": ([(at, b"C0FFEE")], b"params: tag"),
+    "NUL inside the tag": ([(at + 2, b"\0")], b"params: tag"),
+    "memory 0": ([(at + 16, struct.pack("<Q", 0))], b"params: memory"),
+    "memory not a multiple of 64 KiB": ([(at + 16, struct.pack("<Q", MiB + 512))],
+                                        b"params: memory"),
+    "memory above 4 GiB": ([(at + 16, struct.pack("<Q", (1 << 32) + 65536))],
+                           b"params: memory"),
+    "fuel above 2^31-1": ([(at + 40, struct.pack("<I", 1 << 31))], b"params: fuel"),
+    "a byte after the parameters": ([(at + 44, b"\1")], b"reserved header bytes"),
+}
+for label, (patch, why) in BAD.items():
+    sane, p, r, c = v2run(v2disk(patch=patch))
+    check("v2, %s: the host's validator and the guest both refuse it" % label,
+          not sane and r["status"] == "refused" and RAN not in p.stdout and why in c and
+          r.get("input_disk_unchanged") is True, (sane, p.stdout[:80], r.get("status"), c[-200:]))
+p, r = run(mod, "--input-disk", (lambda d: (open(d, "wb").write(disk(patch=[(at, b"a")])), d)[1])(
+    os.path.join(SCRATCH, "v1params.img")))
+check("v1 with bytes in the parameter block: refused (reserved in version 1)",
+      r["status"] == "refused" and RAN not in p.stdout and
+      r.get("input_disk_unchanged") is True, r.get("status"))
 
 # argv and env over the guest's 64 KiB caps (io-format.md "Sizes").
 for typ in ("argv", "env"):

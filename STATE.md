@@ -61,8 +61,10 @@ TCG, `-cpu cortex-a72`:
    once the run's input is written), each used once. QEMU's own start is most of what remains
    (182 ms to ready, of 238), and only not starting QEMU per run removes it; the guest runs no
    code before its input exists. Snapshots keep QEMU's start and clone the CSPRNG state into
-   every run. M2's bar (below M1's 277 ms) is already met by #43. Implementation next, in
-   small PRs.
+   every run. M2's bar (below M1's 277 ms) is already met by #43. Implementation in small
+   PRs. Step 1, in review: input header version 2 carries the run's parameters (tag, memory,
+   output and tree caps, fuel), with the kernel command line's values as ceilings. `wasmbox run`
+   writes it on the cold path too. Next: the pool itself.
    #45 (baselines) waits on Erika: rootless Podman on the Pi for the container baselines
    (design/erika.md §6c). Every baseline is fetched by CI, pinned by version and checksum:
    - gVisor: release 20261214.0, aarch64;
