@@ -41,7 +41,8 @@ CONFIG_LIBVIRTIO_MMIO_FDT=y
 CONFIG_LIBUKBLKDEV=y
 CONFIG_LIBVIRTIO_BLK=y
 # No PCI (#43): the virtio bus implies virtio-PCI, which brings the PCI bus and its ECAM scan.
-# On QEMU virt with highmem that scan probes 256 buses, each probe a trap to QEMU: about 140 ms
-# of every boot on the Pi, for no device (the disks are virtio-mmio), and one more driver
-# reachable from the host side.
+# On QEMU virt with highmem the ECAM covers 256 buses: 8192 config reads, each an exit to QEMU,
+# and a 256 MiB window mapped page by page. About 140 ms of every boot on the Pi, for no device
+# (the disks are virtio-mmio). This drops the guest's PCI code (it also wrote BARs and enabled
+# bus mastering); QEMU's PCIe host bridge is still there, so QEMU's surface is unchanged.
 # CONFIG_LIBVIRTIO_PCI is not set

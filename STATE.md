@@ -52,9 +52,9 @@ TCG, `-cpu cortex-a72`:
    copied back (#62), is in review. Then #43 (cold start), #44 (pooling), #45 (baselines).
    #43 (cold start) in progress. The first Pi run of the cold-start bench (#64) found a
    regression: M1's own command now takes 437 ms to hello, against 277 ms at M1. #49's virtio
-   bus `imply`d virtio-PCI, so the PCI bus and its ECAM scan, which on QEMU virt with highmem
-   probes 256 buses, each probe a trap (`highmem=off` cut 140 ms). The kernel now has no PCI,
-   and build.sh refuses it.
+   bus `imply`d virtio-PCI, so the PCI bus and its ECAM scan: on QEMU virt with highmem, 8192
+   config reads (each an exit) and a 256 MiB window mapped (`highmem=off` cut 140 ms). The
+   kernel now has no PCI, and build.sh refuses it.
    Next, in issue order: pooling ADR 0006 (#44), baselines (#45).
 2. M1: the product build lives in `unikernel/` (#15, done): `make m1-build`/`m1-run`/`m1-test`,
    16 behaviour tests, the `unikernel` workflow (TCG, then KVM on the Pi). Paging and W^X are on,
