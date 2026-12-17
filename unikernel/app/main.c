@@ -174,18 +174,28 @@ int main(int argc, char *argv[])
 	}
 	/*
 	 * WAMR keeps the module's initial size when it is over the limit (with
-	 * a warning): refuse such a module. Multi-memory is off: one memory.
+	 * a warning): refuse such a module. Compare bytes, not pages: for a
+	 * module without memory.grow, WAMR folds all initial pages into one
+	 * page of init x 64 KiB (wasm_loader.c), so a page count says nothing.
+	 * Multi-memory is off: one memory.
 	 */
 	mem = wasm_runtime_get_default_memory(inst);
-	if (mem_pages && mem &&
-	    (wasm_memory_get_cur_page_count(mem) > mem_pages ||
-	     wasm_memory_get_max_page_count(mem) > mem_pages)) {
-		fprintf(stderr, "%s: memory: %llu pages initial, limit %u\n",
-			pfx,
-			(unsigned long long)wasm_memory_get_cur_page_count(mem),
-			(unsigned)mem_pages);
-		runio_status(RUNIO_KIND_REFUSED, 0);
-		goto out_inst;
+	if (mem_pages && mem) {
+		uint64_t bpp = wasm_memory_get_bytes_per_page(mem);
+		uint64_t cur = wasm_memory_get_cur_page_count(mem) * bpp;
+		uint64_t max = wasm_memory_get_max_page_count(mem) * bpp;
+		uint64_t limit = (uint64_t)mem_pages * 65536;
+
+		if (cur > limit || max > limit) {
+			fprintf(stderr,
+				"%s: memory: %llu KiB initial, %llu KiB "
+				"maximum, limit %llu KiB\n",
+				pfx, (unsigned long long)(cur >> 10),
+				(unsigned long long)(max >> 10),
+				(unsigned long long)(limit >> 10));
+			runio_status(RUNIO_KIND_REFUSED, 0);
+			goto out_inst;
+		}
 	}
 	if (!wasm_runtime_lookup_function(inst, "_start")) {
 		fprintf(stderr, "%s: the module has no _start\n", pfx);
