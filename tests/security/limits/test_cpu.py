@@ -7,7 +7,8 @@
 - `--cpu-ms` also stops a `memory.fill` loop, which does 64 KiB of work per fuel unit.
 - The wall clock (`--timeout`) still stops a module when no other limit is set.
 - With `--fuel`, a module that runs code at instantiation (a start section) is refused, and a
-  trap whose text the module chose can't pass for running out of fuel.
+  module can't pass for running out of fuel through an import named like the fuel exception
+  (refused at load since ADR 0007).
 
 Modules are raw wasm built here. Needs the product and fuel kernels (unikernel/build.sh product
 fuel); QEMU as for unikernel/host/wasmbox. Usage: tests/security/limits/test_cpu.py
@@ -54,8 +55,9 @@ def name(t):
     return leb(len(t)) + t.encode()
 
 
-# Imports, as functions 0..3: fd_write, random_get, proc_exit, and an unlinked env function
-# whose name is the fuel exception's text (a module must not be able to fake that status).
+# Imports, as functions 0..2: fd_write, random_get, proc_exit. fake.wasm adds a fourth: an env
+# function whose name is the fuel exception's text (a module must not be able to fake that
+# status). Since ADR 0007 the guest refuses that import at load.
 IMPORTS = [("wasi_snapshot_preview1", "fd_write", b"\x60\x04\x7f\x7f\x7f\x7f\x01\x7f"),
            ("wasi_snapshot_preview1", "random_get", b"\x60\x02\x7f\x7f\x01\x7f"),
            ("wasi_snapshot_preview1", "proc_exit", b"\x60\x01\x7f\x00"),
@@ -64,13 +66,14 @@ IMPORTS = [("wasi_snapshot_preview1", "fd_write", b"\x60\x04\x7f\x7f\x7f\x7f\x01
 GO = b"\x41\x01\x41\x00\x41\x01\x41\x08\x10\x00\x1a"
 
 
-def module(path, body, start=False):
+def module(path, body, start=False, fake=False):
     """_start writes "go\n", then runs `body` (no locals, no end). With start=True the same
     code is also the module's start function (it runs at instantiation)."""
-    types = [b"\x60\x00\x00"] + [t for _, _, t in IMPORTS]
-    imps = [name(m) + name(n) + b"\x00" + leb(i + 1) for i, (m, n, _) in enumerate(IMPORTS)]
+    imports = IMPORTS if fake else IMPORTS[:3]
+    types = [b"\x60\x00\x00"] + [t for _, _, t in imports]
+    imps = [name(m) + name(n) + b"\x00" + leb(i + 1) for i, (m, n, _) in enumerate(imports)]
     func = b"\x00" + GO + body + b"\x0b"
-    fidx = len(IMPORTS)
+    fidx = len(imports)
     data = b"\x00\x41\x00\x0b" + leb(19) + bytes([16, 0, 0, 0, 3, 0, 0, 0]) + bytes(8) + b"go\n"
     mod = (b"\0asm\1\0\0\0" + sec(1, vec(types)) + sec(2, vec(imps)) + sec(3, vec([b"\x00"]))
            + sec(5, vec([b"\x00\x01"]))
@@ -98,7 +101,7 @@ rand = module(os.path.join(SCRATCH, "rand.wasm"),
 # loop: memory.fill(0, 0, 65536); br 0: one dispatch, 64 KiB of work
 fill = module(os.path.join(SCRATCH, "fill.wasm"),
               b"\x03\x40\x41\x00\x41\x00\x41\x80\x80\x04\xfc\x0b\x00\x0c\x00\x0b")
-fake = module(os.path.join(SCRATCH, "fake.wasm"), b"\x10\x03")  # call the unlinked import
+fake = module(os.path.join(SCRATCH, "fake.wasm"), b"\x10\x03", fake=True)  # call it
 early = module(os.path.join(SCRATCH, "early.wasm"), LOOP, start=True)
 GO_OUT = b"go\n"
 
@@ -121,8 +124,24 @@ p, r = run(early, "--fuel", "1000000", "--timeout", "120")
 check("fuel: a module with a start section (runs before fuel applies) is refused",
       r["status"] == "refused" and p.stdout == b"", (p.stdout, r))
 p, r = run(fake, "--fuel", "1000000", "--timeout", "120")
-check("fuel: a trap whose text the module chose (unlinked import named like the fuel "
-      "exception) stays a trap", r["status"] == "trap" and p.returncode == 125, r)
+# Before ADR 0007 this module ran and trapped, and the guest's exact match on the exception
+# text kept the trap from reading as fuel. Now its import is refused at load: never fuel.
+check("fuel: a module importing a function named like the fuel exception is refused, never "
+      "reported as fuel", r["status"] == "refused" and p.returncode == 126 and
+      "import not allowed" in r.get("console_tail", ""), r)
+
+# The guest's exact match on the fuel text, still exercised: an allowed import with the wrong
+# signature stays unlinked, and calling it traps (WAMR's text, not the module's): not fuel.
+wrong = (b"\0asm\1\0\0\0" + sec(1, vec([b"\x60\x00\x00"]))
+         + sec(2, vec([name("wasi_snapshot_preview1") + name("fd_write") + b"\x00\x00"]))
+         + sec(3, vec([b"\x00"])) + sec(5, vec([b"\x00\x01"]))
+         + sec(7, vec([name("_start") + b"\x00\x01", name("memory") + b"\x02\x00"]))
+         + sec(10, vec([b"\x04\x00\x10\x00\x0b"])))
+with open(os.path.join(SCRATCH, "wrongsig.wasm"), "wb") as f:
+    f.write(wrong)
+p, r = run(os.path.join(SCRATCH, "wrongsig.wasm"), "--fuel", "1000000", "--timeout", "120")
+check("fuel: calling an import left unlinked (wrong signature) is a trap, not fuel",
+      r["status"] == "trap" and p.returncode == 125, r)
 
 print("test_cpu: %d/%d passed" % (count - len(failures), count))
 sys.exit(1 if failures else 0)
