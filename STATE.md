@@ -43,8 +43,11 @@ TCG, `-cpu cortex-a72`:
 2. M1: the product build lives in `unikernel/` (#15, done): `make m1-build`/`m1-run`/`m1-test`,
    16 behaviour tests, the `unikernel` workflow (TCG, then KVM on the Pi). Paging and W^X are on,
    with `tests/security/wx/` (#24, done); host allocations can't crash the guest (#28, done).
-   Measurements (#16, #17): `bench/m1.py` and a `bench` job on the Pi, in a `harness` PR for
-   Erika; then the first results committed to `bench/results/` from a run on `main`.
+   Measured on the Pi (#16, #17, `bench/m1.py`, `bench/results/m1-*.json`): hello takes about
+   277 ms and 82 MiB of QEMU RSS in the unikernel, against 12.5 ms and 1.8 MiB for iwasm and
+   62 ms and 21 MiB for wasmtime (medians, each including ~12 ms of spawn overhead). Most of the
+   unikernel's time is before its first console output (QEMU start and boot). All M1 issues are
+   done; next is Erika's review of M1, then M2.
 
 ## Known facts / gotchas
 
