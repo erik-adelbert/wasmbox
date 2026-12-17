@@ -44,8 +44,8 @@ TCG, `-cpu cortex-a72`:
    end-to-end runs in `tests/test_run.py`. #39: `--memory` (linear memory limit; guest RAM
    2 x limit + 1.5 x module + 17 x code + 32 MiB, measured; QEMU peak RSS on the Pi is about
    2 x limit + 55 MiB) and the run I/O security corpus (`tests/security/runio/`, #52) are done.
-   #40: ADR 0005 proposed (`--cpu-ms` from the host for every run; `--fuel`, WAMR metering, in a
-   separate fuel kernel because metering costs about 8% on the Pi), waiting for Erika. Next, in
+   #40 done (#55): ADR 0005 accepted (`--cpu-ms` from the host for every run; `--fuel`, WAMR
+   metering, in a separate fuel kernel because metering costs 8 to 15% on the Pi). Next, in
    issue order: wall clock and output (#41; the CLI has `--timeout` and `--max-output`
    already), WASI grants (#42), cold start (#43), pooling ADR 0006 (#44), baselines (#45).
 2. M1: the product build lives in `unikernel/` (#15, done): `make m1-build`/`m1-run`/`m1-test`,

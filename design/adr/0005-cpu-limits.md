@@ -1,10 +1,10 @@
 # ADR 0005: Bounding a run's CPU: fuel in the guest, CPU time from the host
 
-- Status: proposed
+- Status: accepted (#55)
 - Date: 2026-12-17
 - Deciders: Erika
-- Evidence: `design/research/m2-cpu/` (#40). The metering cost was measured under KVM on the
-  Pi 4. The functional tests ran under TCG, with no performance claims.
+- Evidence: `design/research/m2-cpu/` (#40) and `bench/results/m2-cpu-*.json` (CI on main).
+  The metering cost was measured under KVM on the Pi 4. The functional tests ran under TCG, with no performance claims.
 
 ## Context
 
@@ -48,6 +48,12 @@ These come from the Pi 4 under KVM (`design/research/m2-cpu/`). On `cpu_work`, a
 workload, the metered kernel did the same work 7.5% slower with no limit set, and 8.6% slower
 with `--fuel` set. Samples spread by about ±3%, and the overhead fell between 6% and 10% in
 every pairing. Boot time is unchanged, and the image is 12 KB larger.
+
+Two later runs of `bench/m2_cpu.py` in CI (the PR, then main after #55) measured 10.8% and
+15.4% (11.1% and 15.1% with `--fuel` set). The fuel kernel's work time was steady across all
+three runs (4.53 to 4.71 s); the product's moved (4.08 to 4.25 s). So metering costs 8 to 15%
+on this workload, and more runs would narrow it. The decision stands either way: a larger cost
+only strengthens the case for keeping metering out of the product kernel.
 
 ## Decision
 

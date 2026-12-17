@@ -47,7 +47,7 @@ Runs use two virtio-blk disks (ADR 0004), specified in `io-format.md`:
 - CPU (#40, ADR 0005): `--cpu-ms N` limits QEMU's CPU time (status `cpu-limit`), for any
   module, host calls included. `--fuel N` limits fast-interp instructions (status `fuel`,
   deterministic, at most 2^31-1); it runs on the `fuel` kernel (`build.sh fuel`: the product
-  plus WAMR's metering, about 8% slower on the Pi). Every limit exits with 124.
+  plus WAMR's metering, 8 to 15% slower on the Pi). Every limit exits with 124.
 - Tests: `host/test_wbio.py` (format, 24 unit tests) and `tests/test_run.py` (end-to-end
   runs), both from `run-tests.sh`.
 
