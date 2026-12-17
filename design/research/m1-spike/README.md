@@ -160,14 +160,17 @@ are the semantics of a granted directory, since none is granted.
 | For comparison, approach 1: elfloader kernel + musl `iwasm` | 747,728 + 335,120 B |
 
 The musl source (`musl-1.2.3.tar.gz`, sha256 `7d5b0b6062521e4627e099e4c9dc8248d32a30285e959b7eecaa780cf8cfd4a4`,
-the same on two downloads, a day apart) is fetched on the host from `www.musl-libc.org`.
+the same on two downloads a day apart, and in Debian's archive) is fetched on the host from `www.musl-libc.org`.
 - The build containers can't reach that host through the sandbox proxy, while github.com and
   deb.debian.org work.
 - The script checks the checksum and hands the file to `lib-musl`, which does no checksum of its
   own. If the file is already in the work directory, the script uses it, still checked.
 - No upstream checksum exists to compare against (musl signs releases with GPG). The product build
   should verify the signature.
-- `www.musl-libc.org` returned 502s and timeouts during one rerun.
+- `www.musl-libc.org` has outages: 502s and timeouts during one rerun, and unreachable from both
+  the sandbox and GitHub's runner on 2026-12-17. `native.sh` then falls back to Debian's copy of the
+  upstream tarball on snapshot.debian.org, which is byte-identical (same sha256): a third
+  independent source for the pinned checksum.
 
 `app/wamr-sources.uk` is generated from WAMR's CMake `compile_commands.json` for this configuration
 (fast interpreter, WASI, no threads, no SIMD, software bounds checks): 46 sources, their macros

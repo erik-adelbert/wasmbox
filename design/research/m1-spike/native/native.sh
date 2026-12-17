@@ -6,7 +6,7 @@
 # Usage: design/research/m1-spike/native/native.sh <empty work dir>
 # The musl source is fetched on the host (www.musl-libc.org, approved for this sandbox) and
 # checked against its sha256; everything else runs in the pinned Debian image.
-# Network: www.musl-libc.org, Docker Hub (image pull, unless cached), deb.debian.org, github.com.
+# Network: www.musl-libc.org (or snapshot.debian.org), Docker Hub (image pull, unless cached), deb.debian.org, github.com.
 # Exit 0 only if every test module behaves as expected (boot-tests.sh).
 # arm64 hosts only (the WASI SDK and the QEMU invocation assume it).
 set -euo pipefail
@@ -14,6 +14,10 @@ set -euo pipefail
 IMAGE=debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0
 MUSL_TGZ=musl-1.2.3.tar.gz
 MUSL_SHA256=7d5b0b6062521e4627e099e4c9dc8248d32a30285e959b7eecaa780cf8cfd4a4
+# Upstream first. www.musl-libc.org has outages, so fall back to Debian's copy of the same
+# upstream tarball (byte-identical: same sha256). The checksum is checked whichever one answers.
+MUSL_URLS="https://www.musl-libc.org/releases/$MUSL_TGZ
+https://snapshot.debian.org/archive/debian/20220501T000000Z/pool/main/m/musl/musl_1.2.3.orig.tar.gz"
 
 if [[ "${1:-}" != --inside ]]; then
   case "$(uname -m)" in arm64 | aarch64) ;; *) echo "arm64 hosts only" >&2; exit 1 ;; esac
@@ -29,8 +33,15 @@ if [[ "${1:-}" != --inside ]]; then
   done
   rm -f "$work/$MUSL_TGZ.part"
   if [[ ! -f "$work/$MUSL_TGZ" ]]; then
-    curl -fsS -o "$work/$MUSL_TGZ.part" "https://www.musl-libc.org/releases/$MUSL_TGZ"
-    mv "$work/$MUSL_TGZ.part" "$work/$MUSL_TGZ"
+    for url in $MUSL_URLS; do
+      echo "fetching $url"
+      if curl -fsSL --connect-timeout 20 --max-time 300 -o "$work/$MUSL_TGZ.part" "$url"; then
+        mv "$work/$MUSL_TGZ.part" "$work/$MUSL_TGZ"
+        break
+      fi
+      rm -f "$work/$MUSL_TGZ.part"
+    done
+    [[ -f "$work/$MUSL_TGZ" ]] || { echo "could not fetch $MUSL_TGZ from any source" >&2; exit 1; }
   fi
   if command -v sha256sum >/dev/null; then sum=(sha256sum); else sum=(shasum -a 256); fi
   echo "$MUSL_SHA256  $work/$MUSL_TGZ" | "${sum[@]}" -c -
