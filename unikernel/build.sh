@@ -11,7 +11,7 @@
 #   doesn't lint the fetched sources): sources, builds, and out/ with
 #   out/<variant>/wasmbox_qemu-arm64, out/hello.wasm and out/hello.cpio.
 # Needs Docker and an arm64 host. Network: Docker Hub (base image), deb.debian.org, github.com,
-#   www.musl-libc.org (or snapshot.debian.org).
+#   snapshot.debian.org (the musl tarball, pins.sh).
 set -euo pipefail
 
 here="$(cd "$(dirname "$0")" && pwd)"
@@ -28,8 +28,8 @@ if [[ "${1:-}" != --inside ]]; then
   mkdir -p "$work/dl"
   work="$(cd "$work" && pwd)"
 
-  # The musl tarball comes from the host: the sandbox's build containers can't reach
-  # www.musl-libc.org, and lib-musl doesn't check what it downloads. Checked here.
+  # The musl tarball is fetched here, on the host, and checked against its pin: lib-musl
+  # doesn't check what it downloads, and the build container stays offline for it.
   if command -v sha256sum >/dev/null; then sum=(sha256sum); else sum=(shasum -a 256); fi
   tgz="$work/dl/$MUSL_TGZ"
   if [[ ! -f "$tgz" ]]; then
