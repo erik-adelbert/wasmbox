@@ -1,6 +1,6 @@
 # ADR 0006: Cold start below QEMU's: a pool of paused, unbooted QEMUs
 
-- Status: proposed
+- Status: accepted (Erika, 2026-12-17)
 - Date: 2026-12-17
 - Deciders: Erika
 - Evidence: the cold-start bench (#43): `bench/results/m2-coldstart-20261217T215034Z-b77156cff834.json`

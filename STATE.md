@@ -46,7 +46,7 @@ TCG, `-cpu cortex-a72`:
    metering, in a separate fuel kernel because metering costs 8 to 15% on the Pi). #41 done (#57):
    a write past `--max-output` stops the module (status `output-limit`); `--timeout` covers
    sleeping; host memory follows the cap, not the flood (checked for QEMU too on the Pi).
-   #42 done: ADR 0007 proposed (an import allowlist: preview1 without proc_raise and without
+   #42 done: ADR 0007 accepted (an import allowlist: preview1 without proc_raise and without
    WAMR's socket extension; `--dir` grants copied in, `:rw` copied out), all three steps merged
    (#59, #61, #63). #43 (cold start) in progress: `bench/m2_coldstart.py` (#64) times each phase
    of a run (QEMU alone, guest to `main` by its own counter, the module, the exit) and eleven
@@ -57,12 +57,12 @@ TCG, `-cpu cortex-a72`:
    on the Pi a run of hello.wasm went from 400 to 249 ms to its exit line, and M1's command
    from 437 back to 289 ms. With the banner off too (11 ms), #43 is done: the remaining time is
    mostly QEMU's own start (about 150 ms before the VM exists); see bench/README.md.
-   #44 in progress: ADR 0006 proposed, a pool of paused, unbooted QEMUs (`-S`, then QMP `cont`
+   #44 in progress: ADR 0006 accepted, a pool of paused, unbooted QEMUs (`-S`, then QMP `cont`
    once the run's input is written), each used once. QEMU's own start is most of what remains
    (182 ms to ready, of 238), and only not starting QEMU per run removes it; the guest runs no
    code before its input exists. Snapshots keep QEMU's start and clone the CSPRNG state into
-   every run. M2's bar (below M1's 277 ms) is already met by #43. Implementation waits for
-   Erika's decision on the ADR.
+   every run. M2's bar (below M1's 277 ms) is already met by #43. Implementation next, in
+   small PRs.
    #45 (baselines) waits on Erika: rootless Podman on the Pi for the container baselines
    (design/erika.md §6c). Every baseline is fetched by CI, pinned by version and checksum:
    - gVisor: release 20261214.0, aarch64;
