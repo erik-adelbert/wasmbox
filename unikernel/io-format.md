@@ -82,7 +82,8 @@ length  u32   stdout and stderr: >= 1, and at most 2^30 (larger writes become se
   - kind 1: the module exited, and `code` is its exit code, a u32 (WASI exit codes are
     unsigned);
   - kind 2: it trapped, and `code` is 0;
-  - kind 3: WasmBox refused or failed to load it, and `code` is 0.
+  - kind 3: WasmBox refused or failed to load it, and `code` is 0;
+  - kind 4: the module ran out of fuel (its instruction limit), and `code` is 0.
 - The host ignores anything after it.
 
 ## Trust

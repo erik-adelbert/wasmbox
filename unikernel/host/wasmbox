@@ -146,7 +146,8 @@ def host_ram_mib():
     return None
 
 
-def qemu_command(accel, kernel, rootfs, tmp, timeout, tag, ram_mib, memory):
+def qemu_command(accel, kernel, rootfs, tmp, timeout, tag, ram_mib, memory, fuel=None,
+                 cpu_limit=None):
     """The QEMU command (a list) and the container name, if it runs in one."""
     if accel == "kvm":
         machine = ["-machine", "virt,gic-version=host", "-accel", "kvm", "-cpu", "host"]
@@ -163,7 +164,8 @@ def qemu_command(accel, kernel, rootfs, tmp, timeout, tag, ram_mib, memory):
             "-device", "virtio-blk-device,drive=in,discard=off,write-zeroes=off",
             "-drive", "file=%s/out.img,if=none,id=out,format=raw" % d,
             "-device", "virtio-blk-device,drive=out,discard=off,write-zeroes=off",
-            "-append", "wasmbox %s -- -t %s -m %d" % (fstab, tag, memory)]
+            "-append", "wasmbox %s -- -t %s -m %d%s" % (
+                fstab, tag, memory, " -f %d" % fuel if fuel else "")]
 
     if shutil.which("qemu-system-aarch64"):
         return ["qemu-system-aarch64"] + args(kernel, rootfs, tmp), None
@@ -176,7 +178,10 @@ def qemu_command(accel, kernel, rootfs, tmp, timeout, tag, ram_mib, memory):
     cmd = ["docker", "run", "--rm", "--name", name,
            "--user", "%d:%d" % (os.getuid(), os.getgid()),
            "-v", "%s:/k:ro" % kd, "-v", "%s:/r:ro" % rd, "-v", "%s:/d" % tmp, img,
-           "timeout", "-s", "KILL", str(int(timeout) + 1), "qemu-system-aarch64"]
+           "timeout", "-s", "KILL", str(int(timeout) + 1)]
+    if cpu_limit:  # whole seconds in the container: ulimit -t (SIGXCPU, then SIGKILL)
+        cmd += ["bash", "-c", 'ulimit -t "$0" && exec "$@"', str(-(-cpu_limit // 1000))]
+    cmd += ["qemu-system-aarch64"]
     return cmd + args("/k/" + os.path.basename(kernel), "/r/" + os.path.basename(rootfs),
                       "/d"), name
 
@@ -210,22 +215,37 @@ class Console:
         return bytes(self.tail[-2048:]).decode("utf-8", "replace")
 
 
-def watch(proc, console, deadline):
-    """Stream the console until QEMU exits or the deadline passes. True if it timed out."""
+def cpu_ms(pid):
+    """CPU time (user + system, all threads) of a process, in ms; None if unknown."""
+    try:
+        with open("/proc/%d/stat" % pid) as f:
+            fields = f.read().rsplit(")", 1)[1].split()
+        return (int(fields[11]) + int(fields[12])) * 1000 // os.sysconf("SC_CLK_TCK")
+    except (OSError, ValueError, IndexError):
+        return None
+
+
+def watch(proc, console, deadline, cpu_limit=None):
+    """Stream the console until QEMU exits, the deadline passes, or (host QEMU, Linux) its CPU
+    time passes cpu_limit ms. Returns None, "timeout" or "cpu-limit"."""
     fd = proc.stdout.fileno()
     while True:
         left = deadline - time.monotonic()
         if left <= 0:
-            return True
-        ready, _, _ = select.select([fd], [], [], min(left, 1.0))
+            return "timeout"
+        if cpu_limit is not None:
+            used = cpu_ms(proc.pid)
+            if used is not None and used > cpu_limit:
+                return "cpu-limit"
+        ready, _, _ = select.select([fd], [], [], min(left, 0.02 if cpu_limit else 1.0))
         if ready:
             chunk = os.read(fd, 65536)
             if not chunk:
                 proc.wait()
-                return False
+                return None
             console.feed(chunk)
         elif proc.poll() is not None:
-            return False
+            return None
 
 
 def run(opts, module, argv):
@@ -264,13 +284,19 @@ def run(opts, module, argv):
                                (ram, opts.memory >> 20, host))
         result.update(memory=opts.memory, guest_ram_mib=ram)
         cmd, container = qemu_command(opts.accel, opts.kernel, rootfs, tmp, opts.timeout, tag,
-                                      ram, opts.memory)
+                                      ram, opts.memory, opts.fuel, opts.cpu_ms)
         console = Console(opts.console, tag)
         start = time.monotonic()
+        def limit_cpu():  # host QEMU: the kernel's backstop, whole seconds (SIGXCPU)
+            secs = -(-opts.cpu_ms // 1000) + 1
+            resource.setrlimit(resource.RLIMIT_CPU, (secs, secs + 1))
+
         proc = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                                stderr=subprocess.STDOUT, start_new_session=True)
+                                stderr=subprocess.STDOUT, start_new_session=True,
+                                preexec_fn=limit_cpu if opts.cpu_ms and not container else None)
         try:
-            timed_out = watch(proc, console, start + opts.timeout)
+            stopped = watch(proc, console, start + opts.timeout,
+                            opts.cpu_ms if not container else None)
         finally:
             if proc.poll() is None:
                 if container:
@@ -281,8 +307,10 @@ def run(opts, module, argv):
         result["seconds"] = round(time.monotonic() - start, 3)
         if not container:
             # QEMU is this process's only waited-for child: its peak RSS (KiB on Linux).
-            rss = resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss
-            result["qemu_peak_rss_kib"] = rss // 1024 if sys.platform == "darwin" else rss
+            ru = resource.getrusage(resource.RUSAGE_CHILDREN)
+            result["qemu_peak_rss_kib"] = ru.ru_maxrss // 1024 if sys.platform == "darwin" \
+                else ru.ru_maxrss
+            result["qemu_cpu_ms"] = int((ru.ru_utime + ru.ru_stime) * 1000)
         out = wbio.parse_output(os.path.join(tmp, "out.img"), out_size)
         if opts.input_disk:
             with open(opts.input_disk, "rb") as a, open(os.path.join(tmp, "in.img"), "rb") as b:
@@ -293,8 +321,14 @@ def run(opts, module, argv):
     stderr = bytes(out.stderr[:max(room - len(stdout), 0)])
     truncated = out.truncated or len(stdout) < len(out.stdout) or len(stderr) < len(out.stderr)
     result.update(stdout_bytes=len(stdout), stderr_bytes=len(stderr), truncated=truncated)
-    if timed_out:
+    # The kernel's CPU backstop: SIGXCPU (or the SIGKILL after it) on QEMU itself, or, in the
+    # container, the same signal seen through timeout(1) as 128 + signal.
+    rlimit_hit = opts.cpu_ms and not out.status and stopped is None and proc.returncode in (
+        -signal.SIGXCPU, -signal.SIGKILL, 128 + signal.SIGXCPU, 128 + signal.SIGKILL)
+    if stopped == "timeout":
         result.update(status="timeout", error="no result within %ss" % opts.timeout)
+    elif stopped == "cpu-limit" or rlimit_hit:
+        result.update(status="cpu-limit", error="QEMU used more than %d ms of CPU" % opts.cpu_ms)
     elif out.status:
         result.update(status=out.status[0], code=out.status[1])
     elif not console.booted:
@@ -312,7 +346,9 @@ def exit_status(result):
     if s == "exit":
         c = result["code"]
         return c if 0 <= c <= 255 else 255
-    return {"timeout": EXIT_TIMEOUT, "trap": EXIT_CRASH, "crash": EXIT_CRASH}.get(s, EXIT_HOST)
+    return {"timeout": EXIT_TIMEOUT, "fuel": EXIT_TIMEOUT, "cpu-limit": EXIT_TIMEOUT,
+            "trap": EXIT_CRASH,
+            "crash": EXIT_CRASH}.get(s, EXIT_HOST)
 
 
 def main():
@@ -325,6 +361,8 @@ def main():
     r.add_argument("--timeout", type=float)
     r.add_argument("--max-output", type=int, default=1 << 20)
     r.add_argument("--memory", type=parse_size, default="64M")
+    r.add_argument("--fuel", type=int)
+    r.add_argument("--cpu-ms", type=int)
     r.add_argument("--guest-ram", type=int, help=argparse.SUPPRESS)  # MiB, for measurements
     # Test-only (tests/security/runio): boot on this input disk as is; MODULE still sizes RAM.
     r.add_argument("--input-disk", help=argparse.SUPPRESS)
@@ -344,6 +382,10 @@ def main():
         opts.timeout = 60.0 if opts.accel == "kvm" else 300.0
     if not 0 <= opts.max_output <= MAX_OUTPUT or opts.timeout <= 0:
         ap.error("--max-output must be in 0..2^31 and --timeout > 0")
+    if opts.fuel is not None and not 1 <= opts.fuel <= (1 << 31) - 1:
+        ap.error("--fuel must be 1..2^31-1 (WAMR's instruction counter is an int)")
+    if opts.cpu_ms is not None and opts.cpu_ms < 1:
+        ap.error("--cpu-ms must be >= 1")
     if opts.guest_ram is not None and not 16 <= opts.guest_ram <= 1 << 20:
         ap.error("--guest-ram must be 16..2^20 MiB")
     if not 64 << 10 <= opts.memory <= MAX_MEMORY or opts.memory % (64 << 10):

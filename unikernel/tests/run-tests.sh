@@ -31,7 +31,7 @@ if [[ "${SKIP_MODULE_BUILD:-0}" != 1 ]]; then
     rm -rf /t/rootfs && mkdir -p /t/rootfs/dev /t/rootfs/tmp
     "$WASI_SDK/bin/clang" --target=wasm32-wasip1 -O2 -o /t/rootfs/hello.wasm /u/examples/hello.c
     for m in exit3 exit256 nonl forge oob oob_edge oob_wrap recurse grow heapoom random escape wasi_escape loop \
-        io_args io_echo io_binary io_interleave io_flood io_spin io_writes; do
+        io_args io_echo io_binary io_interleave io_flood io_spin io_writes cpu_work cpu_random; do
       "$WASI_SDK/bin/clang" --target=wasm32-wasip1 -O1 -o "/t/rootfs/$m.wasm" "/u/tests/$m.c"
     done
     # #39: mem_limit as is, with an 8 MiB initial memory, and with a 2 MiB maximum.
