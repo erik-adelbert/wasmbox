@@ -241,9 +241,16 @@ static int runs_at_instantiation(wasm_module_t module, const uint8_t *buf,
 
 int main(int argc, char *argv[])
 {
-	/* First: the guest's clock on entering main, for -B (#43). */
+	/* First: the guest's clocks on entering main, for -B (#43). The
+	 * monotonic clock starts at Unikraft's time init (after the heap and
+	 * IRQ setup); the virtual counter, under KVM, near the VM's creation.
+	 */
 	unsigned long long main_us = ukplat_monotonic_clock() / 1000;
-	int bench = 0; /* -B 1: print it (bench/m2_coldstart.py) */
+	unsigned long long cntvct, cntfrq;
+	int bench = 0; /* -B 1: print them (bench/m2_coldstart.py) */
+
+	__asm__ __volatile__("isb; mrs %0, cntvct_el0" : "=r"(cntvct));
+	__asm__ __volatile__("mrs %0, cntfrq_el0" : "=r"(cntfrq));
 	const char *tag = NULL;
 	uint32_t mem_pages = 0;
 	long fuel = -1; /* -f N: instruction limit (WAMR metering); -1 none */
@@ -296,7 +303,8 @@ int main(int argc, char *argv[])
 	if (tag)
 		snprintf(pfx, sizeof(pfx), "wamr[%s]", tag);
 	if (bench)
-		printf("%s: main at %llu us\n", pfx, main_us);
+		printf("%s: main at %llu us, cntvct %llu, cntfrq %llu\n", pfx,
+		       main_us, cntvct, cntfrq);
 	wasi_argv[0] = (char *)path;
 
 	/*

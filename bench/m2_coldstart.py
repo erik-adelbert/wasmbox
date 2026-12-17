@@ -20,6 +20,7 @@ import importlib.util
 import json
 import os
 import platform
+import random
 import re
 import select
 import shutil
@@ -46,16 +47,27 @@ _loader.exec_module(wasmbox)
 MEMORY = 64 << 20  # wasmbox's default --memory
 METHOD = {
     "runs": "Each variant runs --warmup rounds (discarded), then the variants take turns, one "
-            "run each, --runs rounds. cpufreq records the governor and frequency before and after.",
+            "run each, --runs rounds, in an order shuffled each round (seed recorded). cpufreq "
+            "records the governor and frequency before and after. A run whose QEMU writes "
+            "anything to stderr fails the bench.",
     "t_first_ms": "Spawn to QEMU's first console byte: QEMU's start and the guest's boot up to "
                   "its first output (the banner, or with the quiet kernel the main line).",
     "t_main_ms": "Spawn to the end of the guest's 'main at' line (-B 1): the guest reached "
-                 "main(). guest_main_us is the guest's own monotonic clock there.",
+                 "main().",
+    "guest_main_us": "Unikraft's monotonic clock at main(): it starts at ukplat_time_init, after "
+                     "the early boot, constructors, heap and interrupt setup, so it covers only "
+                     "what follows (vfs, initrd, virtio probe, the banner).",
+    "guest_counter_us": "CNTVCT_EL0 / CNTFRQ_EL0 at main(): under KVM the virtual counter starts "
+                        "near the VM's creation, so this is the guest's whole life to main(), "
+                        "early boot included (an assumption: compare with t_main_ms).",
     "t_done_ms": "Spawn to the end of the 'exited with 0' line: the module ran and its status "
                  "record is written.",
     "t_exit_ms": "Spawn to QEMU's exit (waitpid): adds the guest's shutdown and QEMU's teardown.",
-    "qemu-alone": "The base machine and devices with -S (no guest code runs) and -qmp stdio: "
-                  "t_first_ms is the QMP greeting, so QEMU's own start; t_exit_ms after 'quit'.",
+    "qemu-alone": "The base machine and devices with -S (no guest code runs) and -qmp stdio. "
+                  "t_first_ms is the QMP greeting, which QEMU sends before it builds the board; "
+                  "t_main_ms is the reply to qmp_capabilities, which comes from the main loop, "
+                  "so after the board, RAM, kernel and devices: QEMU's own start. t_exit_ms "
+                  "after 'quit'.",
 }
 
 
@@ -95,7 +107,8 @@ def variants(base_cmd, quiet_cmd, padded_cmd, initrd_cmd, ram):
         "ram-1G": ("guest RAM 1 GiB", opt(base_cmd, "-m", "1024M")),
         "ram-4G": ("guest RAM 4 GiB", opt(base_cmd, "-m", "4096M")),
         "quiet": ("the kernel without the boot banner (build.sh quiet)", quiet_cmd),
-        "no-disks": ("no virtio-blk devices: hello.wasm in the initrd (M1's path)", initrd_cmd),
+        "no-disks": ("no virtio-blk devices: hello.wasm in the initrd (M1's path; the module's "
+                     "output goes to the console, and the initrd holds it)", initrd_cmd),
         "nographic": ("-nographic (M1's console) instead of -nodefaults -serial stdio",
                       [c for c in drop(base_cmd, ("-display", "none"), ("-monitor", "none"),
                                        ("-serial", "stdio")) if c != "-nodefaults"] +
@@ -104,8 +117,9 @@ def variants(base_cmd, quiet_cmd, padded_cmd, initrd_cmd, ram):
         "acpi-off": ("-machine ...,acpi=off", opt(base_cmd, "-machine", m + ",acpi=off")),
         "no-user-config": ("-no-user-config", base_cmd[:q + 1] + ["-no-user-config"] +
                            base_cmd[q + 1:]),
-        "image-16M": ("the same kernel Image padded with zeros to 16 MiB (QEMU loads the whole "
-                      "file)", padded_cmd),
+        "image-16M": ("the same kernel Image padded with zeros to 16 MiB: QEMU reads and copies "
+                      "the whole file; a larger kernel's own costs (bss, text) aren't in it",
+                      padded_cmd),
     }
     return v
 
@@ -123,13 +137,14 @@ def run_once(cmd, tmp, out_size, qmp=False, timeout=60):
                              capture_output=True).stdout.strip():
             time.sleep(0.2)  # the last run's container still holds the disks
     t0 = time.monotonic()
+    err = tempfile.TemporaryFile()
     p = subprocess.Popen(cmd, stdin=subprocess.PIPE if qmp else subprocess.DEVNULL,
-                         stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+                         stdout=subprocess.PIPE, stderr=err)
     buf = bytearray()
     t = {"first": None, "main": None, "done": None}
-    main_us = None
+    main_us = counter_us = None
+    state = 0  # QMP: 1 greeting answered, 2 capabilities acknowledged and quit sent
     fd = p.stdout.fileno()
-    sent = False
     while True:
         left = t0 + timeout - time.monotonic()
         if left <= 0:
@@ -147,20 +162,36 @@ def run_once(cmd, tmp, out_size, qmp=False, timeout=60):
         if t["first"] is None:
             t["first"] = now
         buf += chunk
-        if qmp and not sent and b'{"QMP"' in buf:
-            p.stdin.write(b'{"execute":"qmp_capabilities"}\n{"execute":"quit"}\n')
-            p.stdin.flush()
-            sent = True
-        if t["main"] is None:
-            m = re.search(rb"\]: main at (\d+) us\r?\n", buf)
+        tail = bytes(buf[-512:])  # each chunk can be a byte: don't rescan the whole console
+        try:
+            if qmp and state == 0 and b'{"QMP"' in buf:
+                p.stdin.write(b'{"execute":"qmp_capabilities"}\n')
+                p.stdin.flush()
+                state = 1
+            elif qmp and state == 1 and b'"return"' in buf:
+                t["main"] = now
+                p.stdin.write(b'{"execute":"quit"}\n')
+                p.stdin.flush()
+                state = 2
+        except BrokenPipeError:
+            break
+        if t["main"] is None and not qmp:
+            m = re.search(rb"\]: main at (\d+) us, cntvct (\d+), cntfrq (\d+)\r?\n", tail)
             if m:
                 t["main"], main_us = now, int(m.group(1))
-        if t["done"] is None and re.search(rb"exited with 0\r?\n", buf):
+                counter_us = int(m.group(2)) * 1000000 // max(int(m.group(3)), 1)
+        if t["done"] is None and re.search(rb"exited with 0\r?\n", tail):
             t["done"] = now
     p.wait()
     t_exit = (time.monotonic() - t0) * 1000
+    err.seek(0)
+    qemu_err = err.read()
+    err.close()
+    if qemu_err:
+        m1.die("QEMU wrote to stderr (it would shift the times): %s\n%s" % (
+            m1.public(" ".join(cmd)), qemu_err[-1500:].decode("utf-8", "replace")))
     if qmp:
-        ok = sent and p.returncode == 0
+        ok = state == 2 and p.returncode == 0
     else:
         ok = p.returncode == 0 and t["main"] is not None and t["done"] is not None
         if ok and out_size:
@@ -170,7 +201,7 @@ def run_once(cmd, tmp, out_size, qmp=False, timeout=60):
         m1.die("run failed: %s\n%s" % (m1.public(" ".join(cmd)),
                                        bytes(buf[-1500:]).decode("utf-8", "replace")))
     return {"t_first_ms": t["first"], "t_main_ms": t["main"], "t_done_ms": t["done"],
-            "t_exit_ms": t_exit, "guest_main_us": main_us}
+            "t_exit_ms": t_exit, "guest_main_us": main_us, "guest_counter_us": counter_us}
 
 
 def main():
@@ -179,6 +210,7 @@ def main():
     ap.add_argument("--warmup", type=int, default=2)
     ap.add_argument("--out")
     ap.add_argument("--allow-tcg", action="store_true")
+    ap.add_argument("--seed", type=int)
     a = ap.parse_args()
     if a.runs < 2:
         ap.error("--runs must be at least 2")
@@ -187,6 +219,8 @@ def main():
     out = os.path.join(work, "out")
     m1.scrub(work, "$WASMBOX_WORK")
     m1.scrub(ROOT, "$REPO")
+    if os.environ.get("RUNNER_TEMP"):
+        m1.scrub(os.environ["RUNNER_TEMP"], "$RUNNER_TEMP")
     m1.scrub(os.path.expanduser("~"), "~")
     kvm = os.access("/dev/kvm", os.R_OK | os.W_OK)
     if not kvm and not a.allow_tcg:
@@ -224,7 +258,8 @@ def main():
         initrd = drop(initrd, ("-drive", None), ("-device", None), ("-drive", None),
                       ("-device", None))
         i = initrd.index("-append")
-        initrd[i + 1] = re.sub(r" -- .*", " -- -t %s -B 1 /hello.wasm" % tag, initrd[i + 1])
+        initrd[i + 1] = re.sub(r" -- .*", " -- -t %s -B 1 -m %d -o %d /hello.wasm" % (
+            tag, MEMORY, 1 << 20), initrd[i + 1])
         padded = os.path.join(tmp, "img16m", "wasmbox_qemu-arm64")
         os.makedirs(os.path.dirname(padded))
         shutil.copyfile(product, padded)
@@ -233,8 +268,13 @@ def main():
         vs = variants(base, cmd_for(quiet), cmd_for(padded), initrd, ram)
         samples = {n: [] for n in vs}
         freq_before = m1.cpufreq()
+        seed = a.seed if a.seed is not None else random.SystemRandom().randrange(1 << 32)
+        rng = random.Random(seed)
         for rnd in range(a.warmup + a.runs):
-            for n, (_, cmd) in vs.items():
+            order = list(vs)
+            rng.shuffle(order)  # no variant always follows the same one
+            for n in order:
+                cmd = vs[n][1]
                 r = run_once(cmd, tmp, 0 if n in ("no-disks", "qemu-alone") else out_size,
                              qmp=n == "qemu-alone")
                 if rnd >= a.warmup:
@@ -244,7 +284,8 @@ def main():
         results = {}
         for n, (what, cmd) in vs.items():
             res = {"what": what, "command": cmd, "runs": samples[n]}
-            for k in ("t_first_ms", "t_main_ms", "t_done_ms", "t_exit_ms", "guest_main_us"):
+            for k in ("t_first_ms", "t_main_ms", "t_done_ms", "t_exit_ms", "guest_main_us",
+                      "guest_counter_us"):
                 xs = [s[k] for s in samples[n] if s[k] is not None]
                 if xs:
                     res[k] = m1.stats(xs)
@@ -278,6 +319,7 @@ def main():
                    "sha256": m1.sha256(hello)},
         "image_bytes": sizes,
         "guest_ram_mib": ram,
+        "seed": seed,
         "method": METHOD,
         "variants": results,
     })
