@@ -12,8 +12,8 @@ TCG, `-cpu cortex-a72`:
 - **native port works**: WAMR built into a Unikraft app over musl prints `hello from wasm`, exits
   cleanly with the module's exit code, traps out-of-bounds stores (far, at the edge, and 32-bit wrap),
   stops runaway recursion, grows memory until a clean refusal, serves `random_get`, and grants no
-  files (`design/research/m1-spike/native/`, 11 tests, script exits 0 from scratch). Not covered:
-  CPU exhaustion (M3);
+  files (`design/research/m1-spike/native/`, 11 tests, script exits 0 from scratch). The same 11
+  pass **under KVM on the Pi** (`m1-native` workflow, #21). Not covered: CPU exhaustion (M3);
 - the elfloader baseline prints `hello`, then crashes on exit.
 
 - `main` is pushed and Erika's signing key is the trusted signer. The repo is **public**, with the
@@ -40,8 +40,8 @@ TCG, `-cpu cortex-a72`:
    - #9 the bash guard blocks commands that only *mention* protected actions;
    - #10 move off the deprecated `vulnerability_alerts` argument;
    - #11 run `pi-check` inside `kvm-smoke`.
-2. M1: boot the native image on the Pi under KVM: workflow `m1-native` (#21, harness PR,
-   waiting for Erika's signature), the execution-mode ADR (#14), then `make m1-build`/`m1-run`
+2. M1: merge #21 (`m1-native`: TCG build plus KVM boot on the Pi, green; waiting for Erika's
+   signature), the execution-mode ADR (#14), then `make m1-build`/`m1-run`
    (#15) and the measurements (#16, #17). ADR 0002 (approach) is accepted.
 
 ## Known facts / gotchas

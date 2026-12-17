@@ -229,5 +229,8 @@ and include paths. Those macros describe a **Linux** build, though, and three of
   carries no ELF loader and no Linux process emulation.
 - Porting risk is in **silent** platform mismatches (N3, N6, N7): each one compiled and booted fine,
   and was found only by a guard or a behaviour test. The product build needs those tests (`tests/security/`).
-- Next to check, on the Pi under KVM (#15, #16): the same image with `-enable-kvm -cpu host
-  -machine virt,gic-version=2`, then the measurements. TCG says nothing about speed.
+- **Under KVM on the Pi 4, the same image passes the same 11 tests** (`m1-native` workflow, run
+  49944855032, 2026-12-17: `-machine virt,gic-version=2 -accel kvm -cpu host`, QEMU 8.2.2 on the
+  runner). Outputs match TCG line for line, including `grow` refused after 48 MiB in a 256 MiB guest.
+  The image was built on GitHub's arm64 runner and booted on the Pi unchanged.
+- Next: the measurements, on the Pi only (#16, #17). TCG says nothing about speed.
