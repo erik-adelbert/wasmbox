@@ -1,8 +1,10 @@
 # M1 spike: Unikraft + WAMR "hello" (#13)
 
-Status: **day 1 (approach 1, elfloader) done, 2026-12-17.** `hello from wasm` is printed by
-unmodified WAMR running on Unikraft, arm64, QEMU TCG, `-cpu cortex-a72` (the Pi 4's CPU).
-The exit path still crashes after the output. Approach 2 (native port) not started.
+Status, 2026-12-17: both approaches built and booted under QEMU TCG, `-cpu cortex-a72` (the Pi
+4's CPU).
+- **Approach 2, native port (`native/`): works.** `hello from wasm`, a clean exit with the module's
+  exit code, and hostile modules contained. See [Approach 2](#approach-2-native-port).
+- Approach 1, elfloader (unmodified `iwasm`): prints `hello from wasm`, then crashes on exit.
 
 Everything here ran under TCG in the sandbox. **No performance numbers**: sizes only.
 
@@ -106,11 +108,123 @@ CRIT: ELR_EL1: 0x0000000000000000
 
 ## Next
 
-- Approach 2, the native port (time-boxed to about 3 days): WAMR as a Unikraft library over musl,
-  interpreter only, no threads, software bounds checks. It avoids items 8–11 by construction,
-  since there is no ELF loader or Linux process model, and the platform layer gives WAMR its stack
-  boundary directly.
-- Approach 1 stays as the reference point. Its exit crash is only worth another day if the native
-  port stalls.
+- Approach 2 works (below). Approach 1 stays as a reference point; its exit crash isn't worth more
+  time.
 - Upstream reports for items 2, 4 and 5: **not yet** (Erika, 2026-12-17). They would come from his
   GitHub account; ask again only with new reasons.
+
+## Approach 2: native port
+
+WAMR is compiled into a Unikraft application over Unikraft's musl (`lib-musl`), with no ELF
+loader and no Linux process emulation. `native/` holds:
+- the app (`app/`: `main.c`, `uk_platform.c`, build glue);
+- the Kconfig (`native.config`);
+- the test modules (`tests/`);
+- the script, and its outputs (`boots.txt`).
+
+```bash
+design/research/m1-spike/native/native.sh /tmp/m1-native   # must be empty (or hold musl-1.2.3.tar.gz only)
+```
+
+The script builds two kernels: the real one, and a test build whose stack bound is deliberately
+tight. It boots every module and exits 0 only if each one gives the expected output, QEMU exits 0
+(the guest shut down by itself, no hang), and nothing prints `CRIT`, `OPENED` or `NOT TRAPPED`.
+It's arm64-only. apt serves whatever Debian trixie has today, so the script fails if gcc,
+binutils or qemu differ from the tested versions; the product build should pin them properly
+(snapshot.debian.org). Rerun from an empty directory on
+2026-12-17: exit 0.
+
+| Module | What it does | Result |
+|---|---|---|
+| `hello` | prints | `hello from wasm`, `exited with 0` |
+| `exit3` | returns 3 | `exited with 3` |
+| `oob` | stores at `0x7ffffff0` | `Exception: out of bounds memory access` |
+| `oob_edge` | stores at exactly `memory.size × 64 KiB` | same trap |
+| `oob_wrap` | `i32.store8 offset=32` on a dynamic base `0xfffffff0` (the script checks the emitted instruction) | same trap: no 32-bit wrap |
+| `recurse` | unbounded recursion | `Exception: wasm operand stack overflow` |
+| `grow` | `grow(1)`, then 16 MiB steps until refused | first grow ok, refused after 48 MiB more (`mmap` `ENOMEM` in a 256 MiB guest), exit 0 |
+| `random` | two `getentropy` draws | both succeed and differ |
+| `escape` | `fopen` of `/hello.wasm`, `/`, `/dev/null`, `../hello.wasm` | all `ENOENT`. That's wasi-libc failing early, since there's no preopen; it doesn't test the runtime. |
+| `wasi_escape` | raw WASI calls: `fd_prestat_get` on fds 0–10; `path_open` of `hello.wasm`, `/hello.wasm`, `../hello.wasm`, `.` via fds 0–10 | no preopen, every `path_open` refused by WAMR |
+| `hello`, tight-bound build | WAMR is told the native stack ends 2 KiB below | `Exception: native stack overflow` |
+
+**Not covered:** CPU exhaustion. Tried once by hand, outside the script: a `for (;;)` module
+printed `loop: start` and was still running when the host's `timeout 60` killed QEMU (status 124).
+Nothing in the guest bounds execution time. That needs a host-side timeout or WAMR's instruction
+metering, so M3. Nor
+are the semantics of a granted directory, since none is granted.
+
+| Artifact | Size |
+|---|---|
+| Unikernel `wasmbox_qemu-arm64` (Unikraft + musl + WAMR) | 1,490,704 B |
+| For comparison, approach 1: elfloader kernel + musl `iwasm` | 747,728 + 335,120 B |
+
+The musl source (`musl-1.2.3.tar.gz`, sha256 `7d5b0b6062521e4627e099e4c9dc8248d32a30285e959b7eecaa780cf8cfd4a4`,
+the same on two downloads, a day apart) is fetched on the host from `www.musl-libc.org`.
+- The build containers can't reach that host through the sandbox proxy, while github.com and
+  deb.debian.org work.
+- The script checks the checksum and hands the file to `lib-musl`, which does no checksum of its
+  own. If the file is already in the work directory, the script uses it, still checked.
+- No upstream checksum exists to compare against (musl signs releases with GPG). The product build
+  should verify the signature.
+- `www.musl-libc.org` returned 502s and timeouts during one rerun.
+
+`app/wamr-sources.uk` is generated from WAMR's CMake `compile_commands.json` for this configuration
+(fast interpreter, WASI, no threads, no SIMD, software bounds checks): 46 sources, their macros
+and include paths. Those macros describe a **Linux** build, though, and three of them were wrong for Unikraft
+(N3, N6, N7). Overrides live in `app/Makefile.uk`.
+
+### Findings (approach 2)
+
+- **N1. Little porting work.** Our code is `main.c` and `uk_platform.c` plus build glue; WAMR
+  is unmodified. "hello" came quickly; making the result trustworthy (N3, N6, N7) took most of the time.
+- **N2. No exit crash.** `main` returns to Unikraft's own boot code: no `exit_group`, no process
+  model. Items 8–11 of approach 1 don't arise.
+- **N3. Unikraft compiles everything with `-U __linux__` (unikraft `Makefile.uk:8`), and WAMR's
+  `#ifdef __linux__` code silently drops out.** `os_thread_get_stack_boundary()` returned NULL,
+  and **WAMR then silently skips its native stack overflow check**. Only a startup guard in
+  `main.c` exposed it. Fix:
+  - `uk_platform.c` returns the Unikraft thread's stack base plus a 64 KiB reserve (N8);
+  - WAMR's copy is renamed out of the way, in `posix_thread.c` only;
+  - `main.c` refuses to run unless the bound is between 256 KiB and `STACK_SIZE` below the stack
+    pointer;
+  - the tight-bound test build proves WAMR's check is live and uses this function.
+
+  WAMR keeps a 3 KiB margin, so with a 16 KiB bound `hello` still ran: the fast interpreter doesn't recurse
+  natively for wasm-to-wasm calls.
+- **N4. No stack canaries in this config.** Unikraft adds `-fno-stack-protector` unless
+  `HAVE_STACKPROTECTOR` is set (unikraft `Makefile.uk:11`), which `LIBUKSP` provides (supported on
+  arm64); `native.config` leaves `LIBUKSP` off. WASM isolation doesn't depend on canaries, but WAMR's
+  C code would benefit: an option for the ADR, to measure on the Pi.
+- **N5. WASI sockets are still compiled in** (`posix_socket.c`). With no network device or stack they
+  can only fail, but the product build should stub them out (less code).
+- **N6. WASI `random_get` was broken (same cause as N3).** `ssp_config.h` enables `getrandom()` only
+  under `__linux__`. Without it, WAMR reads `/dev/urandom`, which didn't exist in the guest, so every
+  `random_get` failed, and wasi-libc's `getentropy`/`arc4random` with it. Fix:
+  `LIBUKRANDOM_DEVFS` (Unikraft's CSPRNG as `/dev/urandom`) and devfs mounted at `/dev`. Test:
+  `random`. The CSPRNG seed comes from the device tree (item 3), so it's only as good as the host's.
+- **N7. `memory.grow` always failed.** The Linux-derived `WASM_HAVE_MREMAP=1` makes WAMR call
+  `mremap()`. Unikraft's `ukmmap` implements it as a stub that **returns 0, i.e. "success" at
+  address NULL**, and WAMR then gives up. Any module whose memory grows (most `malloc` users) would
+  fail. Fix: `WASM_HAVE_MREMAP=0` plus WAMR's portable fallback (`common/memory/mremap.c`). Test: `grow`.
+- **N8. No page protection in the guest.** `posix-mmap` needs paging (`LIBUKVMEM`), which is off, so
+  `mmap` is `ukmmap`, plain heap memory. There's no guard page below thread stacks, and `mprotect`
+  can't enforce anything. WAMR's software checks are the only defence.
+  - The 64 KiB stack reserve (N3) is meant to cover host code that runs below WAMR's last check.
+    That's expected, **not measured**: the tight-bound test proves the check is wired to this
+    function, not that 64 KiB is enough. Measure peak use (`native_stack_top_min`) before relying on it.
+  - Linear-memory bounds are software checks (tests `oob*`).
+  - For the ADR and M3: enabling `LIBUKVMEM` would bring guard pages and real `mprotect`, at some
+    cost (measure on the Pi).
+- **N9. Build hygiene.** The app builds WAMR without `-Werror`, with a few `-Wno-*`, and gets 3 warnings
+  from WAMR files, plus ~16,000 from Unikraft's own syscall-shim headers ("Ignoring legacy system call").
+  That's fine for a spike. The product build must meet CLAUDE.md's `-Werror` rule for our own code.
+
+### What this means for the ADRs
+
+- The native port is small: two files of our own plus build glue, and WAMR unmodified. Its guest
+  carries no ELF loader and no Linux process emulation.
+- Porting risk is in **silent** platform mismatches (N3, N6, N7): each one compiled and booted fine,
+  and was found only by a guard or a behaviour test. The product build needs those tests (`tests/security/`).
+- Next to check, on the Pi under KVM (#15, #16): the same image with `-enable-kvm -cpu host
+  -machine virt,gic-version=2`, then the measurements. TCG says nothing about speed.

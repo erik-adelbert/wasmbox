@@ -7,9 +7,14 @@ Last updated: 2026-12-17 by Claude.
 **Milestone 0 (harness): complete.** Erika signed off all six items on 2026-12-16
 (`design/erika.md`, end of file). Follow-ups are open issues under the GitHub milestone "M0: Harness".
 **M1 (Unikraft + WAMR "hello") accepted by Erika on 2026-12-17**, as written in
-`design/milestones/README.md`. Issues #13–#17. Spike (#13), day 1 done: unmodified WAMR
-prints `hello from wasm` on Unikraft 0.21 (elfloader, Cortex-A72, QEMU TCG), but the guest crashes
-on exit. Findings and a reproducible script: `design/research/m1-spike/`.
+`design/milestones/README.md`. Issues #13–#17. Spike (#13), both approaches done under QEMU
+TCG, `-cpu cortex-a72`:
+- **native port works**: WAMR built into a Unikraft app over musl prints `hello from wasm`, exits
+  cleanly with the module's exit code, traps out-of-bounds stores (far, at the edge, and 32-bit wrap),
+  stops runaway recursion, grows memory until a clean refusal, serves `random_get`, and grants no
+  files (`design/research/m1-spike/native/`, 11 tests, script exits 0 from scratch). Not covered:
+  CPU exhaustion (M3);
+- the elfloader baseline prints `hello`, then crashes on exit.
 
 - `main` is pushed and Erika's signing key is the trusted signer. The repo is **public**, with the
   `main` ruleset (Terraform), fork-PR approval required, and a fine-grained, repo-scoped token in
@@ -35,8 +40,8 @@ on exit. Findings and a reproducible script: `design/research/m1-spike/`.
    - #9 the bash guard blocks commands that only *mention* protected actions;
    - #10 move off the deprecated `vulnerability_alerts` argument;
    - #11 run `pi-check` inside `kvm-smoke`.
-2. M1 spike (#13), approach 2: the native WAMR port to Unikraft (time-boxed to ~3 days), then the
-   ADRs comparing it with the elfloader baseline (#14, plus one for the approach).
+2. M1: boot the native image on the Pi under KVM, then the ADRs (approach, and execution mode
+   #14), then `make m1-build`/`m1-run` (#15) and the measurements (#16, #17).
 
 ## Known facts / gotchas
 
@@ -47,6 +52,14 @@ on exit. Findings and a reproducible script: `design/research/m1-spike/`.
   v8.5 (via `LIBUKRANDOM_LCPU`). Build with `MCPU_ARM64_CORTEX_A72` and test under TCG with
   `-cpu cortex-a72`, never `-cpu max` (see `design/research/m1-spike/`).
 - Unikraft's kernel command line: the first word is `argv[0]` and is never parsed as a parameter.
+- Unikraft compiles with `-U __linux__`: any `#ifdef __linux__` code in a ported library is
+  silently dropped. In WAMR, that disabled the native stack overflow check
+  (`design/research/m1-spike/README.md`, finding N3).
+- WAMR's macros come from its Linux CMake build. Under Unikraft three were wrong and failed
+  silently (stack check off, `random_get` broken, `memory.grow` always refused): finding N3, N6, N7.
+  Every port fix gets a behaviour test.
+- The sandbox's Docker containers can't reach `www.musl-libc.org`, though the sandbox itself can:
+  fetch it on the host, check the sha256, mount it in.
 - Claude Code project hooks are live in the agent's session as soon as `.claude/settings.json`
   exists. The guards also apply to the agent's own work.
 - Docker in the sandbox runs the toolchain container as root (uid mapping), so `make check` writes nothing to the tree.
