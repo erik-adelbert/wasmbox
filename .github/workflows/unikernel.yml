@@ -107,6 +107,9 @@ jobs:
       - name: W^X security tests (KVM)
         if: ${{ !cancelled() }}
         run: tests/security/wx/test_wx.sh
+      - name: Run I/O and memory security tests (KVM)
+        if: ${{ !cancelled() }}
+        run: PYTHONDONTWRITEBYTECODE=1 tests/security/runio/test_runio.py
       - name: Upload KVM logs
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -143,10 +146,14 @@ jobs:
           chmod 755 "$WASMBOX_WORK/out/bench/iwasm" "$WASMBOX_WORK/out/bench/rusage"
           bench/m1.py --iwasm "$WASMBOX_WORK/out/bench/iwasm" \
             --wasmtime-tar "$WASMBOX_WORK/out/bench/$WASMTIME_TAR" --out "$RUNNER_TEMP/m1.json"
+      - name: Memory per limit (KVM, issue 39)
+        run: PYTHONDONTWRITEBYTECODE=1 bench/m2_mem.py --out "$RUNNER_TEMP/m2-mem.json"
       - name: Upload the results
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: m1-bench
           retention-days: 90
           if-no-files-found: error
-          path: ${{ runner.temp }}/m1.json
+          path: |
+            ${{ runner.temp }}/m1.json
+            ${{ runner.temp }}/m2-mem.json

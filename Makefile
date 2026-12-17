@@ -96,6 +96,8 @@ commits:
 test:
 	@echo "== harness self-tests"
 	@for t in tests/harness/test_*.sh; do bash "$$t"; done
+	@echo "== run I/O format unit tests"
+	@PYTHONDONTWRITEBYTECODE=1 python3 unikernel/host/test_wbio.py
 endif
 
 # ---- host-only helpers -------------------------------------------------------------
@@ -117,9 +119,10 @@ m1-run:
 	unikernel/run.sh
 
 # The image (via m1-build), the test-only kernels, the source-list check, then every behaviour
-# test booted through run.sh (the m1-run path), and the W^X security tests.
+# test booted through run.sh (the m1-run path), the run I/O tests, and the security tests.
 m1-test: m1-build
 	unikernel/build.sh tight wxprobe
 	unikernel/gen-wamr-sources.sh --check
 	unikernel/tests/run-tests.sh
 	tests/security/wx/test_wx.sh
+	PYTHONDONTWRITEBYTECODE=1 tests/security/runio/test_runio.py

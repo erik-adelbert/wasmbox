@@ -5,7 +5,12 @@ expected outcome (trap, denied, killed by limit), or, for guarantees of the gues
 a native probe kernel:
 
 - `wx/`: W^X in the guest (#24). `wxprobe.c` replaces the unikernel's `main.c` (`unikernel/build.sh
-  wxprobe`); `test_wx.sh` boots each probe and checks that it was stopped for the right reason. The corpus is protected: tests can be added
+  wxprobe`); `test_wx.sh` boots each probe and checks that it was stopped for the right reason.
+- `runio/`: run I/O and the memory limit (#38, #39, ADR 0004). `test_runio.py` boots the guest
+  on crafted input disks, one per rule of `unikernel/io-format.md`: the guest must refuse each
+  without running the module or writing the disk. It also checks that a module can't forge its
+  result through its output, and that `--memory` holds for initial memory, with and without
+  `memory.grow` (WAMR lays the two out differently). Raw wasm, built in the test. The corpus is protected: tests can be added
 through `harness` PRs, and a test is never removed or loosened without Erika's signature.
 
 Populated from milestone 2 on (see design/milestones/README.md, M3).
