@@ -1,0 +1,78 @@
+# WasmBox unikernel
+
+Unikraft 0.21 with WAMR 2.4.6 built in as a native application (ADR 0002), running modules with
+WAMR's fast interpreter (ADR 0003). The target is QEMU `virt` on arm64, built for the Pi 4's Cortex-A72.
+
+```bash
+unikernel/build.sh                 # make m1-build: kernel + hello module
+unikernel/run.sh                   # make m1-run: boots hello, exits 0 only on "hello from wasm"
+unikernel/build.sh product tight   # also the test-only kernel
+unikernel/tests/run-tests.sh       # 15 behaviour tests, each booted through run.sh
+```
+
+Builds go to `$WASMBOX_WORK`, by default `~/.cache/wasmbox/unikernel`: about 3.5 GB, kept outside
+the repo so that `make check` doesn't lint the fetched sources.
+
+| File | Role |
+|---|---|
+| `Dockerfile` | Build image: Debian trixie by digest, every package at an exact version, WASI SDK by sha256 |
+| `pins.sh` | Unikraft, lib-musl and WAMR commits; the musl tarball's sha256 and its two sources |
+| `build.sh` | Fetches the pinned sources, applies `patches/`, builds `product` (and `tight`), checks for LSE atomics |
+| `run.sh` | Boots one module under QEMU: KVM if `/dev/kvm` is usable, else TCG; host QEMU if present, else the build image |
+| `defconfig` | Unikraft configuration |
+| `app/` | `main.c` (loads and runs the module), `uk_platform.c` (stack bound), build glue, the WAMR source list |
+| `gen-wamr-sources.sh` | Regenerates `app/wamr-sources.uk` from WAMR's CMake; `--check` compares |
+| `tests/` | Behaviour tests (WASM sources and `run-tests.sh`) |
+
+## `run.sh` exit status
+
+- **No module given:** 0 only if the guest prints `hello from wasm` and the module exits 0.
+- **A module given:** the module's exit status, or 125 if WAMR reports an exception or no result.
+- **Failures:** 124 if the timeout fires (60 s under KVM, 300 s under TCG, `-t` to change it), 126
+  if QEMU itself fails.
+
+Nothing inside the guest bounds CPU time, so the timeout is the only CPU limit (the `loop` test).
+
+## What the tests cover
+
+`tests/run-tests.sh` boots each module through `run.sh` and checks both its output and its exit status:
+- **exit status:** `hello`, `exit3`, `nonl` (output without a final newline), `exit256` (must not wrap to 0);
+- **a module forging the verdict:** `forge` prints fake result lines, then traps. Only lines tagged
+  with the run's random tag count (`run.sh`);
+- **out-of-bounds stores:** `oob`, `oob_edge`, `oob_wrap` (far, at the memory end, and a 32-bit wrap;
+  the script checks clang kept the dynamic base);
+- **runaway recursion:** `recurse`;
+- **memory growth until a clean refusal:** `grow`;
+- **WASI `random_get`:** `random`;
+- **no file access, through wasi-libc and through raw WASI calls:** `escape`, `wasi_escape`;
+- **a module that never ends:** `loop`, which the timeout must stop;
+- **WAMR's native stack check firing on the test-only kernel:** `tight` hello.
+
+With `SKIP_MODULE_BUILD=1`, the script reuses the modules already in `$WASMBOX_WORK/out/tests`, so a
+host without Docker (the Pi) can run it. The findings behind each test are in
+`design/research/m1-spike/README.md` (N3, N6, N7).
+
+## Known gaps
+
+- **No W^X in the guest** without paging; turning it on breaks `grow` (#24, ADR 0003).
+- **Packages pinned to exact versions, not to a snapshot.** The sandbox's build containers can't
+  reach snapshot.debian.org. When Debian drops a version, the image build fails and the pin must be
+  bumped.
+- **arm64 hosts only.**
+- **Only the build is reproducible, not the image bytes:** a rebuild isn't checked to give an
+  identical kernel.
+- **No `NDEBUG`** (see `gen-wamr-sources.sh`): plain `assert()` calls in WAMR (e.g. libc-wasi) stay
+  on. WAMR's `bh_assert` is off (`BH_DEBUG=0`), as in its release builds.
+- **Flags `wamr-sources.uk` doesn't carry over:** `--check` compares sources, macros and include
+  paths only. WAMR's `-std=gnu99`, `-Os`, `-fPIC`, `-ffunction-sections` and `-Wshadow` are left
+  out; Unikraft's own flags apply instead.
+
+## Bumping a pin
+
+1. Change `pins.sh` or the `Dockerfile`.
+2. Rebuild with `build.sh product tight`.
+3. Run `gen-wamr-sources.sh --check` (after a WAMR bump, regenerate, and review the diff against the
+   overrides in `app/Makefile.uk`).
+4. Run `tests/run-tests.sh`.
+
+Performance numbers come from the Pi only.

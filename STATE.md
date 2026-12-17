@@ -40,9 +40,9 @@ TCG, `-cpu cortex-a72`:
    - #9 the bash guard blocks commands that only *mention* protected actions;
    - #10 move off the deprecated `vulnerability_alerts` argument;
    - #11 run `pi-check` inside `kvm-smoke`.
-2. M1: ADR 0003 (execution mode: fast interpreter, no JIT, AOT deferred) is accepted (#14).
-   Then `make m1-build`/`m1-run` (#15), W^X in the guest (#24), and the measurements (#16, #17).
-   ADR 0002 (approach) is accepted.
+2. M1: the product build lives in `unikernel/` (#15): pinned image, `build.sh`, `run.sh`, 15
+   behaviour tests. Still needed for #15: `make m1-build`/`m1-run` and the Pi CI job, a `harness`
+   PR. Then W^X in the guest (#24) and the measurements (#16, #17). ADRs 0002 and 0003 are accepted.
 
 ## Known facts / gotchas
 
@@ -58,6 +58,8 @@ TCG, `-cpu cortex-a72`:
   (`design/research/m1-spike/README.md`, finding N3).
 - **The guest has no W^X without paging**: heap is executable, `.text` and `.rodata` are writable
   (`design/research/m1-spike/wx/`). Paging + `ENFORCE_W_XOR_X` fixes that, but breaks `grow` (#24).
+- `unikernel/run.sh` exits with the module's status (125 on a WAMR exception, 124 on timeout);
+  the timeout is the only CPU limit.
 - WAMR's macros come from its Linux CMake build. Under Unikraft three were wrong and failed
   silently (stack check off, `random_get` broken, `memory.grow` always refused): finding N3, N6, N7.
   Every port fix gets a behaviour test.

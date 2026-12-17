@@ -1,0 +1,34 @@
+# WasmBox unikernel: WAMR (fast interpreter, ADR 0003) as a native Unikraft application (ADR 0002).
+$(eval $(call addlib,appwamr))
+
+APPWAMR_WAMR ?= $(APPWAMR_BASE)/../wamr
+# Generated from WAMR's CMake for this configuration; see ../README.md before regenerating.
+include $(APPWAMR_BASE)/wamr-sources.uk
+
+# Unikraft compiles with -U __linux__, which drops WAMR's stack-bound code: without a bound,
+# WAMR silently skips its native stack overflow check (spike finding N3). uk_platform.c provides
+# the function; WAMR's own copy, in posix_thread.c only, is renamed out of the way.
+APPWAMR_POSIX_THREAD_FLAGS-y += -Dos_thread_get_stack_boundary=wamr_posix_os_thread_get_stack_boundary
+# Unikraft builds with -nostdinc: let compiler-only headers (stdatomic.h) in after musl's.
+APPWAMR_CFLAGS-y += -idirafter $(shell $(CC) -print-file-name=include)
+# WAMR's own code, built unmodified: these warnings are WAMR's, not ours.
+APPWAMR_CFLAGS-y += -Wno-unused-parameter -Wno-sign-compare -Wno-unused-variable
+
+# wamr-sources.uk describes Linux, where mremap() exists. Unikraft's ukmmap mremap() is a stub
+# that returns NULL as success, so every memory.grow failed (N7). Use WAMR's portable fallback.
+APPWAMR_CFLAGS-y += -UWASM_HAVE_MREMAP -DWASM_HAVE_MREMAP=0
+APPWAMR_SRCS-y += $(APPWAMR_WAMR)/core/shared/platform/common/memory/mremap.c
+
+# Our own code: no warnings allowed.
+APPWAMR_SRCS-y += $(APPWAMR_BASE)/main.c
+APPWAMR_SRCS-y += $(APPWAMR_BASE)/uk_platform.c
+# The -Wno-* above reach our files too, and a specific -Wno-x beats -Wall: turn them back on.
+OUR_WARNINGS := -Wall -Wextra -Werror -Wunused-parameter -Wsign-compare -Wunused-variable
+APPWAMR_MAIN_FLAGS-y += $(OUR_WARNINGS)
+APPWAMR_UK_PLATFORM_FLAGS-y += $(OUR_WARNINGS)
+
+# Test builds only (the "tight" kernel): honoured only as a make command-line variable.
+# build.sh also clears MAKEFLAGS, so neither the environment nor MAKEFLAGS can set it.
+ifeq ($(origin WASMBOX_TEST_CFLAGS),command line)
+APPWAMR_CFLAGS-y += $(WASMBOX_TEST_CFLAGS)
+endif
