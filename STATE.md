@@ -41,8 +41,9 @@ TCG, `-cpu cortex-a72`:
    - #10 move off the deprecated `vulnerability_alerts` argument;
    - #11 run `pi-check` inside `kvm-smoke`.
 2. M1: the product build lives in `unikernel/` (#15): pinned image, `build.sh`, `run.sh`, 15
-   behaviour tests. Still needed for #15: `make m1-build`/`m1-run` and the Pi CI job, a `harness`
-   PR. Then W^X in the guest (#24) and the measurements (#16, #17). ADRs 0002 and 0003 are accepted.
+   behaviour tests. `make m1-build`/`m1-run`/`m1-test` and the `unikernel` CI workflow (TCG
+   build, then KVM on the Pi) are in a `harness` PR for Erika. Then W^X in the guest (#24) and
+   the measurements (#16, #17). ADRs 0002 and 0003 are accepted.
 
 ## Known facts / gotchas
 

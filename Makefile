@@ -3,9 +3,11 @@
 #   make check   full gate (the definition of "done"), runs inside the devcontainer image
 #   make hooks   install git hooks (once per clone)
 #   make lock    regenerate harness.lock after an approved protected-file change
+#   make m1-build / m1-run / m1-test   the unikernel (unikernel/README.md), on an arm64 host
 #
-# Outside the devcontainer, every target re-executes itself inside the pinned image,
-# so the sandbox, the Mac (colima) and CI all run the exact same tools.
+# Outside the devcontainer, the check targets re-execute themselves inside the pinned image,
+# so the sandbox, the Mac (colima) and CI all run the exact same tools. The m1 targets run on
+# the host: they use Docker themselves, and m1-run uses the host's QEMU and KVM when present.
 
 SHELL := bash
 .SHELLFLAGS := -euo pipefail -c
@@ -20,7 +22,7 @@ RANGE     := $(if $(BASE),$(BASE)..HEAD,HEAD)
 INNER_TARGETS := check check-prepush lint lint-shell lint-yaml lint-actions lint-docker lint-tf lint-c \
                  secrets secrets-staged lock-verify commits test
 
-.PHONY: $(INNER_TARGETS) hooks lock image shell help
+.PHONY: $(INNER_TARGETS) hooks lock image shell help m1-build m1-run m1-test
 
 ifeq ($(WASMBOX_DEVCONTAINER),)
 # ---- host side: delegate to the container ---------------------------------------------
@@ -64,7 +66,7 @@ lint-actions:
 	@echo "== actionlint"; actionlint
 
 lint-docker:
-	@echo "== hadolint"; hadolint .devcontainer/Dockerfile
+	@echo "== hadolint"; hadolint .devcontainer/Dockerfile unikernel/Dockerfile
 
 lint-tf:
 	@echo "== terraform fmt + tflint"
@@ -105,4 +107,18 @@ lock:
 	harness/lock.sh gen
 
 help:
-	@sed -n '2,10p' Makefile
+	@sed -n '2,11p' Makefile
+
+# ---- the unikernel (M1, #15): host-side, outside the devcontainer --------------------------
+m1-build:
+	unikernel/build.sh product
+
+m1-run:
+	unikernel/run.sh
+
+# The image (via m1-build), the test-only kernel, the source-list check, then every behaviour
+# test booted through run.sh (the m1-run path).
+m1-test: m1-build
+	unikernel/build.sh tight
+	unikernel/gen-wamr-sources.sh --check
+	unikernel/tests/run-tests.sh

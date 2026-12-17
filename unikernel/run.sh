@@ -10,7 +10,8 @@
 # Only result lines carrying this run's tag count: a fresh random tag on the kernel command line
 #   (or $WASMBOX_TAG, hex), which the module never sees, so its own output can't forge a result.
 # Defaults: kernel and initrd from $WASMBOX_WORK/out (default ~/.cache/wasmbox/unikernel/out);
-#   accel kvm if /dev/kvm is usable, else tcg; timeout 60 s (kvm) or 300 s (tcg).
+#   accel $WASMBOX_ACCEL or -a, else kvm if /dev/kvm is usable, else tcg; timeout 60 s (kvm)
+#   or 300 s (tcg).
 # Uses the host's qemu-system-aarch64 when there is one (the Pi), else the build image.
 set -euo pipefail
 
@@ -18,7 +19,7 @@ here="$(cd "$(dirname "$0")" && pwd)"
 out="${WASMBOX_WORK:-${XDG_CACHE_HOME:-$HOME/.cache}/wasmbox/unikernel}/out"
 kernel="$out/product/wasmbox_qemu-arm64"
 initrd=""
-accel=""
+accel="${WASMBOX_ACCEL:-}"
 limit=""
 log=""
 while getopts k:i:a:t:l: opt; do

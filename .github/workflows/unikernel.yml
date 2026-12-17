@@ -1,0 +1,96 @@
+name: unikernel
+
+# The WasmBox unikernel (#15, unikernel/README.md): build and test under QEMU TCG on a GitHub
+# arm64 runner, then `make m1-run` and the same behaviour tests under KVM on the Pi.
+on:
+  pull_request:
+    paths:
+      - unikernel/**
+      - Makefile
+      - .github/workflows/unikernel.yml
+  push:
+    branches: [main]
+    paths:
+      - unikernel/**
+      - Makefile
+      - .github/workflows/unikernel.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: unikernel-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  # make m1-test: both kernels, the WAMR source-list check, then 15 behaviour tests through run.sh.
+  build:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Work dir, TCG
+        run: |
+          echo "WASMBOX_WORK=$RUNNER_TEMP/uk" >> "$GITHUB_ENV"
+          echo "WASMBOX_ACCEL=tcg" >> "$GITHUB_ENV"
+      - name: make m1-test (TCG)
+        run: make m1-test
+      - name: make m1-run (TCG)
+        run: make m1-run
+      - name: Upload kernels and modules
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: unikernel
+          retention-days: 14
+          if-no-files-found: error
+          path: |
+            ${{ runner.temp }}/uk/out/product/wasmbox_qemu-arm64
+            ${{ runner.temp }}/uk/out/tight/wasmbox_qemu-arm64
+            ${{ runner.temp }}/uk/out/hello.cpio
+            ${{ runner.temp }}/uk/out/tests/tests.cpio
+            ${{ runner.temp }}/uk/out/versions.txt
+
+  # The same image and modules under KVM on the Pi 4 (no Docker there: run.sh uses the host QEMU).
+  # Only trusted code, as for kvm-smoke: pushes, manual runs, same-repo PRs.
+  kvm:
+    needs: build
+    if: >-
+      vars.KVM_RUNNER == 'true' &&
+      (github.event_name != 'pull_request' ||
+       github.event.pull_request.head.repo.full_name == github.repository)
+    runs-on: [self-hosted, linux, arm64, kvm]
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Work dir, KVM
+        run: |
+          echo "WASMBOX_WORK=$RUNNER_TEMP/uk" >> "$GITHUB_ENV"
+          echo "WASMBOX_ACCEL=kvm" >> "$GITHUB_ENV"
+      - name: Check QEMU and KVM on the runner
+        run: |
+          command -v qemu-system-aarch64 >/dev/null ||
+            { echo "::error::qemu-system-aarch64 missing on the runner (design/erika.md 6b)"; exit 1; }
+          [[ -r /dev/kvm && -w /dev/kvm ]] || { echo "::error::/dev/kvm not usable on the runner"; exit 1; }
+          qemu-system-aarch64 --version | sed -n 1p
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: unikernel
+          path: ${{ runner.temp }}/uk/out
+      - name: make m1-run (KVM)
+        run: |
+          make m1-run | tee "$RUNNER_TEMP/m1-run.txt"
+          grep -qx 'run.sh: ok (kvm)' "$RUNNER_TEMP/m1-run.txt"
+      - name: Behaviour tests (KVM)
+        run: SKIP_MODULE_BUILD=1 unikernel/tests/run-tests.sh
+      - name: Upload KVM logs
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: unikernel-kvm-logs
+          retention-days: 14
+          path: ${{ runner.temp }}/uk/out/tests/*.log
