@@ -2,13 +2,13 @@
 """M2 CPU measurement (#40): the cost of WAMR's instruction metering (fast interpreter).
 
 Runs unikernel/tests/cpu_work.c (from tests.cpio) through `wasmbox run` on two kernels: the
-product (metering compiled in) and `nometer` (unikernel/build.sh nometer: the same without
-it), and on the product with a --fuel limit set. Each configuration runs with 0 rounds (boot
+product (no metering) and `fuel` (unikernel/build.sh fuel: the same plus WAMR's instruction
+metering, ADR 0005), the latter without and with a --fuel limit set. Each configuration runs with 0 rounds (boot
 and exit only) and with --rounds rounds; the work time is the difference of the medians, so
 boot cancels out. Runs alternate between configurations. Needs qemu-system-aarch64 on the
 host, and KVM for numbers worth publishing (CLAUDE.md).
 
-Usage: bench/m2_cpu.py --nometer KERNEL [--rounds 2000] [--runs 5] [--out FILE]
+Usage: bench/m2_cpu.py [--rounds 2000] [--runs 5] [--out FILE]
 """
 import argparse
 import datetime
@@ -36,8 +36,8 @@ METHOD = {
               "and a 16x16 i32 matrix product (about 443k fast-interp instructions a round).",
     "time": "wasmbox run --json seconds (wall clock, QEMU start to exit) and qemu_cpu_ms; "
             "work = median(rounds) - median(0 rounds) for the same kernel and flags.",
-    "overhead": "work(metered) / work(nometer) - 1, for the product kernel without and with "
-                "--fuel (the check runs on every instruction either way).",
+    "overhead": "work(fuel kernel) / work(product) - 1, without and with --fuel (the check "
+                "runs on every instruction either way).",
 }
 
 
@@ -54,7 +54,6 @@ def once(kernel, mod, rounds, fuel):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--nometer", required=True, help="kernel built by unikernel/build.sh nometer")
     ap.add_argument("--rounds", type=int, default=2000)
     ap.add_argument("--runs", type=int, default=5)
     ap.add_argument("--out")
@@ -67,10 +66,11 @@ def main():
     if not shutil.which("qemu-system-aarch64"):
         m1.die("needs qemu-system-aarch64 on the host")
     product = os.path.join(out, "product", "wasmbox_qemu-arm64")
+    fuel_kernel = os.path.join(out, "fuel", "wasmbox_qemu-arm64")
     if a.rounds * 443_000 * 1.1 > FUEL:
         m1.die("--rounds too large for a 2^31-1 fuel limit")
-    configs = {"nometer": (a.nometer, None), "metered": (product, None),
-               "metered_fuel": (product, FUEL)}
+    configs = {"product": (product, None), "fuel_kernel": (fuel_kernel, None),
+               "fuel_kernel_limit": (fuel_kernel, FUEL)}
     files = wbio.read_cpio(os.path.join(out, "tests", "tests.cpio"))
     tmp = tempfile.mkdtemp(prefix="wasmbox-bench.")
     try:
@@ -94,8 +94,9 @@ def main():
             results[c] = {"kernel": configs[c][0], "fuel": configs[c][1], "samples": samples[c],
                           "boot_s_median": med[0], "total_s_median": med[a.rounds],
                           "work_s": round(med[a.rounds] - med[0], 4)}
-        base = results["nometer"]["work_s"]
-        overhead = {c: round(results[c]["work_s"] / base - 1, 4) for c in ("metered", "metered_fuel")}
+        base = results["product"]["work_s"]
+        overhead = {c: round(results[c]["work_s"] / base - 1, 4)
+                    for c in ("fuel_kernel", "fuel_kernel_limit")}
         for c, v in results.items():
             print("bench: %-12s work %.3f s (boot %.3f s)" % (c, v["work_s"], v["boot_s_median"]),
                   file=sys.stderr)

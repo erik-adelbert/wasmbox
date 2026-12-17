@@ -327,6 +327,19 @@ check("cpu-ms: a random_get loop barely uses fuel; the CPU limit stops it", r["s
 p, r = run("cpu_work.wasm", "3", flags=["--cpu-ms", "30000", "--fuel", str(1 << 30)])
 check("cpu-ms and fuel above what the work needs: exit 0", r["status"] == "exit" and
       r["code"] == 0, r)
+p, r = run("loop.wasm", flags=["--fuel", "1000"])
+check("fuel: runs on the fuel kernel by default", r.get("kernel") == "fuel" and
+      r["status"] == "fuel", r)
+product = os.path.join(os.path.dirname(os.path.dirname(os.path.realpath(MODS))), "product",
+                       "wasmbox_qemu-arm64")
+if os.path.isfile(product):
+    p, r = run("loop.wasm", flags=["--fuel", "1000", "--kernel", product])
+    check("fuel: the product kernel (no metering) refuses --fuel", r["status"] == "refused" and
+          "has no metering" in r.get("console_tail", ""), r)
+else:
+    print("  skip  product kernel not found next to %s" % MODS)
+p, r = run("exit3.wasm")
+check("no --fuel: the product kernel", r.get("kernel") == "product" and r["code"] == 3, r)
 for bad in (["--fuel", "0"], ["--fuel", str(1 << 31)], ["--cpu-ms", "0"]):
     p = subprocess.run([sys.executable, WASMBOX, "run", *bad, os.path.join(MODS, "exit3.wasm")],
                        capture_output=True)

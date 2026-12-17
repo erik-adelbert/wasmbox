@@ -12,6 +12,11 @@ Usage: wasmbox run [options] MODULE.wasm [ARG...]
                        the hard bound on everything else (tables, code, WASI buffers): those
                        fail cleanly when it runs out, and can make memory.grow fail early.
                        A run that needs more RAM than this machine has is a host-error.
+  --fuel N             instruction limit, 1..2^31-1 fast-interpreter instructions; running out
+                       is status fuel. Deterministic. Runs on the fuel kernel (the product
+                       plus WAMR's metering, about 8% slower: ADR 0005).
+  --cpu-ms N           QEMU's CPU time limit (all threads, boot included); status cpu-limit.
+                       Polled every 20 ms with the host's QEMU; whole seconds in the container.
   --max-output BYTES   cap on the guest's output log: stdout + stderr, plus 8 bytes of framing
                        per write (default 1 MiB); at most BYTES of output are returned
   --json FILE          write the result as JSON ('-' = stderr)
@@ -23,7 +28,8 @@ Usage: wasmbox run [options] MODULE.wasm [ARG...]
 The module's stdout and stderr go to this process's stdout and stderr, as written by the module
 (up to the cap). Exit status:
   the module's exit code (0..255; larger codes give 255) when it exited;
-  124 timeout; 125 trap, or the guest stopped without a status (crash);
+  124 a limit stopped it (timeout, cpu-limit, fuel); 125 trap, or the guest stopped without a
+  status (crash);
   126 WasmBox refused the module or the run failed on the host.
 The JSON result tells these apart exactly: status is one of exit, trap, refused, crash,
 timeout, host-error. Codes 124-126 from the module itself are only distinguishable there.
@@ -282,7 +288,8 @@ def run(opts, module, argv):
             raise RuntimeError("the run needs %d MiB of guest RAM (--memory %d MiB and the "
                                "module), more than this machine's %d MiB" %
                                (ram, opts.memory >> 20, host))
-        result.update(memory=opts.memory, guest_ram_mib=ram)
+        result.update(memory=opts.memory, guest_ram_mib=ram,
+                      kernel=os.path.basename(os.path.dirname(opts.kernel)))
         cmd, container = qemu_command(opts.accel, opts.kernel, rootfs, tmp, opts.timeout, tag,
                                       ram, opts.memory, opts.fuel, opts.cpu_ms)
         console = Console(opts.console, tag)
@@ -375,7 +382,9 @@ def main():
     r.add_argument("args", nargs=argparse.REMAINDER)
     opts = ap.parse_args()
     out = os.path.join(work_dir(), "out")
-    opts.kernel = os.path.abspath(opts.kernel or os.path.join(out, "product", "wasmbox_qemu-arm64"))
+    # --fuel needs WAMR's instruction metering: the fuel kernel (ADR 0005).
+    opts.kernel = os.path.abspath(opts.kernel or os.path.join(
+        out, "fuel" if opts.fuel else "product", "wasmbox_qemu-arm64"))
     opts.rootfs = os.path.abspath(opts.rootfs) if opts.rootfs else None
     opts.accel = opts.accel or ("kvm" if kvm_usable() else "tcg")
     if opts.timeout is None:

@@ -16,8 +16,8 @@ PYTHONDONTWRITEBYTECODE=1 python3 "$here/host/test_wbio.py" 2>&1 | tail -1 | gre
   { PYTHONDONTWRITEBYTECODE=1 python3 "$here/host/test_wbio.py"; echo "host/test_wbio.py failed" >&2; exit 1; }
 echo "  host/test_wbio.py OK"
 
-for v in product tight; do
-  [[ -f "$out/$v/wasmbox_qemu-arm64" ]] || { echo "missing $v kernel: run unikernel/build.sh product tight" >&2; exit 2; }
+for v in product tight fuel; do
+  [[ -f "$out/$v/wasmbox_qemu-arm64" ]] || { echo "missing $v kernel: run unikernel/build.sh product tight fuel" >&2; exit 2; }
 done
 
 if [[ "${SKIP_MODULE_BUILD:-0}" != 1 ]]; then
