@@ -24,12 +24,14 @@ APPWAMR_SRCS-y += $(APPWAMR_BASE)/main.c
 APPWAMR_SRCS-y += $(APPWAMR_BASE)/uk_platform.c
 APPWAMR_SRCS-y += $(APPWAMR_BASE)/uk_memmap.c
 APPWAMR_SRCS-y += $(APPWAMR_BASE)/uk_malloc.c
+APPWAMR_SRCS-y += $(APPWAMR_BASE)/uk_runio.c
 # The -Wno-* above reach our files too, and a specific -Wno-x beats -Wall: turn them back on.
 OUR_WARNINGS := -Wall -Wextra -Werror -Wunused-parameter -Wsign-compare -Wunused-variable
 APPWAMR_MAIN_FLAGS-y += $(OUR_WARNINGS)
 APPWAMR_UK_PLATFORM_FLAGS-y += $(OUR_WARNINGS)
 APPWAMR_UK_MEMMAP_FLAGS-y += $(OUR_WARNINGS)
 APPWAMR_UK_MALLOC_FLAGS-y += $(OUR_WARNINGS)
+APPWAMR_UK_RUNIO_FLAGS-y += $(OUR_WARNINGS)
 
 # Test builds only (the "tight" kernel): honoured only as a make command-line variable.
 # build.sh also clears MAKEFLAGS, so neither the environment nor MAKEFLAGS can set it.

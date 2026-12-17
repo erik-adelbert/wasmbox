@@ -33,3 +33,10 @@ CONFIG_LIBUKDEBUG_ENABLE_ASSERT=y
 # WAMR's WASI random_get uses /dev/urandom here (its getrandom path needs __linux__):
 # expose Unikraft's CSPRNG as /dev/urandom; devfs is mounted at /dev by the command-line fstab.
 CONFIG_LIBUKRANDOM_DEVFS=y
+# Run I/O over two virtio-blk disks (ADR 0004, #38): virtio-mmio on QEMU virt, polled I/O.
+CONFIG_LIBUKBUS_PLATFORM=y
+CONFIG_LIBUKBUS_PLATFORM_FDT=y
+CONFIG_LIBVIRTIO_MMIO=y
+CONFIG_LIBVIRTIO_MMIO_FDT=y
+CONFIG_LIBUKBLKDEV=y
+CONFIG_LIBVIRTIO_BLK=y

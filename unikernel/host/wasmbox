@@ -1,0 +1,273 @@
+#!/usr/bin/env python3
+"""wasmbox run: run one WASI module in a fresh WasmBox guest (ADR 0004, #38).
+
+Usage: wasmbox run [options] MODULE.wasm [ARG...]
+
+  --env NAME=value     add to the module's environment (repeatable; empty by default)
+  --stdin FILE         the module's stdin ('-' = this process's stdin; default: empty)
+  --timeout SECONDS    wall-clock limit for the whole run, boot included (default 60; tcg 300)
+  --max-output BYTES   cap on the guest's output log: stdout + stderr, plus 8 bytes of framing
+                       per write (default 1 MiB); at most BYTES of output are returned
+  --json FILE          write the result as JSON ('-' = stderr)
+  --console FILE       save the guest's console log
+  --accel kvm|tcg      default: kvm if /dev/kvm is usable, else tcg ($WASMBOX_ACCEL overrides)
+  --kernel FILE        default: $WASMBOX_WORK/out/product/wasmbox_qemu-arm64
+  --rootfs FILE        default: a generated initrd holding only /dev and /tmp
+
+The module's stdout and stderr go to this process's stdout and stderr, as written by the module
+(up to the cap). Exit status:
+  the module's exit code (0..255; larger codes give 255) when it exited;
+  124 timeout; 125 trap, or the guest stopped without a status (crash);
+  126 WasmBox refused the module or the run failed on the host.
+The JSON result tells these apart exactly: status is one of exit, trap, refused, crash,
+timeout, host-error. Codes 124-126 from the module itself are only distinguishable there.
+
+QEMU: qemu-system-aarch64 on the host if present, else the pinned build image (tcg only).
+Python standard library only.
+"""
+import argparse
+import json
+import os
+import select
+import shutil
+import signal
+import subprocess
+import sys
+import tempfile
+import time
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+sys.dont_write_bytecode = True
+import wbio  # noqa: E402
+
+UNIKERNEL = os.path.dirname(HERE)
+EXIT_TIMEOUT, EXIT_CRASH, EXIT_HOST = 124, 125, 126
+CONSOLE_KEEP = 64 * 1024  # bytes of guest console kept in memory (the tail)
+CONSOLE_FILE_MAX = 16 << 20  # at most this much of it goes to --console
+MAX_OUTPUT = 1 << 31  # --max-output limit (the guest's records are capped at 2^30 each)
+
+
+def work_dir():
+    w = os.environ.get("WASMBOX_WORK")
+    if w:
+        return w
+    cache = os.environ.get("XDG_CACHE_HOME") or os.path.join(os.path.expanduser("~"), ".cache")
+    return os.path.join(cache, "wasmbox", "unikernel")
+
+
+def kvm_usable():
+    return os.access("/dev/kvm", os.R_OK | os.W_OK)
+
+
+def build_image():
+    git = subprocess.run(["git", "-C", UNIKERNEL, "hash-object", "Dockerfile"],
+                         capture_output=True, text=True, check=True)
+    img = "wasmbox-unikernel:" + git.stdout.strip()[:12]
+    if subprocess.run(["docker", "image", "inspect", img], capture_output=True).returncode:
+        subprocess.run(["docker", "build", "-q", "-t", img, UNIKERNEL], check=True,
+                       stdout=subprocess.DEVNULL)
+    return img
+
+
+def qemu_command(accel, kernel, rootfs, tmp, timeout, tag):
+    """The QEMU command (a list) and the container name, if it runs in one."""
+    if accel == "kvm":
+        machine = ["-machine", "virt,gic-version=host", "-accel", "kvm", "-cpu", "host"]
+    else:
+        machine = ["-machine", "virt", "-accel", "tcg", "-cpu", "cortex-a72"]
+    fstab = 'vfs.fstab=[ "none:/:ramfs" "initrd0:/:extract" "none:/dev:devfs" ]'
+
+    def args(k, r, d):
+        return machine + [
+            "-m", "256M", "-nodefaults", "-display", "none", "-monitor", "none",
+            "-serial", "stdio", "-no-reboot", "-nic", "none",
+            "-kernel", k, "-initrd", r,
+            "-drive", "file=%s/in.img,if=none,id=in,format=raw,readonly=on" % d,
+            "-device", "virtio-blk-device,drive=in,discard=off,write-zeroes=off",
+            "-drive", "file=%s/out.img,if=none,id=out,format=raw" % d,
+            "-device", "virtio-blk-device,drive=out,discard=off,write-zeroes=off",
+            "-append", "wasmbox %s -- -t %s" % (fstab, tag)]
+
+    if shutil.which("qemu-system-aarch64"):
+        return ["qemu-system-aarch64"] + args(kernel, rootfs, tmp), None
+    if accel != "tcg":
+        raise RuntimeError("no host QEMU: KVM needs qemu-system-aarch64 on the host")
+    img = build_image()
+    name = "wasmbox-run-" + tag
+    kd, rd = os.path.dirname(kernel), os.path.dirname(rootfs)
+    # Same uid as this process: the run directory stays 0700 and its files 0600.
+    cmd = ["docker", "run", "--rm", "--name", name,
+           "--user", "%d:%d" % (os.getuid(), os.getgid()),
+           "-v", "%s:/k:ro" % kd, "-v", "%s:/r:ro" % rd, "-v", "%s:/d" % tmp, img,
+           "timeout", "-s", "KILL", str(int(timeout) + 1), "qemu-system-aarch64"]
+    return cmd + args("/k/" + os.path.basename(kernel), "/r/" + os.path.basename(rootfs),
+                      "/d"), name
+
+
+class Console:
+    """The guest's console: kept in memory up to CONSOLE_KEEP (the tail), copied to a file up
+    to CONSOLE_FILE_MAX, and watched for the run's tag (proof the guest booted)."""
+
+    def __init__(self, path, tag):
+        self.tail = bytearray()
+        self.f = open(path, "wb") if path else None
+        self.written = 0
+        self.mark = ("wamr[%s]:" % tag).encode()
+        self.booted = False
+
+    def feed(self, chunk):
+        if not self.booted and self.mark in self.tail[-len(self.mark):] + chunk:
+            self.booted = True
+        self.tail += chunk
+        del self.tail[:-CONSOLE_KEEP]
+        if self.f and self.written < CONSOLE_FILE_MAX:
+            part = chunk[:CONSOLE_FILE_MAX - self.written]
+            self.f.write(part)
+            self.written += len(part)
+
+    def close(self):
+        if self.f:
+            self.f.close()
+
+    def text(self):
+        return bytes(self.tail[-2048:]).decode("utf-8", "replace")
+
+
+def watch(proc, console, deadline):
+    """Stream the console until QEMU exits or the deadline passes. True if it timed out."""
+    fd = proc.stdout.fileno()
+    while True:
+        left = deadline - time.monotonic()
+        if left <= 0:
+            return True
+        ready, _, _ = select.select([fd], [], [], min(left, 1.0))
+        if ready:
+            chunk = os.read(fd, 65536)
+            if not chunk:
+                proc.wait()
+                return False
+            console.feed(chunk)
+        elif proc.poll() is not None:
+            return False
+
+
+def run(opts, module, argv):
+    result = {"status": "host-error", "code": None, "stdout_bytes": 0, "stderr_bytes": 0,
+              "truncated": False, "error": None, "accel": opts.accel}
+    tag = os.urandom(8).hex()
+    with tempfile.TemporaryDirectory(prefix="wasmbox.") as tmp:  # 0700
+        stdin = None
+        try:
+            if opts.stdin == "-":
+                stdin = sys.stdin.buffer
+            elif opts.stdin:
+                stdin = open(opts.stdin, "rb")
+            old = os.umask(0o077)
+            try:
+                wbio.build_input(os.path.join(tmp, "in.img"), module,
+                                 [os.path.basename(module)] + argv, opts.env, stdin)
+                out_size = wbio.make_output(os.path.join(tmp, "out.img"), opts.max_output)
+                rootfs = opts.rootfs
+                if not rootfs:
+                    rootfs = os.path.join(tmp, "rootfs.cpio")
+                    wbio.write_rootfs(rootfs)
+            finally:
+                os.umask(old)
+        finally:
+            if stdin is not None and stdin is not sys.stdin.buffer:
+                stdin.close()
+        cmd, container = qemu_command(opts.accel, opts.kernel, rootfs, tmp, opts.timeout, tag)
+        console = Console(opts.console, tag)
+        start = time.monotonic()
+        proc = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                stderr=subprocess.STDOUT, start_new_session=True)
+        try:
+            timed_out = watch(proc, console, start + opts.timeout)
+        finally:
+            if proc.poll() is None:
+                if container:
+                    subprocess.run(["docker", "kill", container], capture_output=True)
+                os.killpg(proc.pid, signal.SIGKILL)
+                proc.wait()
+            console.close()
+        result["seconds"] = round(time.monotonic() - start, 3)
+        out = wbio.parse_output(os.path.join(tmp, "out.img"), out_size)
+    # The guest's cap can exceed the request by up to 511 bytes: trim to the request.
+    room = opts.max_output
+    stdout = bytes(out.stdout[:room])
+    stderr = bytes(out.stderr[:max(room - len(stdout), 0)])
+    truncated = out.truncated or len(stdout) < len(out.stdout) or len(stderr) < len(out.stderr)
+    result.update(stdout_bytes=len(stdout), stderr_bytes=len(stderr), truncated=truncated)
+    if timed_out:
+        result.update(status="timeout", error="no result within %ss" % opts.timeout)
+    elif out.status:
+        result.update(status=out.status[0], code=out.status[1])
+    elif not console.booted:
+        result.update(status="host-error", console_tail=console.text(),
+                      error="the guest never started (QEMU exit %s)" % proc.returncode)
+    else:
+        result.update(status="crash", error=out.error, console_tail=console.text())
+    if result["status"] == "refused":
+        result["console_tail"] = console.text()
+    return result, stdout, stderr
+
+
+def exit_status(result):
+    s = result["status"]
+    if s == "exit":
+        c = result["code"]
+        return c if 0 <= c <= 255 else 255
+    return {"timeout": EXIT_TIMEOUT, "trap": EXIT_CRASH, "crash": EXIT_CRASH}.get(s, EXIT_HOST)
+
+
+def main():
+    ap = argparse.ArgumentParser(prog="wasmbox", description=__doc__.split("\n")[0],
+                                 formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    r = sub.add_parser("run", usage="wasmbox run [options] MODULE.wasm [ARG...]")
+    r.add_argument("--env", action="append", default=[])
+    r.add_argument("--stdin")
+    r.add_argument("--timeout", type=float)
+    r.add_argument("--max-output", type=int, default=1 << 20)
+    r.add_argument("--json")
+    r.add_argument("--console")
+    r.add_argument("--accel", choices=["kvm", "tcg"], default=os.environ.get("WASMBOX_ACCEL"))
+    r.add_argument("--kernel")
+    r.add_argument("--rootfs")
+    r.add_argument("module")
+    r.add_argument("args", nargs=argparse.REMAINDER)
+    opts = ap.parse_args()
+    out = os.path.join(work_dir(), "out")
+    opts.kernel = os.path.abspath(opts.kernel or os.path.join(out, "product", "wasmbox_qemu-arm64"))
+    opts.rootfs = os.path.abspath(opts.rootfs) if opts.rootfs else None
+    opts.accel = opts.accel or ("kvm" if kvm_usable() else "tcg")
+    if opts.timeout is None:
+        opts.timeout = 60.0 if opts.accel == "kvm" else 300.0
+    if not 0 <= opts.max_output <= MAX_OUTPUT or opts.timeout <= 0:
+        ap.error("--max-output must be in 0..2^31 and --timeout > 0")
+    try:
+        for f in (opts.kernel, opts.rootfs or opts.kernel, opts.module):
+            if not os.path.isfile(f):
+                raise RuntimeError("missing %s (unikernel/build.sh builds the kernel)" % f)
+        result, stdout, stderr = run(opts, opts.module, opts.args)
+    except (RuntimeError, ValueError, OSError, subprocess.CalledProcessError) as e:
+        result, stdout, stderr = {"status": "host-error", "code": None, "error": str(e)}, b"", b""
+    sys.stdout.buffer.write(stdout)
+    sys.stdout.buffer.flush()
+    sys.stderr.buffer.write(stderr)
+    if result["status"] not in ("exit",):
+        sys.stderr.write("wasmbox: %s%s\n" % (result["status"],
+                                              ": " + result["error"] if result.get("error") else ""))
+    if opts.json:
+        text = json.dumps(result, indent=2, sort_keys=True) + "\n"
+        if opts.json == "-":
+            sys.stderr.write(text)
+        else:
+            with open(opts.json, "w") as f:
+                f.write(text)
+    sys.exit(exit_status(result))
+
+
+if __name__ == "__main__":
+    main()

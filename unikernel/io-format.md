@@ -33,6 +33,7 @@ The guest refuses a disk that breaks any of these rules, and its status record t
 - **Bounds:** each region lies inside the disk, checked without overflow as
   `length <= disk_size && offset <= disk_size - length`.
 - **Uniqueness:** each type appears at most once; `module` and `argv` are required.
+- **Sizes:** argv and env are at most 64 KiB each, and the module is smaller than 4 GiB.
 - **Placement:** regions start on a sector boundary after the header sector, in table order, each
   at or after the end of the previous one. An empty region may share its offset with the next.
 
@@ -58,7 +59,7 @@ The disk holds a sequence of records from offset 0. Each is an 8-byte header fol
 type    u8    0 end (the disk is zeroed), 1 stdout, 2 stderr, 3 status
 flags   u8    0 for stdout and stderr; status: bit 0 = output was truncated
 zero    u16   0
-length  u32   stdout and stderr: >= 1
+length  u32   stdout and stderr: >= 1, and at most 2^30 (larger writes become several records)
 ```
 
 **stdout and stderr records:**
@@ -77,8 +78,9 @@ length  u32   stdout and stderr: >= 1
   the log.
 
 **The status record** comes last: type 3, length 8.
-- `code` is an i32 and `kind` a u32:
-  - kind 1: the module exited, and `code` is its exit code;
+- `code` and `kind` are u32:
+  - kind 1: the module exited, and `code` is its exit code, a u32 (WASI exit codes are
+    unsigned);
   - kind 2: it trapped, and `code` is 0;
   - kind 3: WasmBox refused or failed to load it, and `code` is 0.
 - The host ignores anything after it.

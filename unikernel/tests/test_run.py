@@ -1,0 +1,161 @@
+#!/usr/bin/env python3
+"""End-to-end tests for `wasmbox run` (#38): each test boots a fresh guest from run disks.
+
+Usage: unikernel/tests/test_run.py MODULE_DIR [TESTS_CPIO]
+MODULE_DIR holds the test modules (run-tests.sh builds them); if it doesn't, they are extracted
+from TESTS_CPIO (the CI artifact on the Pi carries only the cpio).
+Accel as for wasmbox (kvm when /dev/kvm is usable, else tcg). Standard library only.
+"""
+import json
+import os
+import subprocess
+import sys
+import tempfile
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+WASMBOX = os.path.join(os.path.dirname(HERE), "host", "wasmbox")
+MODS = sys.argv[1] if len(sys.argv) > 1 else ""
+if not os.path.isfile(os.path.join(MODS, "io_args.wasm")) and len(sys.argv) > 2:
+    sys.path.insert(0, os.path.join(os.path.dirname(HERE), "host"))
+    sys.dont_write_bytecode = True
+    import wbio  # noqa: E402
+    MODS = tempfile.mkdtemp(prefix="wasmbox-mods.")
+    for name, data in wbio.read_cpio(sys.argv[2]).items():
+        with open(os.path.join(MODS, os.path.basename(name)), "wb") as f:
+            f.write(data)
+failures = []
+count = 0
+
+
+def run(module, *args, stdin=b"", flags=()):
+    with tempfile.TemporaryDirectory() as d:
+        j = os.path.join(d, "r.json")
+        p = subprocess.run([sys.executable, WASMBOX, "run", "--json", j, *flags,
+                            os.path.join(MODS, module), *args],
+                           input=stdin, capture_output=True, timeout=900)
+        with open(j) as f:
+            res = json.load(f)
+    return p, res
+
+
+def check(name, cond, detail=""):
+    global count
+    count += 1
+    if cond:
+        print("  ok    %s" % name)
+    else:
+        print("  FAIL  %s %s" % (name, detail))
+        failures.append(name)
+
+
+SCRATCH = tempfile.mkdtemp(prefix="wasmbox-test.")
+
+
+def stdin_flag(data):
+    path = os.path.join(SCRATCH, "stdin-%d" % count)
+    with open(path, "wb") as f:
+        f.write(data)
+    return ["--stdin", path]
+
+
+def letters(start, n):
+    return bytes(ord("a") + (start + i) % 26 for i in range(n))
+
+
+p, r = run("io_args.wasm", "a b", "", "é", flags=["--env", "A=1", "--env", "EMPTY="])
+check("argv and env round trip", p.stdout == "argc=4\nargv[0]=io_args.wasm\nargv[1]=a b\n"
+      "argv[2]=\nargv[3]=é\nenv=A=1\nenv=EMPTY=\n".encode() and r["status"] == "exit"
+      and p.returncode == 0, (p.stdout, r))
+
+p, r = run("io_args.wasm")
+check("no env by default", b"env=" not in p.stdout and b"argc=1" in p.stdout, p.stdout)
+
+for label, data in (("empty", b""), ("1 byte", b"x"), ("1 MiB binary", bytes(range(256)) * 4096)):
+    p, r = run("io_echo.wasm", flags=stdin_flag(data) + ["--max-output", str(2 << 20)])
+    check("stdin echo, %s" % label, p.stdout == data and
+          p.stderr == b"echo: %d bytes\n" % len(data) and p.returncode == 0,
+          (len(p.stdout), p.stderr[-200:], r))
+
+p, r = run("io_echo.wasm")
+check("stdin empty by default", p.stdout == b"" and p.stderr == b"echo: 0 bytes\n", p.stderr)
+
+p, r = run("io_binary.wasm")
+check("binary output unmangled", p.stdout == bytes(range(256)) * 4 and
+      p.stderr == b"\xff\x00", (p.stdout[:16], p.stderr))
+
+p, r = run("io_interleave.wasm")
+check("stdout and stderr separate, exit 7", p.stdout == b"out1\nout2\n" and
+      p.stderr == b"err1\nerr2\n" and p.returncode == 7 and r["code"] == 7, (p.stdout, p.stderr, r))
+
+p, r = run("exit3.wasm")
+check("exit 3", p.returncode == 3 and r["status"] == "exit" and r["code"] == 3, r)
+
+p, r = run("exit256.wasm")
+check("exit 256: json 256, status 255", p.returncode == 255 and r["code"] == 256, r)
+
+p, r = run("oob.wasm")
+check("trap: 125, status trap", p.returncode == 125 and r["status"] == "trap", r)
+
+with tempfile.NamedTemporaryFile(suffix=".wasm", delete=False) as bad:
+    bad.write(b"\0asm\1\0\0\0\xff\xff garbage")
+p = subprocess.run([sys.executable, WASMBOX, "run", "--json", "-", bad.name], capture_output=True)
+check("refused: 126, status refused", p.returncode == 126 and b'"refused"' in p.stderr, p.stderr[-300:])
+
+p, r = run("loop.wasm", flags=["--timeout", "8"])
+check("timeout: 124, status timeout", p.returncode == 124 and r["status"] == "timeout", r)
+
+p, r = run("io_flood.wasm", "100000", flags=["--max-output", "1000"])
+check("output cap: stdout trimmed, truncated", len(p.stdout) <= 1000 and r["truncated"] and
+      r["status"] == "exit" and set(p.stdout) <= {ord("A")}, (len(p.stdout), r))
+
+p, r = run("io_flood.wasm", "3000", "both", flags=["--max-output", "4096"])
+check("output cap: shared by stdout and stderr", len(p.stdout) + len(p.stderr) == 4096 and
+      r["truncated"] and len(p.stdout) == 3000 and set(p.stderr) == {ord("B")},
+      (len(p.stdout), len(p.stderr), r))
+
+# Small writes across sector boundaries, both streams: every byte in order.
+sizes = [1, 7, 504, 505, 1, 511, 512, 513, 3, 1500, 2, 2000]
+args = ["%d:%d" % (1 + i % 2, n) for i, n in enumerate(sizes)]
+p, r = run("io_writes.wasm", *args)
+want, k = {1: b"", 2: b""}, 0
+for i, n in enumerate(sizes):
+    want[1 + i % 2] += letters(k, n)
+    k += n
+check("small writes across sectors, both streams", p.stdout == want[1] and p.stderr == want[2]
+      and r["status"] == "exit" and not r["truncated"], (len(p.stdout), len(p.stderr), r))
+
+# The disk for --max-output 1008 is 1024 bytes, its log cap 1008: after a 995-byte write
+# (a 1003-byte record) 5 bytes remain, too few for any record: the next write is dropped.
+p, r = run("io_writes.wasm", "1:995", "1:3", flags=["--max-output", "1008"])
+check("under 9 bytes left: next write dropped, truncated", p.stdout == letters(0, 995) and
+      r["truncated"] and r["status"] == "exit", (len(p.stdout), r))
+
+p, r = run("io_spin.wasm", flags=["--timeout", "8"])
+check("timeout keeps the output written before it", p.returncode == 124 and
+      p.stdout == b"started\n" and r["stderr_bytes"] == 9 and
+      p.stderr.startswith(b"spinning\nwasmbox: timeout"), (p.stdout, p.stderr, r))
+
+p, r = run("io_reactor.wasm")
+check("no _start: refused", p.returncode == 126 and r["status"] == "refused", r)
+
+work = os.environ.get("WASMBOX_WORK") or os.path.join(
+    os.environ.get("XDG_CACHE_HOME") or os.path.expanduser("~/.cache"), "wasmbox", "unikernel")
+wx = os.path.join(work, "out", "wxprobe", "wasmbox_qemu-arm64")
+if os.path.isfile(wx):
+    # The W^X probe kernel ignores the disks: the guest boots and stops with no status record.
+    p, r = run("exit3.wasm", flags=["--kernel", wx])
+    check("no status record: crash, 125", p.returncode == 125 and r["status"] == "crash", r)
+else:
+    print("  skip  crash test: no wxprobe kernel at %s" % wx)
+
+p = subprocess.run([sys.executable, WASMBOX, "run", "--json", "-",
+                    os.path.join(SCRATCH, "missing.wasm")], capture_output=True)
+check("missing module: host-error, 126", p.returncode == 126 and b'"host-error"' in p.stderr,
+      p.stderr[-300:])
+
+p, r = run("io_flood.wasm", "1000", flags=["--max-output", "1008"])
+check("output just under the cap: not truncated", len(p.stdout) == 1000 and
+      not r["truncated"], (len(p.stdout), r))
+
+print("test_run: %d/%d passed" % (count - len(failures), count))
+sys.exit(1 if failures else 0)

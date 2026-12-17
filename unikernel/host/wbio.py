@@ -8,6 +8,7 @@ status" with the output found up to that point.
 
 Python standard library only (it runs as is on the Pi and on macOS).
 """
+import os
 import struct
 
 SECTOR = 512
@@ -21,7 +22,10 @@ ARGV, ENV, STDIN, MODULE = 1, 2, 3, 4
 OUT_RECORD = struct.Struct("<BBHI")  # type, flags, zero, length
 OUT_END, OUT_STDOUT, OUT_STDERR, OUT_STATUS = 0, 1, 2, 3
 STATUS_TRUNCATED = 1  # status record flag: output beyond the cap was dropped
-STATUS = struct.Struct("<iI")  # code, kind
+STATUS = struct.Struct("<II")  # code, kind
+MAX_STRINGS = 64 * 1024  # argv and env regions, each
+MAX_MODULE = (1 << 32) - 1
+MAX_RECORD = 1 << 30
 STATUS_RESERVE = OUT_RECORD.size + STATUS.size  # 16: the end of the disk, kept for the status
 KIND_EXIT, KIND_TRAP, KIND_REFUSED = 1, 2, 3
 KINDS = {KIND_EXIT: "exit", KIND_TRAP: "trap", KIND_REFUSED: "refused"}
@@ -53,6 +57,10 @@ def build_input(path, module, argv, env=(), stdin=None):
     for e in env:
         if e.find(b"=") < 1:
             raise ValueError("env entry is not NAME=value: %r" % (e,))
+    if len(_strings(argv)) > MAX_STRINGS or len(_strings(env)) > MAX_STRINGS:
+        raise ValueError("argv or env larger than %d bytes" % MAX_STRINGS)
+    if os.path.getsize(module) > MAX_MODULE:
+        raise ValueError("module of 4 GiB or more")
     with open(path, "wb") as f:
         f.truncate(0)
         off = SECTOR
@@ -122,6 +130,10 @@ def check_input(data):
     for typ in (MODULE, ARGV):
         if typ not in regions:
             raise ValueError("required region type %d missing" % typ)
+    if regions[ARGV][1] > MAX_STRINGS or regions.get(ENV, (0, 0))[1] > MAX_STRINGS:
+        raise ValueError("argv or env region too large")
+    if regions[MODULE][1] > MAX_MODULE:
+        raise ValueError("module too large")
     off, length = regions[ARGV]
     if not length or data[off + length - 1] != 0:
         raise ValueError("argv empty or not NUL-terminated")
@@ -133,6 +145,42 @@ def check_input(data):
             if e.find(b"=") < 1:
                 raise ValueError("env entry is not NAME=value")
     return regions
+
+
+def _cpio_entry(name, mode, data=b""):
+    name = name.encode() + b"\0"
+    hdr = b"070701" + b"".join(b"%08X" % v for v in (
+        0, mode, 0, 0, 1, 0, len(data), 0, 0, 0, 0, len(name), 0))
+    pad = lambda n: b"\0" * (-n % 4)  # noqa: E731
+    return hdr + name + pad(len(hdr) + len(name)) + data + pad(len(data))
+
+
+def write_rootfs(path):
+    """The guest's root for run-disk boots: a newc cpio holding only the mount points /dev
+    (devfs, for WASI random_get) and /tmp. The module comes on the input disk."""
+    with open(path, "wb") as f:
+        f.write(_cpio_entry("dev", 0o40755) + _cpio_entry("tmp", 0o41777)
+                + _cpio_entry("TRAILER!!!", 0))
+
+
+def read_cpio(path):
+    """{name: bytes} for the regular files of a newc cpio (test helper; trusted input)."""
+    files = {}
+    with open(path, "rb") as f:
+        data = f.read()
+    pos = 0
+    while pos + 110 <= len(data):
+        fields = [int(data[pos + 6 + 8 * i:pos + 14 + 8 * i], 16) for i in range(13)]
+        mode, size, namesize = fields[1], fields[6], fields[11]
+        name_at = pos + 110
+        name = data[name_at:name_at + namesize - 1].decode()
+        body = name_at + namesize + (-(110 + namesize) % 4)
+        if name == "TRAILER!!!":
+            break
+        if mode & 0o170000 == 0o100000:
+            files[name.lstrip("./")] = data[body:body + size]
+        pos = body + size + (-size % 4)
+    return files
 
 
 def make_output(path, cap):
@@ -188,7 +236,7 @@ def parse_output(path, size):
             res.error = "malformed record header at %d" % at
             return res
         if typ in (OUT_STDOUT, OUT_STDERR):
-            if flags or length == 0 or length > cap - min(pos, cap):
+            if flags or length == 0 or length > MAX_RECORD or length > cap - min(pos, cap):
                 res.error = "bad %s record at %d" % ("stdout" if typ == 1 else "stderr", at)
                 return res
             (res.stdout if typ == OUT_STDOUT else res.stderr).extend(data[pos:pos + length])

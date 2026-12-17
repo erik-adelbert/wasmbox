@@ -28,10 +28,17 @@ the repo so that `make check` doesn't lint the fetched sources.
 
 ## Run I/O (M2, in progress)
 
-Runs are moving to two virtio-blk disks (ADR 0004). `io-format.md` specifies the input and
-output disks. `host/wbio.py` builds the input disk and parses the output disk, treating it as
-hostile; `host/test_wbio.py` tests both, and `run-tests.sh` runs it first. The guest side and
-the `wasmbox run` command follow (#38).
+Runs use two virtio-blk disks (ADR 0004), specified in `io-format.md`:
+- `host/wasmbox run [--env N=v] [--stdin FILE] [--timeout S] [--max-output N] [--json FILE] MODULE.wasm [ARG...]`
+  boots a fresh guest per run, and returns the module's stdout, stderr and exit status
+  (`--help` lists the statuses). It uses the host's QEMU if there is one, else the build image
+  (TCG). No rebuild per module.
+- `host/wbio.py` builds the input disk and parses the output disk, treating it as hostile.
+- Guest side: `app/uk_runio.c` (disks by flag and magic, polled virtio-blk I/O, the module's
+  stdio as ukfile objects). With no block device the guest keeps the M1 initrd path, which
+  `run.sh` and the M1 tests use.
+- Tests: `host/test_wbio.py` (format, 24 unit tests) and `tests/test_run.py` (16 end-to-end
+  runs), both from `run-tests.sh`.
 
 ## `run.sh` exit status
 

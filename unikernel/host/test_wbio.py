@@ -89,7 +89,8 @@ class InputDisk(Tmp):
             self.assertEqual(off % wbio.SECTOR, 0)
 
     def test_refuses_bad_argv_and_env(self):
-        for argv, env in ((["a\0b"], ()), ([], ()), (["m"], ["NOEQUALS"]), (["m"], ["=v"])):
+        for argv, env in ((["a\0b"], ()), ([], ()), (["m"], ["NOEQUALS"]), (["m"], ["=v"]),
+                          (["m", "x" * 65536], ()), (["m"], ["A=" + "x" * 65536])):
             with self.subTest(argv=argv, env=env), self.assertRaises(ValueError):
                 self.build(argv=argv, env=env)
 
@@ -137,6 +138,18 @@ class InputDisk(Tmp):
         broken(lambda b: b.__setitem__(slice(0, len(b)), b[:-512]) or None, 'disk_size')  # size mismatch
 
 
+class Rootfs(Tmp):
+    def test_rootfs_is_mount_points_only(self):
+        p = self.path("r.cpio")
+        wbio.write_rootfs(p)
+        data = open(p, "rb").read()
+        self.assertEqual(data[:6], b"070701")
+        self.assertIn(b"dev\0", data)
+        self.assertIn(b"tmp\0", data)
+        self.assertEqual(wbio.read_cpio(p), {})  # directories only
+        self.assertEqual(len(data) % 4, 0)
+
+
 class OutputDisk(Tmp):
     def parse(self, data, size=None):
         p, size = self.disk(data, size)  # noqa
@@ -164,7 +177,7 @@ class OutputDisk(Tmp):
 
     def test_kinds(self):
         self.assertEqual(self.parse(status(0, wbio.KIND_TRAP)).status, ("trap", 0))
-        self.assertEqual(self.parse(status(-1)).status, ("exit", -1))
+        self.assertEqual(self.parse(status(2**32 - 1)).status, ("exit", 2**32 - 1))
         self.assertEqual(self.parse(status(0, wbio.KIND_REFUSED)).status, ("refused", 0))
 
     def test_truncated_flag_on_status(self):
@@ -217,7 +230,7 @@ class OutputDisk(Tmp):
             "empty stream record": rec(1) + status(0),
             "status bad flags": rec(3, wbio.STATUS.pack(0, 1), flags=2),
             "trap with code": status(5, kind=wbio.KIND_TRAP),
-            "refused with code": status(-1, kind=wbio.KIND_REFUSED),
+            "refused with code": status(1, kind=wbio.KIND_REFUSED),
             "nonzero pad": rec(1, b"x", zero=1) + status(0),
             "status too short": rec(3, b"\0\0\0\0"),
             "status too long": rec(3, b"\0" * 12),
