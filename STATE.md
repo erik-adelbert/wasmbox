@@ -48,9 +48,12 @@ TCG, `-cpu cortex-a72`:
    sleeping; host memory follows the cap, not the flood (checked for QEMU too on the Pi).
    #42 done: ADR 0007 proposed (an import allowlist: preview1 without proc_raise and without
    WAMR's socket extension; `--dir` grants copied in, `:rw` copied out), all three steps merged
-   (#59, #61, #63). #43 (cold start) in progress: `bench/m2_coldstart.py` times each phase of a
-   run (QEMU alone, guest to `main` by its own counter, the module, the exit) and eleven one-change
-   variants; it waits for its first Pi run, then the changes that help become defaults.
+   (#59, #61, #63). #43 (cold start) in progress: `bench/m2_coldstart.py` (#64) times each phase
+   of a run (QEMU alone, guest to `main` by its own counter, the module, the exit) and eleven
+   one-change variants. Its first Pi run found a regression: M1's own command now takes 437 ms
+   to hello, against 277 ms at M1. #49's virtio bus `imply`d virtio-PCI, so the PCI bus and its
+   ECAM scan: on QEMU virt with highmem, 8192 config reads (each an exit) and a 256 MiB window
+   mapped (`highmem=off` cut 140 ms). The kernel now has no PCI, and build.sh refuses it (#65).
    Next, in issue order: pooling ADR 0006 (#44), baselines (#45).
 2. M1: the product build lives in `unikernel/` (#15, done): `make m1-build`/`m1-run`/`m1-test`,
    16 behaviour tests, the `unikernel` workflow (TCG, then KVM on the Pi). Paging and W^X are on,

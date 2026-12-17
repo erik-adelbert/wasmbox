@@ -97,6 +97,11 @@ build() { # build <variant>
       "${extra[@]}" "$@"
   }
   uk olddefconfig > "$out.config.log" 2>&1 || { echo "olddefconfig failed, see $out.config.log" >&2; exit 1; }
+  # No PCI bus (#43): a Kconfig `imply` brought it in once, unasked; refuse it coming back.
+  if grep -q '^CONFIG_LIBUKBUS_PCI=y' "$app/.config"; then
+    echo "$v: the PCI bus is enabled (see the defconfig's note, #43)" >&2
+    exit 1
+  fi
   uk -j"$(nproc)" > "$out.log" 2>&1 || {
     echo "$v: build failed, see $out.log" >&2
     grep -E ' error:|\*\*\*|undefined reference' "$out.log" | head -20 || true
