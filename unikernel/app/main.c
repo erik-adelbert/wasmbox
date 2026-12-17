@@ -45,7 +45,8 @@ static uint32_t parse_mem_limit(const char *s)
 	char *end;
 	unsigned long long v = strtoull(s, &end, 10);
 
-	if (*end || !*s || v < 65536 || v > (1ULL << 32) || v % 65536)
+	if (*s < '0' || *s > '9' || *end || v < 65536 || v > (1ULL << 32) ||
+	    v % 65536)
 		return 0;
 	return (uint32_t)(v / 65536);
 }
@@ -118,7 +119,7 @@ int main(int argc, char *argv[])
 		runio_status(RUNIO_KIND_REFUSED, 0);
 		return 1;
 	}
-	if (mem_bad) {
+	if (mem_bad || (disks == 0 && !mem_pages)) { /* disk runs need -m */
 		fprintf(stderr,
 			"%s: bad -m: a multiple of 64 KiB, 64 KiB..4 GiB\n",
 			pfx);

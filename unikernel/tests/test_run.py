@@ -159,6 +159,42 @@ check("output just under the cap: not truncated", len(p.stdout) == 1000 and
 
 # --- #39: per-run memory limit ---------------------------------------------------------
 MiB = 1 << 20
+
+
+def leb(n):
+    out = bytearray()
+    while True:
+        b, n = n & 0x7F, n >> 7
+        out.append(b | (0x80 if n else 0))
+        if not n:
+            return bytes(out)
+
+
+def wasm(path, table=None, memory=True, code=b""):
+    """A minimal module: _start runs `code`; optional funcref table (min entries), one page of
+    exported memory unless memory=False."""
+    def sec(i, body):
+        return bytes([i]) + leb(len(body)) + body
+
+    def vec(items):
+        return leb(len(items)) + b"".join(items)
+
+    def name(t):
+        return leb(len(t)) + t.encode()
+
+    exports = [name("_start") + b"\0\0"]
+    secs = sec(1, vec([b"\x60\0\0"])) + sec(3, vec([b"\0"]))
+    if table is not None:
+        secs += sec(4, vec([b"\x70\0" + leb(table)]))
+    if memory:
+        secs += sec(5, vec([b"\0\1"]))
+        exports.append(name("memory") + b"\2\0")
+    body = b"\0" + code + b"\x0b"
+    secs += sec(7, vec(exports)) + sec(10, vec([leb(len(body)) + body]))
+    with open(path, "wb") as f:
+        f.write(b"\0asm\1\0\0\0" + secs)
+    return path
+
 for lim in (1, 16, 64, 256):
     p, r = run("mem_limit.wasm", str(lim * MiB), flags=["--memory", "%dM" % lim])
     check("memory %d MiB: grows to exactly the limit, not one page more; host allocations "
@@ -187,8 +223,9 @@ check("memory: limit just over 1 MiB (17 pages)", r["code"] == 1 and b"expected 
       p.stdout and b"17 pages" in p.stdout, (p.stdout[-200:], r))
 
 p, r = run("mem_init8m.wasm", "0", flags=["--memory", "4M"])
-check("memory: initial memory over the limit: refused", r["status"] == "refused" and
-      p.returncode == 126, r)
+check("memory: initial memory over the limit: refused by the guest's check", r["status"] ==
+      "refused" and p.returncode == 126 and "128 pages initial, limit 64" in
+      r.get("console_tail", ""), r)
 p, r = run("mem_init8m.wasm", str(8 * MiB), flags=["--memory", "8M"])
 check("memory: initial memory at the limit: runs", r["code"] == 0 and
       b"survived" in p.stdout, (p.stdout[-200:], r))
@@ -209,6 +246,35 @@ check("memory 64 MiB: unbounded grow (16 MiB steps) refused, clean exit", r["cod
 p, r = run("mem_limit.wasm", str(64 * MiB), flags=["--memory", "64M", "--guest-ram", "100"])
 check("memory: guest RAM short of the limit: clean refusal, no crash", r["status"] == "exit"
       and r["code"] == 1, (p.stdout[-200:], r))
+
+# Module-controlled allocations outside linear memory: bounded by guest RAM, failing cleanly.
+p, r = run(wasm(os.path.join(SCRATCH, "table.wasm"), table=1 << 25), flags=["--memory", "1M"])
+check("memory: a 2^25-entry table (256 MiB) in a small guest: clean refusal, no crash",
+      r["status"] in ("refused", "exit"), r)
+p, r = run(wasm(os.path.join(SCRATCH, "table_ok.wasm"), table=4096), flags=["--memory", "1M"])
+check("memory: a modest table runs", r["status"] == "exit" and r["code"] == 0, r)
+p, r = run(wasm(os.path.join(SCRATCH, "nomem.wasm"), memory=False), flags=["--memory", "1M"])
+check("memory: a module without memory: no crash", r["status"] in ("refused", "exit"), r)
+dense = b"\x41\0" + b"\x41\1\x6a" * ((4 * MiB) // 3) + b"\x1a"
+p, r = run(wasm(os.path.join(SCRATCH, "dense.wasm"), code=dense), flags=["--memory", "64K"])
+check("memory: 4 MiB of dense code runs in the RAM sized for it", r["status"] == "exit" and
+      r["code"] == 0, r)
+p, r = run(wasm(os.path.join(SCRATCH, "dense2.wasm"), code=dense),
+           flags=["--memory", "64K", "--guest-ram", "40"])
+check("memory: dense code in too little RAM: refused, no crash", r["status"] == "refused", r)
+
+try:
+    with open("/proc/meminfo") as f:
+        host_mib = int(f.readline().split()[1]) >> 10
+except OSError:  # macOS
+    host_mib = 1 << 30
+if host_mib < 8 * 1024:
+    p, r = run("exit3.wasm", flags=["--memory", "4G"])
+    check("memory: guest RAM over this machine's RAM: host-error before boot",
+          r["status"] == "host-error" and p.returncode == 126 and "more than this machine" in
+          r["error"], r)
+else:
+    print("  skip  host RAM check: this machine has %d MiB" % host_mib)
 
 p = subprocess.run([sys.executable, WASMBOX, "run", "--memory", "100K",
                     os.path.join(MODS, "exit3.wasm")], capture_output=True)
