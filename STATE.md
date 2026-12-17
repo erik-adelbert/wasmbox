@@ -34,12 +34,11 @@ TCG, `-cpu cortex-a72`:
   (2026-12-17: kraftkit and unikraft.io hosts denied, `www.musl-libc.org` approved,
   `sourceware.org` and `fossies.org` denied).
 - Optional (M1 review §6.3): make `unikernel / kvm` a required check. Not decided.
-- Accept or edit ADR 0004 (#37, how inputs and outputs cross the VM): the host CLI (#38) waits on it.
 
 ## Next (agent)
 
-1. M2 (#37–#45). #37: ADR 0004 proposed (virtio-blk input and output disks, serial for control;
-   probes in `design/research/m2-io/`), waiting for Erika. Then, in issue order, the host CLI (module, args, stdin, limits in;
+1. M2 (#37–#45). #37 done: ADR 0004 accepted (virtio-blk input and output disks, serial for logs
+   and a trigger; probes in `design/research/m2-io/`). Next: #38, then in issue order the host CLI (module, args, stdin, limits in;
    stdout, stderr, exit code out), per-run limits, WASI capability grants, cold start, benchmarks.
 2. M1: the product build lives in `unikernel/` (#15, done): `make m1-build`/`m1-run`/`m1-test`,
    16 behaviour tests, the `unikernel` workflow (TCG, then KVM on the Pi). Paging and W^X are on,
@@ -104,4 +103,5 @@ TCG, `-cpu cortex-a72`:
   commits, not kraftkit's index.
 
 - 2026-12-17: Erika accepted ADR 0001 (harness trust model) and ADR 0002 (WAMR as a native Unikraft app).
+- 2026-12-17: Erika accepted ADR 0004 (run I/O over a read-only input disk and a fixed-size output disk, virtio-blk).
 - 2026-12-17: Erika accepted ADR 0003 (WAMR fast interpreter for M1, no JIT in the guest, AOT deferred to M2).
