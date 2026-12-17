@@ -42,3 +42,9 @@ cp "$bld/iwasm" "$out/iwasm"
 } > "$out/iwasm.txt"
 cc -O2 -static -Wall -Wextra -Werror -o "$out/rusage" "$here/rusage.c"
 echo "iwasm: $out/iwasm ($(stat -c %s "$out/iwasm") bytes), rusage: $out/rusage"
+
+# EXPERIMENT (#40, draft PR, never merged): the nometer kernel for bench/m2_cpu.py, shipped to
+# the Pi inside the bench artifact.
+"$here/../unikernel/build.sh" nometer
+mkdir -p "$out/nometer"
+cp "$work/out/nometer/wasmbox_qemu-arm64" "$out/nometer/"

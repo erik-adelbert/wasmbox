@@ -112,5 +112,15 @@ expect tight hello 125 '^@: Exception: native stack overflow$'
 # Run disks (#38): the same modules through `wasmbox run`.
 PYTHONDONTWRITEBYTECODE=1 python3 "$here/tests/test_run.py" "$t/rootfs" "$t/tests.cpio" || fail=$((fail + 1))
 
+# EXPERIMENT (#40, draft PR, never merged): the metering cost, under KVM on the Pi. The log
+# lands in the kvm job's log artifact.
+if [[ "${WASMBOX_ACCEL:-}" == kvm && -f "$out/bench/nometer/wasmbox_qemu-arm64" ]]; then
+  PYTHONDONTWRITEBYTECODE=1 python3 "$here/../bench/m2_cpu.py" \
+    --nometer "$out/bench/nometer/wasmbox_qemu-arm64" --out "$t/m2-cpu.json" > "$t/m2-cpu.log" 2>&1 ||
+    echo "m2_cpu failed" >> "$t/m2-cpu.log"
+  cat "$t/m2-cpu.json" >> "$t/m2-cpu.log" 2>/dev/null || true
+  cat "$t/m2-cpu.log"
+fi
+
 if ((fail)); then echo "run-tests: FAILED" >&2; else echo "run-tests: all passed"; fi
 exit "$fail"
