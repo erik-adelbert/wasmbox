@@ -253,7 +253,7 @@ int main(int argc, char *argv[])
 	char **run_argv = wasi_argv;
 	int run_argc = 1;
 	struct runio rio;
-	static struct grant grants[GRANTS_MAX]; /* static: ~2.4 KiB */
+	static struct grant grants[GRANTS_MAX]; /* static: ~4.8 KiB */
 	const char *maps[GRANTS_MAX];
 	uint32_t ngrants = 0;
 	char gerr[160];

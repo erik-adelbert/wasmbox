@@ -11,7 +11,8 @@ Usage: wasmbox run [options] MODULE.wasm [ARG...]
                        nested. A copy: the guest gets its files and directories in RAM, never
                        the host directory. A symlink or other special file in it is refused.
                        No grant: the module has no files beyond stdin, stdout and stderr.
-  --dir-max SIZE       the most the grants may take together (default 64M, at most 1G)
+  --dir-max SIZE       the most the grants may take together (default 64M, at most 1G), and
+                       at most 16384 files and directories. Hard-linked files are refused.
   --timeout SECONDS    wall-clock limit for the whole run, boot included (default 60; tcg 300)
   --memory SIZE        the module's linear memory limit, e.g. 64M (default), 64K..4G in 64 KiB
                        steps. A module whose initial memory is larger is refused; memory.grow
@@ -85,9 +86,14 @@ GUEST_RAM_BASE = 32 << 20
 GUEST_RAM_PER_LIMIT = 2
 GUEST_RAM_PER_MODULE = 1.5
 GUEST_RAM_PER_CODE = 17
-# Grants (ADR 0007): the tree region is read into RAM whole, then each file is copied into ramfs
-# while it is still there; 3 x leaves room for ramfs's own allocations.
-GUEST_RAM_PER_TREE = 3
+# Grants (ADR 0007): the tree region is read into one buffer, and each file is copied into its
+# own ramfs buffer while the region is still there; the kernel's buddy allocator rounds each up
+# to a power of two (wbio.buddy). Each file or directory also costs a ramfs node, a vnode, a
+# dentry and copies of its name and path, each at least a page: 16 KiB an entry, measured with
+# 1-byte files under TCG (#42: 2048 files +32 MiB, 8192 +127 MiB; one 8 MiB file +28 MiB).
+# wbio.MAX_GRANT_ENTRIES caps the count.
+GUEST_RAM_PER_ENTRY = 10 << 10  # plus the file's data, which wbio counts with buddy()
+GUEST_RAM_PER_NAME = 2
 MAX_DIR = 1 << 30
 
 
@@ -159,17 +165,21 @@ def parse_dir(text):
     host, sep, guest = text.rpartition(":")
     if not sep or not host:
         raise wbio.GrantError("%r is not HOST:GUEST[:ro]" % text)
+    host = host.rstrip("/") or "/"  # "link/" would hide a symlink from islink and O_NOFOLLOW
     if not os.path.isdir(host) or os.path.islink(host):
         raise wbio.GrantError("%s: not a directory" % host)
     return host, guest, False
 
 
-def guest_ram_mib(memory, module, tree=0):
-    """Guest RAM for a linear-memory limit, a module and a tree region of `tree` bytes: see
-    GUEST_RAM_* (measured, #39)."""
+def guest_ram_mib(memory, module, tree=0, stats=None):
+    """Guest RAM for a linear-memory limit, a module, and a tree region of `tree` bytes whose
+    contents wbio counted in `stats`: see GUEST_RAM_* (measured, #39)."""
+    stats = stats or {}
     need = (GUEST_RAM_BASE + GUEST_RAM_PER_LIMIT * memory
             + GUEST_RAM_PER_MODULE * os.path.getsize(module) + GUEST_RAM_PER_CODE * code_size(module)
-            + GUEST_RAM_PER_TREE * tree)
+            + (wbio.buddy(tree) if tree else 0) + stats.get("data", 0)
+            + GUEST_RAM_PER_ENTRY * stats.get("entries", 0)
+            + GUEST_RAM_PER_NAME * stats.get("names", 0))
     return -(-int(need) // (1 << 20))
 
 
@@ -321,7 +331,8 @@ def run(opts, module, argv):
         finally:
             if stdin is not None and stdin is not sys.stdin.buffer:
                 stdin.close()
-        ram = opts.guest_ram or guest_ram_mib(opts.memory, module, len(opts.tree or b""))
+        ram = opts.guest_ram or guest_ram_mib(opts.memory, module, len(opts.tree or b""),
+                                                 opts.tree_stats)
         host = host_ram_mib()
         if host and ram > host:
             raise RuntimeError("the run needs %d MiB of guest RAM (--memory %d MiB and the "
@@ -456,10 +467,11 @@ def main():
         ap.error("--memory must be a multiple of 64 KiB, from 64K to 4G")
     if not 1 <= opts.dir_max <= MAX_DIR:
         ap.error("--dir-max must be 1..1G")
-    opts.tree = None
+    opts.tree, opts.tree_stats = None, {}
     if opts.dir:
         try:
-            opts.tree = wbio.build_tree([parse_dir(d) for d in opts.dir], opts.dir_max)
+            opts.tree = wbio.build_tree([parse_dir(d) for d in opts.dir], opts.dir_max,
+                                        opts.tree_stats)
         except (wbio.GrantError, OSError) as e:
             ap.error("--dir: %s" % e)
     try:

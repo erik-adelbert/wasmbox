@@ -77,8 +77,11 @@ refused function.
   archive on the input disk (the tree region, `io-format.md`), refusing symlinks and special
   files. The guest checks the whole region, extracts each grant into its own ramfs, makes it
   read-only, and preopens it at `GUEST`.
-- **A copy, never the host directory.** Guest RAM grows by 3 x the tree; `--dir-max` (default
-  64M) bounds it.
+- **A copy, never the host directory.** Guest RAM grows with the grants: the kernel's buddy
+  allocator rounds the tree and each file up to a power of two, and every file or directory
+  costs about 16 KiB more (measured). `--dir-max` (default 64M) bounds the bytes, and grants
+  hold at most 16384 files and directories. Hard-linked files are refused: another name for
+  one may lie outside the grant.
 - **Read-write grants (`:rw`) are refused until step 3.**
 - **Tests:** `tests/security/wasi/test_grants.py`: escapes, every write call, crafted trees.
 

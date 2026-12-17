@@ -66,7 +66,9 @@ The guest refuses a disk that breaks any of these rules, and its status record t
   - **Archives:** newc entries (`070701`, hex fields), each name relative with no empty, `.` or
     `..` component; regular files and directories only (mode bits within 0777), `nlink` 1, no
     data for a directory, everything within the archive; the `TRAILER!!!` entry ends it exactly.
-    A directory comes before what it holds.
+    The host writes each directory before what it holds, and each name once; the guest doesn't
+    check either (a missing parent fails extraction, which refuses the run; a repeated name
+    stays inside the grant).
   - **In the guest:** grant N is extracted into its own ramfs at `/grants/N` and preopened at its
     guest path, as WASI fd 3 + N. A read-only grant's mount is then read-only.
 

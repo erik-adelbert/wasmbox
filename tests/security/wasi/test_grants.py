@@ -16,7 +16,6 @@ Modules are raw wasm built here; WASI calls take exact paths and flags. Needs th
 (unikernel/build.sh product); QEMU as for unikernel/host/wasmbox.
 Usage: tests/security/wasi/test_grants.py
 """
-import hashlib
 import json
 import os
 import struct
@@ -41,7 +40,9 @@ SIG = {"proc_exit": ("i", ""), "path_open": ("ii*~iIIi*", "i"), "fd_read": ("i*i
        "fd_prestat_get": ("i*", "i"), "path_create_directory": ("i*~", "i"),
        "path_unlink_file": ("i*~", "i"), "path_remove_directory": ("i*~", "i"),
        "path_rename": ("i*~i*~", "i"), "path_filestat_set_times": ("ii*~IIi", "i"),
-       "path_link": ("ii*~i*~", "i"), "path_symlink": ("*~i*~", "i")}
+       "path_link": ("ii*~i*~", "i"), "path_symlink": ("*~i*~", "i"),
+       "sock_recv": ("i*ii**", "i"), "sock_send": ("i*ii*", "i"), "sock_shutdown": ("ii", "i"),
+       "sock_accept": ("ii*", "i")}
 # WASI rights: fd_read, fd_seek, fd_tell, fd_filestat_get; then those plus what writing a file
 # takes (fd_datasync, fd_write, fd_sync, fd_allocate, fd_filestat_set_size and _set_times).
 # Not every right: WAMR refuses rights a preopen can't hand on (ENOTCAPABLE) before the read-only
@@ -49,7 +50,7 @@ SIG = {"proc_exit": ("i", ""), "path_open": ("ii*~iIIi*", "i"), "fd_read": ("i*i
 R_READ = (1 << 1) | (1 << 2) | (1 << 5) | (1 << 21)
 R_WRITE = R_READ | 1 | (1 << 4) | (1 << 6) | (1 << 8) | (1 << 22) | (1 << 23)
 O_CREAT, O_DIRECTORY, O_TRUNC = 1, 2, 8
-ESUCCESS, EBADF, EROFS = 0, 8, 69
+ESUCCESS, EBADF, ENOENT, EROFS, ENOTCAPABLE = 0, 8, 44, 69, 76
 
 
 def check(name, cond, detail=""):
@@ -98,6 +99,8 @@ def functype(a, r):
 
 
 FD = ("fd",)  # the fd the last path_open stored at address 0
+BUF = 1024  # ("rbuf",) and ("wbuf",): one iovec on the 8 bytes here, then the count 1
+ANY = "any"  # a third element in a step: carry on whatever it returns
 
 
 def module(path, steps):
@@ -105,7 +108,7 @@ def module(path, steps):
     str or bytes (pushed as pointer and length), FD, or ("iov", bytes) (pointer to one iovec, then
     the count 1). path_open's fd goes to address 0; nwritten/nread to 8. A step that fails ends
     the run: the last step's errno is the exit code; an earlier step's is 200 + its index."""
-    fns = ["proc_exit"] + sorted({f for f, _ in steps})
+    fns = ["proc_exit"] + sorted({st[0] for st in steps})
     idx = {f: i for i, f in enumerate(fns)}
     data, at = [], 64
 
@@ -117,13 +120,17 @@ def module(path, steps):
         return p
 
     body = bytearray()
-    for n, (f, args) in enumerate(steps):
+    for n, step in enumerate(steps):
+        f, args = step[0], step[1]
         sig = SIG[f][0]
         k = 0
         for a in args:
             if a == FD:
                 body += b"\x41\x00\x28\x02\x00"  # i32.load (0)
                 k += 1
+            elif a in (("rbuf",), ("wbuf",)):
+                body += b"\x41" + sleb(place(struct.pack("<II", BUF, 8))) + b"\x41\x01"
+                k += 2
             elif isinstance(a, tuple) and a[0] == "iov":
                 p = place(a[1])
                 iov = place(struct.pack("<II", p, len(a[1])))
@@ -143,6 +150,8 @@ def module(path, steps):
         body += b"\x10" + leb(idx[f]) + b"\x21\x00"  # call; local.set 0
         if n == len(steps) - 1:
             break
+        if len(step) > 2 and step[2] == ANY:
+            continue
         # if (local 0) proc_exit(200 + n)
         body += b"\x20\x00\x04\x40\x41" + sleb(200 + n) + b"\x10\x00\x0b"
     func = b"\x01\x01\x7f" + bytes(body) + b"\x20\x00\x10\x00\x0b"
@@ -171,20 +180,6 @@ def run(mod, *flags):
     return p, r
 
 
-def tree_hash(d):
-    h = hashlib.sha256()
-    for dirpath, dirnames, filenames in sorted(os.walk(d)):
-        dirnames.sort()
-        for n in sorted(dirnames + filenames):
-            p = os.path.join(dirpath, n)
-            st = os.lstat(p)
-            h.update(("%s %o %d\n" % (os.path.relpath(p, d), st.st_mode, st.st_mtime_ns)).encode())
-            if os.path.isfile(p):
-                with open(p, "rb") as f:
-                    h.update(f.read())
-    return h.hexdigest()
-
-
 # Two grants: A (fd 3) with a file and a subdirectory, B (fd 4) with a secret.
 A = os.path.join(SCRATCH, "a")
 B = os.path.join(SCRATCH, "b")
@@ -196,7 +191,6 @@ for p, t in ((os.path.join(A, "f.txt"), b"granted\n"), (os.path.join(A, "sub", "
     with open(p, "wb") as f:
         f.write(t)
 GRANTS = ["--dir", A + ":/a", "--dir", B + ":/b"]
-HASH_A = tree_hash(A)
 
 
 def errno_of(steps, label, flags=GRANTS):
@@ -223,9 +217,9 @@ ESCAPES = ["../b/secret", "../1/secret", "sub/../../1/secret", "sub/deeper/../..
 for path in ESCAPES:
     for follow in (0, 1):
         e, r = errno_of([open_(3, path, follow=follow)], "esc")
-        check("escape refused: path_open(fd 3, %r, %s)" % (path, "follow" if follow else
-                                                           "nofollow"),
-              e not in (None, ESUCCESS), (e, r.get("status")))
+        check("escape refused by WAMR (ENOTCAPABLE): path_open(fd 3, %r, %s)"
+              % (path, "follow" if follow else "nofollow"), e == ENOTCAPABLE,
+              (e, r.get("status")))
 
 # --- writes to the read-only grant --------------------------------------------------------------
 # The read-only mount: opening for writing fails with EROFS, however the write is asked for.
@@ -237,33 +231,62 @@ MOUNT = {
     "open a file with write rights": open_(3, "f.txt", R_WRITE),
     "open with only fd_write": open_(3, "f.txt", R_READ | (1 << 6)),
     "open with only fd_filestat_set_size (truncate)": open_(3, "f.txt", R_READ | (1 << 22)),
+    "create a file in a subdirectory": open_(3, "sub/new", R_WRITE, O_CREAT),
+    "open a subdirectory's file for writing": open_(3, "sub/s.txt", R_WRITE),
 }
 for label, step in MOUNT.items():
     e, r = errno_of([step], "m")
     check("read-only grant: %s is EROFS" % label, e == EROFS, (e, r.get("status")))
 # Writes on an fd opened for reading: WAMR's rights refuse them, a second line.
 RO = open_(3, "f.txt", R_READ)
+# (steps, the errno): EROFS where vfscore's read-only mount refuses; ENOTCAPABLE where WAMR's
+# rights refuse first; EXDEV across grants; ENOSYS for path_link (the kernel has no linkat);
+# EBADF for path_symlink (WAMR has no symlinks to make).
+EXDEV, ENOSYS = 75, 52
 WRITES = {
-    "fd_write on a read-only fd": [RO, ("fd_write", [FD, ("iov", b"X"), 8])],
-    "fd_pwrite on a read-only fd": [RO, ("fd_pwrite", [FD, ("iov", b"X"), 0, 8])],
-    "fd_filestat_set_size on a read-only fd": [RO, ("fd_filestat_set_size", [FD, 0])],
-    "fd_allocate on a read-only fd": [RO, ("fd_allocate", [FD, 0, 4096])],
-    "fd_filestat_set_times on a read-only fd": [RO, ("fd_filestat_set_times", [FD, 1, 1, 5])],
-    "path_create_directory": [("path_create_directory", [3, "d"])],
-    "path_unlink_file": [("path_unlink_file", [3, "f.txt"])],
-    "path_remove_directory": [("path_remove_directory", [3, "empty"])],
-    "path_rename": [("path_rename", [3, "f.txt", 3, "g.txt"])],
-    "path_rename into another grant": [("path_rename", [3, "f.txt", 4, "f.txt"])],
-    "path_filestat_set_times": [("path_filestat_set_times", [3, 0, "f.txt", 1, 1, 5])],
-    "path_link": [("path_link", [3, 0, "f.txt", 3, "h"])],
-    "path_symlink": [("path_symlink", ["../../dev", 3, "s"])],
+    "fd_write on a read-only fd": ([RO, ("fd_write", [FD, ("iov", b"X"), 8])], ENOTCAPABLE),
+    "fd_pwrite on a read-only fd": ([RO, ("fd_pwrite", [FD, ("iov", b"X"), 0, 8])], ENOTCAPABLE),
+    "fd_filestat_set_size on a read-only fd": ([RO, ("fd_filestat_set_size", [FD, 0])],
+                                               ENOTCAPABLE),
+    "fd_allocate on a read-only fd": ([RO, ("fd_allocate", [FD, 0, 4096])], ENOTCAPABLE),
+    "fd_filestat_set_times on a read-only fd": ([RO, ("fd_filestat_set_times", [FD, 1, 1, 5])],
+                                                ENOTCAPABLE),
+    "path_create_directory": ([("path_create_directory", [3, "d"])], EROFS),
+    "path_create_directory in a subdirectory": ([("path_create_directory", [3, "sub/d"])], EROFS),
+    "path_unlink_file": ([("path_unlink_file", [3, "f.txt"])], EROFS),
+    "path_unlink_file in a subdirectory": ([("path_unlink_file", [3, "sub/s.txt"])], EROFS),
+    "path_remove_directory": ([("path_remove_directory", [3, "empty"])], EROFS),
+    "path_rename": ([("path_rename", [3, "f.txt", 3, "g.txt"])], EROFS),
+    "path_rename into another grant": ([("path_rename", [3, "f.txt", 4, "f.txt"])], EXDEV),
+    "path_filestat_set_times": ([("path_filestat_set_times", [3, 0, "f.txt", 1, 1, 5])], EROFS),
+    "path_link": ([("path_link", [3, 0, "f.txt", 3, "h"])], ENOSYS),
+    "path_symlink": ([("path_symlink", ["../../dev", 3, "s"])], EBADF),
 }
-for label, steps in WRITES.items():
+for label, (steps, want) in WRITES.items():
     e, r = errno_of(steps, "w")
-    check("read-only grant: %s fails" % label, e not in (None, ESUCCESS) and
-          (len(steps) == 1 or e < 200), (e, r.get("status")))
-check("read-only grant: the host directory is unchanged after all of the above",
-      tree_hash(A) == HASH_A)
+    check("read-only grant: %s fails (errno %d)" % (label, want), e == want,
+          (e, r.get("status")))
+# Every write attempted in one run, then read back in the same run: nothing changed.
+steps = [(st[0], st[1], ANY) for st, _ in [(MOUNT[m], 0) for m in MOUNT]]
+for ws, _ in WRITES.values():
+    steps += [(st[0], st[1], ANY) for st in ws]
+steps += [open_(3, "f.txt"), ("fd_read", [FD, ("rbuf",), 8]), ("fd_write", [1, ("wbuf",), 8]),
+          open_(3, "sub/s.txt"), open_(3, "empty", oflags=O_DIRECTORY), open_(3, "g.txt")]
+p, r = run(module(os.path.join(SCRATCH, "after.wasm"), steps), *GRANTS)
+check("read-only grant: after every write above, in the same run, f.txt still reads 'granted', "
+      "sub/s.txt and empty/ are there and g.txt isn't", r.get("status") == "exit" and
+      r.get("code") == ENOENT and p.stdout == b"granted\n", (p.stdout, r.get("code")))
+
+# --- socket calls on a granted directory and on a file in it: not sockets -----------------------
+SOCKS = {"sock_recv": [FD, ("rbuf",), 0, 8, 16], "sock_send": [FD, ("wbuf",), 0, 8],
+         "sock_shutdown": [FD, 3], "sock_accept": [FD, 0, 8]}
+for f, args in SOCKS.items():
+    for what, first in (("the grant's directory", ("path_open", [3, 0, ".", O_DIRECTORY, R_READ |
+                                                                (1 << 14), R_READ, 0, 0])),
+                        ("a file in the grant", open_(3, "f.txt"))):
+        e, r = errno_of([first, (f, args)], "sock")
+        check("%s on %s fails" % (f, what), e not in (None, ESUCCESS) and e < 200,
+              (e, r.get("status")))
 
 # --- no grant -----------------------------------------------------------------------------------
 e, r = errno_of([("fd_prestat_get", [3, 16])], "nogrant", flags=[])
@@ -289,6 +312,42 @@ check("host: a grant holding a FIFO is a usage error (never opened)", p.returnco
       b"fifo: not a file or directory" in p.stderr, p.stderr[-200:])
 p, r = run(mod, "--dir", os.path.join(L, "etc") + ":/e")
 check("host: a symlink as the granted directory itself is refused", p.returncode == 2,
+      p.stderr[-200:])
+p, r = run(mod, "--dir", os.path.join(L, "etc") + "/:/e")
+check("host: ... also with a trailing slash", p.returncode == 2, p.stderr[-200:])
+H = os.path.join(SCRATCH, "withhardlink")
+os.makedirs(H)
+with open(os.path.join(SCRATCH, "outside"), "w") as f:
+    f.write("outside the grant\n")
+os.link(os.path.join(SCRATCH, "outside"), os.path.join(H, "inside"))
+p, r = run(mod, "--dir", H + ":/h")
+check("host: a hard-linked file (another name may be outside the grant) is refused",
+      p.returncode == 2 and b"a hard link" in p.stderr, p.stderr[-200:])
+N = os.path.join(SCRATCH, "badname")
+os.makedirs(N)
+open(os.path.join(os.fsencode(N), b"\xff"), "w").close()
+p, r = run(mod, "--dir", N + ":/n")
+check("host: a name that isn't UTF-8 is a usage error, not a traceback",
+      p.returncode == 2 and b"Traceback" not in p.stderr, p.stderr[-200:])
+T = os.path.join(SCRATCH, "trailer")
+os.makedirs(T)
+open(os.path.join(T, "TRAILER!!!"), "w").close()
+p, r = run(mod, "--dir", T + ":/t")
+check("host: a file named TRAILER!!! is a usage error", p.returncode == 2 and
+      b"TRAILER!!!" in p.stderr, p.stderr[-200:])
+# Guest RAM: ramfs costs ~16 KiB an entry; the host sizes for that and caps the count.
+C = os.path.join(SCRATCH, "cap")
+for i in range(64):
+    os.makedirs(os.path.join(C, "d%02d" % i))
+    for j in range(255):
+        open(os.path.join(C, "d%02d" % i, "f%03d" % j), "w").close()
+capmod = module(os.path.join(SCRATCH, "cap.wasm"), [open_(3, "d63/f254")])
+p, r = run(capmod, "--dir", C + ":/c")
+check("host: 16384 files and directories (the cap) extract and run", r.get("status") == "exit"
+      and r.get("code") == ESUCCESS, (r.get("status"), r.get("code")))
+os.makedirs(os.path.join(C, "one-more"))
+p, r = run(capmod, "--dir", C + ":/c")
+check("host: 16385 is a usage error", p.returncode == 2 and b"16384" in p.stderr,
       p.stderr[-200:])
 p, r = run(mod, "--dir", A + ":/a:rw")
 check("host: read-write grants are refused (ADR 0007 step 3)", p.returncode == 2, p.stderr[-200:])

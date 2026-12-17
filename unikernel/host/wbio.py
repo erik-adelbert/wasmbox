@@ -21,6 +21,14 @@ IN_REGION = struct.Struct("<IIQQ")  # type, flags, offset, length
 MAX_REGIONS = 8
 ARGV, ENV, STDIN, MODULE, TREE = 1, 2, 3, 4, 5
 MAX_TREE = 1 << 30  # the tree region (directory grants, ADR 0007)
+MAX_GRANT_ENTRIES = 16384  # files and directories, all grants together: ~16 KiB of guest RAM each
+
+
+def buddy(n):
+    """Guest RAM a malloc of n bytes takes: the kernel's binary buddy allocator adds a page of
+    header and rounds up to a power-of-two number of pages."""
+    pages = -(-n // 4096) + 1
+    return 4096 << (pages - 1).bit_length()
 TREE_ENTRY = struct.Struct("<IIQ")  # flags, path_len, archive_len
 GRANTS_MAX, GRANT_PATH_MAX, GRANT_RW = 8, 255, 1
 
@@ -67,11 +75,18 @@ def _nests(a, b):
     return b == "/" or a == b or a.startswith(b + "/")
 
 
-def pack_dir(host_dir, limit):
+def _raise(e):
+    raise e
+
+
+def pack_dir(host_dir, limit, stats=None):
     """A newc archive of host_dir: its directories and regular files, never following a symlink
     (os.fwalk with directory fds; each file opened O_NOFOLLOW and checked by fstat). Anything
-    else (a symlink, device, socket, FIFO) raises GrantError naming it. limit: the most bytes
-    the archive may take."""
+    else (a symlink, device, socket, FIFO, a hard-linked file, a name that isn't UTF-8 or is
+    TRAILER!!!, an unreadable directory) raises GrantError naming it. limit: the most bytes the
+    archive may take. stats: a dict whose "entries", "data" (guest RAM for the files' contents,
+    see buddy) and "names" counts this adds to."""
+    stats = stats if stats is not None else {}
     out, size = [], 0
 
     def add(b):
@@ -83,11 +98,25 @@ def pack_dir(host_dir, limit):
 
     top = os.open(host_dir, os.O_RDONLY | os.O_DIRECTORY | getattr(os, "O_NOFOLLOW", 0))
     try:
-        for dirpath, dirnames, filenames, dfd in os.fwalk(".", dir_fd=top, follow_symlinks=False):
+        for dirpath, dirnames, filenames, dfd in os.fwalk(".", dir_fd=top, follow_symlinks=False,
+                                                          onerror=_raise):
             rel = os.path.normpath(dirpath)
             dirnames.sort()
             for name in sorted(dirnames + filenames):
                 path = name if rel == "." else rel + "/" + name
+                try:
+                    path.encode()
+                except UnicodeEncodeError:
+                    raise GrantError("%s: a name that isn't UTF-8"
+                                     % os.path.join(host_dir, os.fsdecode(path)))
+                if path == "TRAILER!!!":
+                    raise GrantError("%s/TRAILER!!!: the archive format reserves that name"
+                                     % host_dir)
+                stats["entries"] = stats.get("entries", 0) + 1
+                stats["names"] = stats.get("names", 0) + len(path.encode()) + 1
+                if stats["entries"] > MAX_GRANT_ENTRIES:
+                    raise GrantError("%s: more than %d files and directories in all grants"
+                                     % (host_dir, MAX_GRANT_ENTRIES))
                 st = os.stat(name, dir_fd=dfd, follow_symlinks=False)
                 if stat.S_ISDIR(st.st_mode):
                     add(_cpio_entry(path, 0o40755))
@@ -97,6 +126,11 @@ def pack_dir(host_dir, limit):
                         fst = os.fstat(fd)
                         if not stat.S_ISREG(fst.st_mode):
                             raise GrantError("%s/%s: changed while packing" % (host_dir, path))
+                        if fst.st_nlink != 1:
+                            # Another name for it may lie outside the grant, written by whoever
+                            # can write here, readable by the caller: not granted silently.
+                            raise GrantError("%s/%s: a hard link (%d names)"
+                                             % (host_dir, path, fst.st_nlink))
                         if fst.st_size > limit:
                             raise GrantError("%s: grants are larger than --dir-max (%d bytes)"
                                              % (host_dir, limit))
@@ -104,6 +138,8 @@ def pack_dir(host_dir, limit):
                             data = f.read(limit + 1)
                     finally:
                         os.close(fd)
+                    # ramfs holds a file in one page-aligned buffer (ramfs_vnops.c).
+                    stats["data"] = stats.get("data", 0) + buddy(-(-len(data) // 4096) * 4096)
                     add(_cpio_entry(path, 0o100755 if fst.st_mode & 0o111 else 0o100644, data))
                 else:
                     kind = "a symlink" if stat.S_ISLNK(st.st_mode) else "not a file or directory"
@@ -115,9 +151,11 @@ def pack_dir(host_dir, limit):
     return b"".join(out)
 
 
-def build_tree(grants, limit):
+def build_tree(grants, limit, stats=None):
     """The tree region (io-format.md) for grants: (host_dir, guest_path, rw) tuples. limit: the
-    most bytes all archives may take together (--dir-max)."""
+    most bytes the whole region may take (--dir-max). stats: as for pack_dir, over all
+    grants."""
+    stats = stats if stats is not None else {}
     if not 1 <= len(grants) <= GRANTS_MAX:
         raise GrantError("between 1 and %d grants" % GRANTS_MAX)
     for _, g, _ in grants:
@@ -128,12 +166,15 @@ def build_tree(grants, limit):
         for j, (_, b, _) in enumerate(grants):
             if i != j and _nests(a, b):
                 raise GrantError("%s and %s: guest paths nest" % (a, b))
-    archives, left = [], limit
+    paths = [g.encode() for _, g, _ in grants]
+    archives = []
+    left = limit - (8 + TREE_ENTRY.size * len(grants) + _up8(sum(len(p) for p in paths)))
+    if left < 0:
+        raise GrantError("--dir-max is smaller than the grant table")
     for host, _, _ in grants:
-        a = pack_dir(host, left)
+        a = pack_dir(host, left, stats)
         left -= len(a)
         archives.append(a)
-    paths = [g.encode() for _, g, _ in grants]
     table = b"".join(TREE_ENTRY.pack(GRANT_RW if rw else 0, len(p), len(a))
                      for (_, _, rw), p, a in zip(grants, paths, archives))
     names = b"".join(paths)
