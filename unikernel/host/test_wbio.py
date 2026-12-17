@@ -320,7 +320,8 @@ class Tree(unittest.TestCase):
 
     def test_check_tree_mutations(self):
         t = bytearray(wbio.build_tree([(self.a, "/a", False)], 1 << 20))
-        for off, val in ((0, 0), (0, 9), (4, 1), (8, 1), (8, 2), (12, 0)):
+        # 8: the flags (1, read-write, is valid since #62; 2 and 4 are not).
+        for off, val in ((0, 0), (0, 9), (4, 1), (8, 4), (8, 2), (12, 0)):
             bad = bytearray(t)
             bad[off] = val
             with self.assertRaises(ValueError):

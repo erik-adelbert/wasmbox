@@ -245,6 +245,8 @@ int main(int argc, char *argv[])
 	long fuel = -1; /* -f N: instruction limit (WAMR metering); -1 none */
 	int mem_bad = 0, out_bad = 0;
 	uint64_t out_cap = UINT64_MAX; /* -o BYTES: output cap (#41) */
+	uint64_t tree_cap = 0; /* -T BYTES: copy-out budget (ADR 0007) */
+	int tree_bad = 0;
 	InstantiationArgs iargs;
 	wasm_memory_inst_t mem;
 	const char *path = "/hello.wasm";
@@ -272,6 +274,8 @@ int main(int argc, char *argv[])
 			tag = argv[2];
 		else if (!strcmp(argv[1], "-o"))
 			out_cap = parse_u64(argv[2], &out_bad);
+		else if (!strcmp(argv[1], "-T"))
+			tree_cap = parse_u64(argv[2], &tree_bad);
 		else if (!strcmp(argv[1], "-f"))
 			fuel = parse_fuel(argv[2]);
 		else if (!strcmp(argv[1], "-m"))
@@ -315,8 +319,9 @@ int main(int argc, char *argv[])
 		runio_status(RUNIO_KIND_REFUSED, 0);
 		return 1;
 	}
-	if (out_bad) {
-		fprintf(stderr, "%s: bad -o: a byte count\n", pfx);
+	if (out_bad || tree_bad) {
+		fprintf(stderr, "%s: bad -%c: a byte count\n", pfx,
+			out_bad ? 'o' : 'T');
 		runio_status(RUNIO_KIND_REFUSED, 0);
 		return 1;
 	}
@@ -490,6 +495,10 @@ int main(int argc, char *argv[])
 	{
 		uint32_t code = wasm_runtime_get_wasi_exit_code(inst);
 
+		/* Only after a clean exit, and before the status record: a
+		 * run stopped any other way, or killed while this writes,
+		 * leaves the host's directories as they were. */
+		grants_copy_out(grants, ngrants, tree_cap, pfx);
 		runio_status(RUNIO_KIND_EXIT, code);
 
 		/*

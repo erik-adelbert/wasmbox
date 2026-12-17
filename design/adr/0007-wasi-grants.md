@@ -127,6 +127,20 @@ test in `tests/security/wasi/`.
 - **When it happens.** Copy-out runs only when the module exits (status `exit`, any code). After
   a trap, a limit or a crash, the host directory is left untouched. A module stopped halfway
   must not leave a half-written tree.
+- **As built (#62).**
+  - **The swap.** Two renames, not one atomic step (POSIX has none for directories; Linux's
+    `renameat2(RENAME_EXCHANGE)` and macOS's `renamex_np` would do, later). If the host dies
+    between them, the grant's path is missing and a `.NAME.wasmbox-old-*` sibling holds it as it
+    was. The grant's parent must be writable, for the staging directory.
+  - **What comes back.** Files 0644 or 0755 (the exec bit), directories 0755, no times: as
+    copy-in. The swap also drops changes made on the host to the directory during the run.
+  - **The exit status.** A `:rw` grant not written back after an exit (over the budget, refused,
+    or the guest couldn't read it back) makes `wasmbox` exit 126, so that a caller going by the
+    exit status can't miss it; the JSON keeps the module's code.
+  - **Guest limits.** The walk stops at 16384 entries and 64 directory levels (a skip record);
+    it goes through a static buffer, so a module that filled the heap can still be copied out.
+  - **Guest RAM.** A `:rw` grant adds 3 x `--dir-out-max`: a growing file's buffer is
+    reallocated, so a file briefly needs two.
 
 This step lands in a separate PR (and issue) after steps 1 and 2.
 

@@ -61,4 +61,12 @@ int runio_output_over(void);
  */
 void runio_set_out_cap(uint64_t cap);
 
+/*
+ * Append one tree record (io-format.md: a :rw grant's copy-out, ADR 0007
+ * section 3) of n bytes, 1 <= n <= 2^30, with the given flags. Not bound by
+ * the output cap: anywhere before the status reserve. Returns 0, -ENOSPC when
+ * it doesn't fit, or -EIO.
+ */
+int runio_tree(uint8_t flags, const void *p, size_t n);
+
 #endif /* WASMBOX_UK_RUNIO_H */

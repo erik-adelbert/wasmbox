@@ -21,6 +21,11 @@ a native probe kernel:
   escapes from a grant (to `/dev`, into another grant, absolute), every write call on a
   read-only grant (the host directory unchanged), no grant means no fd 3, what the host
   refuses to grant, and crafted tree regions refused by the host's validator and the guest.
+  Read-write grants (#62): a module stopped after writing (trap, fuel, CPU limit, output cap,
+  timeout) leaves the host directory as it was; escapes from a `:rw` grant; hostile copy-out
+  archives (names, types, links, repeats, order, limits, truncation) refused by the host's
+  copy-back with the directory unchanged and nothing left beside it; a grant swapped for a
+  symlink; malformed tree records stop the output parser.
 
 The corpus is protected: tests can be added
 through `harness` PRs, and a test is never removed or loosened without Erika's signature.

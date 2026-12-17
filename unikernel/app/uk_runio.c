@@ -41,6 +41,7 @@
 #define REC_STDOUT 1
 #define REC_STDERR 2
 #define REC_STATUS 3
+#define REC_TREE 4
 #define STATUS_TRUNCATED 1
 
 enum { R_ARGV = 1, R_ENV, R_STDIN, R_MODULE, R_TREE };
@@ -661,6 +662,17 @@ void runio_set_out_cap(uint64_t cap) { out_cap = cap; }
 int runio_output_over(void) { return out_over; }
 
 void runio_stop_on_overflow(void *inst) { stop_inst = inst; }
+
+int runio_tree(uint8_t flags, const void *p, size_t n)
+{
+	struct iovec iov = {(void *)p, n};
+
+	if (!out_found || status_done || !n || n > MAX_RECORD)
+		return -EIO;
+	if (out_pos + REC_HDR + n > dout.size - STATUS_RESERVE)
+		return -ENOSPC;
+	return out_record(REC_TREE, flags, &iov, 1, n) ? -EIO : 0;
+}
 
 void runio_status(int kind, uint32_t code)
 {

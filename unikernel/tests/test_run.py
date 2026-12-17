@@ -443,5 +443,74 @@ p = subprocess.run([sys.executable, WASMBOX, "run", "--dir", big + ":/big", "--d
 check("grant: over --dir-max is a usage error", p.returncode == 2 and b"--dir-max" in p.stderr,
       p.stderr[-200:])
 
+# --- #62: read-write grants, copied back after the module exits (ADR 0007 section 3) -----------
+def snapshot(d):
+    """{relative path: bytes, or "dir"} for everything under d."""
+    out = {}
+    for dirpath, dirnames, filenames in os.walk(d):
+        for n in dirnames:
+            out[os.path.relpath(os.path.join(dirpath, n), d)] = "dir"
+        for n in filenames:
+            with open(os.path.join(dirpath, n), "rb") as f:
+                out[os.path.relpath(os.path.join(dirpath, n), d)] = f.read()
+    return out
+
+
+def rw_tree(name):
+    d = os.path.join(G, name)
+    os.makedirs(os.path.join(d, "sub", "empty"))
+    for n, t in (("keep.txt", b"keep\n"), ("edit.txt", b"before\n"), ("sub/del.txt", b"x"),
+                 ("sub/move.txt", b"moving\n")):
+        with open(os.path.join(d, n), "wb") as f:
+            f.write(t)
+    return d
+
+
+W = rw_tree("rw")
+p, r = run("fs_probe.wasm", "write", "/w/new.txt", "new", "write", "/w/edit.txt", "after",
+           "mkdir", "/w/d", "write", "/w/d/.hidden", "dot", "rm", "/w/sub/del.txt",
+           "mv", "/w/sub/move.txt", "/w/moved.txt", "rmdir", "/w/sub/empty",
+           flags=["--dir", W + ":/w:rw"])
+want = {"keep.txt": b"keep\n", "edit.txt": b"after", "new.txt": b"new", "d": "dir",
+        "d/.hidden": b"dot", "sub": "dir", "moved.txt": b"moving\n"}
+check("rw grant: creates, edits, renames, deletes and directories come back exactly",
+      r["status"] == "exit" and snapshot(W) == want and
+      r.get("grants") == [{"guest": "/w", "written_back": True, "error": None,
+                           "entries": 7, "bytes": 23}], (snapshot(W), r.get("grants")))
+check("rw grant: nothing left beside it (staging, old tree)",
+      sorted(n for n in os.listdir(G) if n.startswith(".rw.")) == [], os.listdir(G))
+W = rw_tree("rw-exit")
+p, r = run("fs_probe.wasm", "write", "/w/new.txt", "x", "exit", "3", flags=["--dir", W + ":/w:rw"])
+check("rw grant: written back after a non-zero exit too (exit 3)", r["status"] == "exit" and
+      r["code"] == 3 and p.returncode == 3 and snapshot(W).get("new.txt") == b"x", r)
+W = rw_tree("rw-over")
+before = snapshot(W)
+p, r = run("fs_probe.wasm", "big", "/w/big", "2", flags=["--dir", W + ":/w:rw", "--dir-out-max",
+                                                          "1M"])
+check("rw grant: over --dir-out-max, left as it was; exit 126, the JSON says why",
+      r["status"] == "exit" and p.returncode == 126 and snapshot(W) == before and
+      not r["grants"][0]["written_back"] and "over --dir-out-max" in r["grants"][0]["error"],
+      (p.returncode, r.get("grants")))
+W = rw_tree("rw-trap")
+before = snapshot(W)
+p, r = run("fs_probe.wasm", "write", "/w/new.txt", "x", "trap", "-", flags=["--dir", W + ":/w:rw"])
+check("rw grant: after a trap, left as it was", r["status"] == "trap" and snapshot(W) == before
+      and r["grants"][0]["written_back"] is False, (r["status"], r.get("grants")))
+W1, W2 = rw_tree("rw-one"), rw_tree("rw-two")
+before = snapshot(W2)
+p, r = run("fs_probe.wasm", "big", "/one/f", "1", "big", "/two/f", "1",
+           flags=["--dir", W1 + ":/one:rw", "--dir", W2 + ":/two:rw", "--dir-out-max", "1536K"])
+check("rw grants share --dir-out-max: the first fits and comes back, the second is left as it "
+      "was", p.returncode == 126 and len(snapshot(W1).get("f", b"")) == 1 << 20 and
+      snapshot(W2) == before and [g["written_back"] for g in r["grants"]] == [True, False],
+      (p.returncode, r.get("grants")))
+W, RO = rw_tree("rw-mixed"), rw_tree("ro-mixed")
+before = snapshot(RO)
+p, r = run("fs_probe.wasm", "write", "/w/new.txt", "x", "write", "/r/new.txt", "x",
+           flags=["--dir", W + ":/w:rw", "--dir", RO + ":/r"])
+check("rw and ro grants together: only the rw one comes back",
+      b"write /r/new.txt: Read-only file system" in p.stdout and snapshot(RO) == before and
+      snapshot(W).get("new.txt") == b"x" and len(r["grants"]) == 1, (p.stdout, r.get("grants")))
+
 print("test_run: %d/%d passed" % (count - len(failures), count))
 sys.exit(1 if failures else 0)

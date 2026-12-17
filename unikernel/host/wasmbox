@@ -5,14 +5,20 @@ Usage: wasmbox run [options] MODULE.wasm [ARG...]
 
   --env NAME=value     add to the module's environment (repeatable; empty by default)
   --stdin FILE         the module's stdin ('-' = this process's stdin; default: empty)
-  --dir HOST:GUEST[:ro]
+  --dir HOST:GUEST[:ro|:rw]
                        grant the directory HOST to the module at the absolute path GUEST,
-                       read-only (ADR 0007; :rw comes later). Repeatable, up to 8, paths not
+                       read-only unless :rw (ADR 0007). Repeatable, up to 8, paths not
                        nested. A copy: the guest gets its files and directories in RAM, never
                        the host directory. A symlink or other special file in it is refused.
                        No grant: the module has no files beyond stdin, stdout and stderr.
+                       :rw: if the module exits (any code), HOST is replaced by what the
+                       module left there, checked as hostile first; files and directories
+                       only, modes 0644/0755/0755, times not kept. After a trap, a limit or
+                       a crash, HOST is left as it was. The JSON's grants say what happened.
   --dir-max SIZE       the most the grants may take together (default 64M, at most 1G), and
                        at most 16384 files and directories. Hard-linked files are refused.
+  --dir-out-max SIZE   the most the :rw grants may bring back together (default --dir-max,
+                       at most 1G); a grant over what is left isn't written back.
   --timeout SECONDS    wall-clock limit for the whole run, boot included (default 60; tcg 300)
   --memory SIZE        the module's linear memory limit, e.g. 64M (default), 64K..4G in 64 KiB
                        steps. A module whose initial memory is larger is refused; memory.grow
@@ -40,7 +46,8 @@ Usage: wasmbox run [options] MODULE.wasm [ARG...]
 
 The module's stdout and stderr go to this process's stdout and stderr, as written by the module
 (up to the cap). Exit status:
-  the module's exit code (0..255; larger codes give 255) when it exited;
+  the module's exit code (0..255; larger codes give 255) when it exited (but 126 if a :rw
+  grant couldn't be written back);
   124 a limit stopped it (timeout, cpu-limit, fuel, output-limit);
   125 trap, or the guest stopped without a status (crash);
   126 WasmBox refused the module or the run failed on the host.
@@ -94,6 +101,7 @@ GUEST_RAM_PER_CODE = 17
 # wbio.MAX_GRANT_ENTRIES caps the count.
 GUEST_RAM_PER_ENTRY = 10 << 10  # plus the file's data, which wbio counts with buddy()
 GUEST_RAM_PER_NAME = 2
+GUEST_RAM_PER_OUT = 3  # x --dir-out-max, when there is a :rw grant
 MAX_DIR = 1 << 30
 
 
@@ -154,31 +162,71 @@ def code_size(path):
 
 
 def parse_dir(text):
-    """--dir HOST:GUEST[:ro] -> (host, guest, rw). The guest path starts with '/' and holds no
+    """--dir HOST:GUEST[:ro|:rw] -> (host, guest, rw). The guest path starts with '/' and holds no
     ':', so the last ':' before it splits the two."""
     mode = "ro"
     for m in ("ro", "rw"):
         if text.endswith(":" + m):
             text, mode = text[:-len(m) - 1], m
-    if mode == "rw":
-        raise wbio.GrantError("read-write grants come with ADR 0007 step 3 (not yet)")
     host, sep, guest = text.rpartition(":")
     if not sep or not host:
-        raise wbio.GrantError("%r is not HOST:GUEST[:ro]" % text)
+        raise wbio.GrantError("%r is not HOST:GUEST[:ro|:rw]" % text)
     # "link/" or "link/." would hide a symlink from islink and O_NOFOLLOW.
     host = os.path.normpath(host)
     if not os.path.isdir(host) or os.path.islink(host):
         raise wbio.GrantError("%s: not a directory" % host)
-    return host, guest, False
+    return host, guest, mode == "rw"
 
 
-def guest_ram_mib(memory, module, tree=0, stats=None):
+def tree_room(opts):
+    """Output-disk bytes for the copy-out of :rw grants (io-format.md): the budget, a record
+    header per guest chunk and per grant's last one, and a skip record per grant."""
+    if not opts.rw:
+        return 0
+    n = len(opts.rw)
+    return (opts.tree_cap + wbio.OUT_RECORD.size * (opts.tree_cap // wbio.COPY_OUT_CHUNK + 2 * n)
+            + (wbio.OUT_RECORD.size + wbio.COPY_SKIP.size) * n)
+
+
+def copy_back(opts, out, disk):
+    """Write each :rw grant back, if the module exited: what goes in the JSON's grants."""
+    done = []
+    for i in opts.rw:
+        host, guest = opts.grants[i][:2]
+        g = {"guest": guest, "written_back": False, "error": None}
+        t = out.trees.get(i)
+        if not out.status or out.status[0] != "exit":
+            g["error"] = "the module didn't exit: left as it was"
+        elif t is None:
+            g["error"] = "no copy-out from the guest"
+        elif t["skip"]:
+            reason, err, size = t["skip"]
+            g["error"] = ("%d bytes, over --dir-out-max" % size if reason == 1 else
+                          "the guest couldn't read it back (errno %d)" % err)
+        else:
+            try:
+                g["entries"], g["bytes"] = wbio.copy_back(disk, t["spans"], host,
+                                                          opts.dir_out_max)
+                g["written_back"] = True
+            except wbio.GrantError as e:
+                g["error"] = "refused, left as it was: %s" % e
+            except OSError as e:
+                g["error"] = "left as it was: %s" % e
+        if g["error"]:
+            sys.stderr.write("wasmbox: --dir %s: not written back: %s\n" % (guest, g["error"]))
+        done.append(g)
+    return done
+
+
+def guest_ram_mib(memory, module, tree=0, stats=None, out_max=0):
     """Guest RAM for a linear-memory limit, a module, and a tree region of `tree` bytes whose
     contents wbio counted in `stats`: see GUEST_RAM_* (measured, #39)."""
     stats = stats or {}
     need = (GUEST_RAM_BASE + GUEST_RAM_PER_LIMIT * memory
             + GUEST_RAM_PER_MODULE * os.path.getsize(module) + GUEST_RAM_PER_CODE * code_size(module)
-            + grants_ram(tree, stats))
+            + grants_ram(tree, stats)
+            # A :rw grant grows in ramfs: a file's buffer is reallocated as it grows.
+            + GUEST_RAM_PER_OUT * out_max)
     return -(-int(need) // (1 << 20))
 
 
@@ -212,7 +260,7 @@ def host_ram_mib():
 
 
 def qemu_command(accel, kernel, rootfs, tmp, timeout, tag, ram_mib, memory, fuel=None,
-                 cpu_limit=None, max_output=0):
+                 cpu_limit=None, max_output=0, tree_cap=0):
     """The QEMU command (a list) and the container name, if it runs in one."""
     if accel == "kvm":
         machine = ["-machine", "virt,gic-version=host", "-accel", "kvm", "-cpu", "host"]
@@ -229,8 +277,9 @@ def qemu_command(accel, kernel, rootfs, tmp, timeout, tag, ram_mib, memory, fuel
             "-device", "virtio-blk-device,drive=in,discard=off,write-zeroes=off",
             "-drive", "file=%s/out.img,if=none,id=out,format=raw" % d,
             "-device", "virtio-blk-device,drive=out,discard=off,write-zeroes=off",
-            "-append", "wasmbox %s -- -t %s -m %d -o %d%s" % (
-                fstab, tag, memory, max_output, " -f %d" % fuel if fuel else "")]
+            "-append", "wasmbox %s -- -t %s -m %d -o %d%s%s" % (
+                fstab, tag, memory, max_output, " -f %d" % fuel if fuel else "",
+                " -T %d" % tree_cap if tree_cap else "")]
 
     if shutil.which("qemu-system-aarch64"):
         return ["qemu-system-aarch64"] + args(kernel, rootfs, tmp), None
@@ -334,7 +383,8 @@ def run(opts, module, argv):
                     wbio.build_input(os.path.join(tmp, "in.img"), module,
                                      [os.path.basename(module)] + argv, opts.env, stdin,
                                      opts.tree)
-                out_size = wbio.make_output(os.path.join(tmp, "out.img"), opts.max_output)
+                out_size = wbio.make_output(os.path.join(tmp, "out.img"),
+                                            opts.max_output + tree_room(opts))
                 rootfs = opts.rootfs
                 if not rootfs:
                     rootfs = os.path.join(tmp, "rootfs.cpio")
@@ -345,7 +395,7 @@ def run(opts, module, argv):
             if stdin is not None and stdin is not sys.stdin.buffer:
                 stdin.close()
         ram = opts.guest_ram or guest_ram_mib(opts.memory, module, len(opts.tree or b""),
-                                                 opts.tree_stats)
+                                                 opts.tree_stats, opts.tree_cap)
         host = host_ram_mib()
         if host and ram > host:
             raise RuntimeError("the run needs %d MiB of guest RAM (--memory %d MiB and the "
@@ -355,7 +405,7 @@ def run(opts, module, argv):
                       kernel=os.path.basename(os.path.dirname(opts.kernel)))
         cmd, container = qemu_command(opts.accel, opts.kernel, rootfs, tmp, opts.timeout, tag,
                                       ram, opts.memory, opts.fuel, opts.cpu_ms,
-                                      opts.max_output)
+                                      opts.max_output, opts.tree_cap)
         console = Console(opts.console, tag)
         start = time.monotonic()
         def limit_cpu():  # host QEMU: the kernel's backstop, whole seconds (SIGXCPU)
@@ -385,6 +435,8 @@ def run(opts, module, argv):
                 else ru.ru_maxrss
             result["qemu_cpu_ms"] = int((ru.ru_utime + ru.ru_stime) * 1000)
         out = wbio.parse_output(os.path.join(tmp, "out.img"), out_size)
+        if opts.rw:
+            result["grants"] = copy_back(opts, out, os.path.join(tmp, "out.img"))
         # This process's own peak RSS (KiB on Linux): bounded by the output disk, not by what
         # the module tried to write (#41).
         own = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
@@ -426,6 +478,8 @@ def run(opts, module, argv):
 
 def exit_status(result):
     s = result["status"]
+    if s == "exit" and any(not g["written_back"] for g in result.get("grants", [])):
+        return EXIT_HOST
     if s == "exit":
         c = result["code"]
         return c if 0 <= c <= 255 else 255
@@ -444,6 +498,7 @@ def main():
     r.add_argument("--stdin")
     r.add_argument("--dir", action="append", default=[])
     r.add_argument("--dir-max", type=parse_size, default="64M")
+    r.add_argument("--dir-out-max", type=parse_size)
     r.add_argument("--timeout", type=float)
     r.add_argument("--max-output", type=int, default=1 << 20)
     r.add_argument("--memory", type=parse_size, default="64M")
@@ -480,13 +535,19 @@ def main():
         ap.error("--memory must be a multiple of 64 KiB, from 64K to 4G")
     if not 1 <= opts.dir_max <= MAX_DIR:
         ap.error("--dir-max must be 1..1G")
-    opts.tree, opts.tree_stats = None, {}
+    if opts.dir_out_max is None:
+        opts.dir_out_max = opts.dir_max
+    if not 1 <= opts.dir_out_max <= MAX_DIR:
+        ap.error("--dir-out-max must be 1..1G")
+    opts.tree, opts.tree_stats, opts.grants = None, {}, []
     if opts.dir:
         try:
-            opts.tree = wbio.build_tree([parse_dir(d) for d in opts.dir], opts.dir_max,
-                                        opts.tree_stats)
+            opts.grants = [parse_dir(d) for d in opts.dir]
+            opts.tree = wbio.build_tree(opts.grants, opts.dir_max, opts.tree_stats)
         except (wbio.GrantError, OSError) as e:
             ap.error("--dir: %s" % e)
+    opts.rw = [i for i, g in enumerate(opts.grants) if g[2]]
+    opts.tree_cap = opts.dir_out_max if opts.rw else 0
     try:
         for f in (opts.kernel, opts.rootfs or opts.kernel, opts.module):
             if not os.path.isfile(f):

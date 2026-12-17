@@ -18,6 +18,7 @@ Usage: tests/security/wasi/test_grants.py
 """
 import json
 import os
+import shutil
 import struct
 import subprocess
 import sys
@@ -108,7 +109,8 @@ def module(path, steps):
     str or bytes (pushed as pointer and length), FD, or ("iov", bytes) (pointer to one iovec, then
     the count 1). path_open's fd goes to address 0; nwritten/nread to 8. A step that fails ends
     the run: the last step's errno is the exit code; an earlier step's is 200 + its index."""
-    fns = ["proc_exit"] + sorted({st[0] for st in steps if st[0] != "expect_u32"})
+    fns = ["proc_exit"] + sorted({st[0] for st in steps
+                                  if st[0] not in ("expect_u32", "trap", "spin")})
     idx = {f: i for i, f in enumerate(fns)}
     data, at = [], 64
 
@@ -122,6 +124,14 @@ def module(path, steps):
     body = bytearray()
     for n, step in enumerate(steps):
         f, args = step[0], step[1]
+        if f == "trap":
+            body += b"\x00"  # unreachable
+            continue
+        if f == "spin":
+            body += b"\x03\x40\x0c\x00\x0b"  # loop br 0 end
+            continue
+        if len(step) > 2 and step[2] == "loop":  # this call, forever
+            body += b"\x03\x40"
         if f == "expect_u32":  # (address, value): exit 200 + n unless the u32 there is value
             body += (b"\x41" + sleb(args[0]) + b"\x28\x02\x00\x41" + sleb(args[1]) +
                      b"\x47\x04\x40\x41" + sleb(200 + n) + b"\x10\x00\x0b")
@@ -153,6 +163,9 @@ def module(path, steps):
                 k += 1
         assert k == len(sig), (f, args)
         body += b"\x10" + leb(idx[f]) + b"\x21\x00"  # call; local.set 0
+        if len(step) > 2 and step[2] == "loop":
+            body += b"\x0c\x00\x0b"
+            continue
         if n == len(steps) - 1:
             break
         if len(step) > 2 and step[2] == ANY:
@@ -378,8 +391,8 @@ os.makedirs(os.path.join(C, "one-more"))
 p, r = run(capmod, "--dir", C + ":/c")
 check("host: 16385 is a usage error", p.returncode == 2 and b"16384" in p.stderr,
       p.stderr[-200:])
-p, r = run(mod, "--dir", A + ":/a:rw")
-check("host: read-write grants are refused (ADR 0007 step 3)", p.returncode == 2, p.stderr[-200:])
+p, r = run(mod, "--dir", A + ":/a:rx")
+check("host: an unknown mode (:rx) is refused", p.returncode == 2, p.stderr[-200:])
 p, r = run(mod, "--dir", A + ":/a", "--dir", B + ":/a/b")
 check("host: nested guest paths are refused", p.returncode == 2, p.stderr[-200:])
 for g in ("rel", "/a/../b", "/a:b", "/a/", "/a//b"):
@@ -413,7 +426,7 @@ def tree(entries, paths=None, count=None, pad=None, extra=b""):
 GOOD_TREE = tree([(0, GOOD_ARC)])
 wbio.check_tree(GOOD_TREE)
 TREES = {
-    "read-write flag": tree([(1, GOOD_ARC)]),
+    "unknown flag 4": tree([(4, GOOD_ARC)]),
     "unknown flag": tree([(2, GOOD_ARC)]),
     "9 grants": tree([(0, GOOD_ARC)] * 9),
     "count says 2, one entry": tree([(0, GOOD_ARC)], count=2),
@@ -459,6 +472,168 @@ for label, t in TREES.items():
     check("tree, %s: the host's validator and the guest both refuse it" % label,
           sane and r["status"] == "refused" and RAN not in p.stdout and
           "--dir: " in r.get("console_tail", ""), (sane, p.stdout[:40], r.get("status")))
+
+# --- read-write grants (#62, ADR 0007 section 3) ------------------------------------------------
+def snapshot(d):
+    out = {}
+    for dirpath, dirnames, filenames in os.walk(d):
+        for n in dirnames:
+            out[os.path.relpath(os.path.join(dirpath, n), d)] = "dir"
+        for n in filenames:
+            with open(os.path.join(dirpath, n), "rb") as f:
+                out[os.path.relpath(os.path.join(dirpath, n), d)] = f.read()
+    return out
+
+
+def rw_dir(name):
+    d = os.path.join(SCRATCH, name)
+    os.makedirs(os.path.join(d, "sub"))
+    for n, t in (("f.txt", b"granted\n"), ("sub/s.txt", b"s\n")):
+        with open(os.path.join(d, n), "wb") as f:
+            f.write(t)
+    return d
+
+
+def leftovers(d):
+    parent, base = os.path.split(d)
+    return [n for n in os.listdir(parent) if n.startswith("." + base + ".wasmbox-")]
+
+
+WRITE = [open_(3, "new", R_WRITE, O_CREAT), ("fd_write", [FD, ("iov", b"written"), 8])]
+# A module that wrote, then was stopped: the host directory stays as it was.
+STOPS = {
+    "a trap": (WRITE + [("trap", [])], [], "trap"),
+    "the instruction limit": (WRITE + [("spin", [])], ["--fuel", "100000"], "fuel"),
+    "the CPU limit": (WRITE + [("spin", [])], ["--cpu-ms", "300"], "cpu-limit"),
+    "the output cap": (WRITE + [("fd_write", [1, ("iov", b"x" * 512), 8], "loop")],
+                       ["--max-output", "4096"], "output-limit"),
+    "the timeout": (WRITE + [("spin", [])], ["--timeout", "4"], None),
+}
+for label, (steps, flags, status) in STOPS.items():
+    D = rw_dir("stop")
+    before = snapshot(D)
+    p, r = run(module(os.path.join(SCRATCH, "stop.wasm"), steps), "--dir", D + ":/w:rw", *flags)
+    check("rw grant: stopped by %s after writing, the host directory is as it was" % label,
+          (status is None or r.get("status") == status) and r.get("status") != "exit" and
+          snapshot(D) == before and not leftovers(D) and
+          r.get("grants", [{}])[0].get("written_back") is False,
+          (r.get("status"), r.get("grants")))
+    shutil.rmtree(D)
+D = rw_dir("ctl")
+p, r = run(module(os.path.join(SCRATCH, "ctl.wasm"), WRITE), "--dir", D + ":/w:rw")
+check("control: the same write, then a clean exit, comes back", r.get("status") == "exit" and
+      snapshot(D).get("new") == b"written", (r.get("status"), r.get("grants")))
+shutil.rmtree(D)
+# The read-write grant is still a grant: no way out of it, and a read-only one beside it stays so.
+D = rw_dir("rwesc")
+for path in ("../1/secret", "../../dev/null", "/grants/1/secret", "sub/../../1/x"):
+    e, r = errno_of([open_(3, path, R_WRITE, O_CREAT)], "rwesc", flags=["--dir", D + ":/w:rw",
+                                                                          "--dir", B + ":/b"])
+    check("rw grant: path_open(fd 3, %r, create) refused by WAMR (ENOTCAPABLE)" % path,
+          e == ENOTCAPABLE, (e, r.get("status")))
+e, r = errno_of([open_(4, "new", R_WRITE, O_CREAT)], "rwro", flags=["--dir", D + ":/w:rw",
+                                                                   "--dir", B + ":/b"])
+check("rw grant beside a ro one: creating in the ro one is EROFS", e == EROFS, e)
+shutil.rmtree(D)
+
+
+def out_disk(records, status=True):
+    """An output disk: (type, flags, payload) records, then an exit-0 status record."""
+    b = b"".join(wbio.OUT_RECORD.pack(t, f, 0, len(pl)) + pl for t, f, pl in records)
+    if status:
+        b += wbio.OUT_RECORD.pack(wbio.OUT_STATUS, 0, 0, 8) + wbio.STATUS.pack(0, 1)
+    size = -(-(len(b) + 16) // 512) * 512
+    path = os.path.join(SCRATCH, "out.img")
+    with open(path, "wb") as f:
+        f.write(b.ljust(size, b"\0"))
+    return path, size
+
+
+def copy_back(archive, limit=1 << 20, split=None, d=None):
+    """Feed `archive` to the host's copy-back, as the guest would (in records of `split`
+    bytes): the result, or the GrantError."""
+    split = split or len(archive)
+    recs = [(wbio.OUT_TREE, 0, archive[i:i + split]) for i in range(0, len(archive), split)]
+    path, size = out_disk(recs)
+    out = wbio.parse_output(path, size)
+    try:
+        return wbio.copy_back(path, out.trees[0]["spans"], d, limit)
+    except wbio.GrantError as e:
+        return e
+
+
+D = rw_dir("cb")
+good = (cpio("a", 0o40755) + cpio("a/x", 0o100644, b"hello") + cpio("b", 0o100755, b"#!") +
+        TRAILER)
+got = copy_back(good, split=7, d=D)
+check("copy-back: a valid archive, split across records at odd places, replaces the directory",
+      got == (3, 7) and snapshot(D) == {"a": "dir", "a/x": b"hello", "b": b"#!"} and
+      os.stat(os.path.join(D, "b")).st_mode & 0o777 == 0o755 and not leftovers(D),
+      (got, snapshot(D)))
+HOSTILE = {
+    "..": cpio("../x", 0o100644, b"x") + TRAILER,
+    "a .. component": cpio("a", 0o40755) + cpio("a/../../x", 0o100644, b"x") + TRAILER,
+    "an absolute name": cpio("/tmp/x", 0o100644, b"x") + TRAILER,
+    "an empty component": cpio("a", 0o40755) + cpio("a//x", 0o100644, b"x") + TRAILER,
+    "a . component": cpio("./x", 0o100644, b"x") + TRAILER,
+    "a 256-byte component": cpio("n" * 256, 0o100644, b"x") + TRAILER,
+    "a symlink": cpio("l", 0o120777, b"/etc") + TRAILER,
+    "a device": cpio("d", 0o20644) + TRAILER,
+    "a FIFO": cpio("p", 0o10644) + TRAILER,
+    "a hard link": cpio("h", 0o100644, b"x", nlink=2) + TRAILER,
+    "setuid": cpio("s", 0o104755, b"x") + TRAILER,
+    "a directory with data": cpio("d", 0o40755, b"abcd") + TRAILER,
+    "a name twice": cpio("x", 0o100644, b"1") + cpio("x", 0o100644, b"2") + TRAILER,
+    "a file then a directory of its name": cpio("x", 0o100644, b"1") + cpio("x", 0o40755) +
+                                           TRAILER,
+    "a child before its directory": cpio("a/x", 0o100644, b"x") + cpio("a", 0o40755) + TRAILER,
+    "a child of a file": cpio("f", 0o100644, b"x") + cpio("f/x", 0o100644, b"x") + TRAILER,
+    "no trailer": cpio("x", 0o100644, b"x"),
+    "data after the trailer": cpio("x", 0o100644, b"x") + TRAILER + cpio("y", 0o100644),
+    "bad magic": b"070702" + good[6:],
+    "a non-hex field": b"070701" + b"G" * 8 + good[14:],
+    "a file past the end": good[:54] + b"%08X" % 0x7FFFFFF0 + good[62:],
+    "a NUL inside a name": cpio("a\0b", 0o100644, b"x") + TRAILER,
+    "over the byte limit": cpio("big", 0o100644, b"x" * 4097) + TRAILER,
+    "more than 16384 entries": b"".join(cpio("d%05d" % i, 0o40755) for i in range(16385)) +
+                               TRAILER,
+}
+for label, arc in HOSTILE.items():
+    D = rw_dir("hostile")
+    before = snapshot(D)
+    got = copy_back(arc, limit=4096, d=D)
+    check("copy-back refuses %s; the directory is as it was, nothing left beside it" % label,
+          isinstance(got, wbio.GrantError) and snapshot(D) == before and not leftovers(D),
+          (got, snapshot(D) == before, leftovers(D)))
+    shutil.rmtree(D)
+# Swapped for a symlink while the module ran: refused, and the link's target untouched.
+D, T2 = rw_dir("swapped"), rw_dir("target")
+shutil.rmtree(D)
+os.symlink(T2, D)
+before = snapshot(T2)
+got = copy_back(good, d=D)
+check("copy-back: a grant that became a symlink is refused, its target untouched",
+      isinstance(got, wbio.GrantError) and snapshot(T2) == before, got)
+# The output parser: a malformed tree record ends the log, so there is no status to act on.
+BAD_RECORDS = {
+    "grant index 8": [(wbio.OUT_TREE, 8, good)],
+    "a skip record of the wrong length": [(wbio.OUT_TREE, 0x80, b"\0" * 8)],
+    "an empty tree record": [(wbio.OUT_TREE, 0, b"")],
+}
+for label, recs in BAD_RECORDS.items():
+    path, size = out_disk(recs)
+    out = wbio.parse_output(path, size)
+    check("output: %s stops the parser (no status, nothing copied back)" % label,
+          out.status is None and out.error, out)
+path, size = out_disk([(wbio.OUT_TREE, 0, good)], status=False)
+out = wbio.parse_output(path, size)
+check("output: tree records without a status record (a guest killed mid-copy): no status",
+      out.status is None, out)
+path, size = out_disk([(wbio.OUT_TREE, 0, good), (wbio.OUT_TREE, 0x80,
+                                                  wbio.COPY_SKIP.pack(2, 5, 0))])
+out = wbio.parse_output(path, size)
+check("output: a skip record after a grant's records voids them", out.trees[0]["skip"] ==
+      (2, 5, 0), out.trees)
 
 print("test_grants: %d/%d passed" % (count - len(failures), count))
 sys.exit(1 if failures else 0)
