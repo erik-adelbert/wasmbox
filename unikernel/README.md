@@ -26,6 +26,13 @@ the repo so that `make check` doesn't lint the fetched sources.
 | `gen-wamr-sources.sh` | Regenerates `app/wamr-sources.uk` from WAMR's CMake; `--check` compares |
 | `tests/` | Behaviour tests (WASM sources and `run-tests.sh`) |
 
+## Run I/O (M2, in progress)
+
+Runs are moving to two virtio-blk disks (ADR 0004). `io-format.md` specifies the input and
+output disks. `host/wbio.py` builds the input disk and parses the output disk, treating it as
+hostile; `host/test_wbio.py` tests both, and `run-tests.sh` runs it first. The guest side and
+the `wasmbox run` command follow (#38).
+
 ## `run.sh` exit status
 
 - **No module given:** 0 only if the guest prints `hello from wasm` and the module exits 0.

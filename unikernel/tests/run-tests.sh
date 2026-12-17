@@ -11,6 +11,11 @@ here="$(cd "$(dirname "$0")/.." && pwd)"
 work="${WASMBOX_WORK:-${XDG_CACHE_HOME:-$HOME/.cache}/wasmbox/unikernel}"
 out="$work/out"
 t="$out/tests"
+# Host side first: the run I/O disk format (unikernel/io-format.md), no QEMU needed.
+python3 "$here/host/test_wbio.py" 2>&1 | tail -1 | grep -qx OK ||
+  { python3 "$here/host/test_wbio.py"; echo "host/test_wbio.py failed" >&2; exit 1; }
+echo "  host/test_wbio.py OK"
+
 for v in product tight; do
   [[ -f "$out/$v/wasmbox_qemu-arm64" ]] || { echo "missing $v kernel: run unikernel/build.sh product tight" >&2; exit 2; }
 done
