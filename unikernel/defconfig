@@ -40,3 +40,8 @@ CONFIG_LIBVIRTIO_MMIO=y
 CONFIG_LIBVIRTIO_MMIO_FDT=y
 CONFIG_LIBUKBLKDEV=y
 CONFIG_LIBVIRTIO_BLK=y
+# No PCI (#43): the virtio bus implies virtio-PCI, which brings the PCI bus and its ECAM scan.
+# On QEMU virt with highmem that scan probes 256 buses, each probe a trap to QEMU: about 140 ms
+# of every boot on the Pi, for no device (the disks are virtio-mmio), and one more driver
+# reachable from the host side.
+# CONFIG_LIBVIRTIO_PCI is not set

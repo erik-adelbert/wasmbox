@@ -50,7 +50,12 @@ TCG, `-cpu cortex-a72`:
    without WAMR's socket extension; `--dir` grants copied in, `:rw` copied out). Step 1 (the
    allowlist, #59) and step 2 (read-only `--dir` grants, #61) are done; step 3, `:rw` grants
    copied back (#62), is in review. Then #43 (cold start), #44 (pooling), #45 (baselines).
-   Next, in issue order: cold start (#43), pooling ADR 0006 (#44), baselines (#45).
+   #43 (cold start) in progress. The first Pi run of the cold-start bench (#64) found a
+   regression: M1's own command now takes 437 ms to hello, against 277 ms at M1. #49's virtio
+   bus `imply`d virtio-PCI, so the PCI bus and its ECAM scan, which on QEMU virt with highmem
+   probes 256 buses, each probe a trap (`highmem=off` cut 140 ms). The kernel now has no PCI,
+   and build.sh refuses it.
+   Next, in issue order: pooling ADR 0006 (#44), baselines (#45).
 2. M1: the product build lives in `unikernel/` (#15, done): `make m1-build`/`m1-run`/`m1-test`,
    16 behaviour tests, the `unikernel` workflow (TCG, then KVM on the Pi). Paging and W^X are on,
    with `tests/security/wx/` (#24, done); host allocations can't crash the guest (#28, done).
