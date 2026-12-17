@@ -1,6 +1,6 @@
 # ADR 0007: WASI capability grants: an import allowlist, and directories copied in and out
 
-- Status: proposed
+- Status: accepted (Erika, 2026-12-17)
 - Date: 2026-12-17
 - Deciders: Erika
 - Evidence: WAMR 2.4.6 and Unikraft 0.21 sources (cited below). Tests come with each step (#42).

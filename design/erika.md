@@ -207,10 +207,10 @@ Full instructions: [`design/pi-setup.md`](pi-setup.md) (Ubuntu Server 24.04, KVM
 - [X] ADR 0003 (2026-12-17): WAMR execution mode. Fast interpreter for M1, no JIT in the guest,
   AOT only after Pi measurements and with W^X. Accept by changing its status (or tell Claude), or
   comment on the PR.
-- [ ] ADR 0007 (2026-12-17): WASI capability grants. It sets an import allowlist, and directories
+- [X] ADR 0007 (2026-12-17): WASI capability grants. It sets an import allowlist, and directories
   are copied in and copied out. All three steps are built and merged (#59, #61, #63). Accept by
   changing its status.
-- [ ] ADR 0006 (2026-12-17, PR #67): cold start through a pool of paused, unbooted QEMUs (#44).
+- [X] ADR 0006 (2026-12-17, PR #67): cold start through a pool of paused, unbooted QEMUs (#44).
   #43 already met M2's bar, so the question is whether to build the pool now. Accept by
   changing its status, or answer on #44.
 - Accept or edit the milestone drafts in `design/milestones/README.md` (M1–M4 are proposals).
