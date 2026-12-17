@@ -1,6 +1,6 @@
 # ADR 0004: How a run's inputs and outputs cross the VM boundary
 
-- Status: proposed
+- Status: accepted
 - Date: 2026-12-17
 - Deciders: Erika
 - Evidence: `design/research/m2-io/` (#37). These are functional probes under TCG
@@ -40,7 +40,7 @@ surface.
 vsock and virtio-console have no Unikraft 0.21 driver. virtio-net contradicts "no network by
 default". virtio-fs needs a `virtiofsd` per guest. All four are excluded (research notes, §4).
 
-## Decision (proposed)
+## Decision
 
 **virtio-blk raw disks for data; the serial console for logs and, later, a trigger.**
 
