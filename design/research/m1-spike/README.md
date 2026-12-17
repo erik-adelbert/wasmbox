@@ -27,12 +27,16 @@ WAMR's SIMD is off: with it on, WAMR's CMake fetches simde from GitHub without a
 | app-elfloader | `stable` = `6ecbcd08d85b4688112a3b275a9c8446cf59e25d` | github.com/unikraft/app-elfloader |
 | lib-libelf | `stable` = `c03d4ceb22a2b9e9799238f9c277a14284d313ad` (sources vendored, no download) | github.com/unikraft/lib-libelf |
 | WAMR (approach 1 uses it unmodified: no Unikraft library involved) | `WAMR-2.4.6` = `0fa421193212b3fb45c7f59ec53662cc2851fcc7` | github.com/wasm-micro-runtime/wasm-micro-runtime |
+| lib-musl (approach 2) | `5fed64ecd7f8abb29df444c73df6d797d4efa18f` | github.com/unikraft/lib-musl |
+| musl source (approach 2) | `musl-1.2.3.tar.gz`, sha256 `7d5b0b6062521e4627e099e4c9dc8248d32a30285e959b7eecaa780cf8cfd4a4` | www.musl-libc.org, fallback snapshot.debian.org (byte-identical) |
 | WASI SDK | `wasi-sdk-35.0-arm64-linux.tar.gz`, sha256 `9f80f1cf1a9fcbcd205a9ac1f0a73b3e979b1f21a91838969429a4fd6401c76d` (matches GitHub's published digest) | github.com/WebAssembly/wasi-sdk |
 | Build image | `debian:trixie-slim@sha256:8aa5a7bf…b35b44a0` (same as the devcontainer) | Docker Hub |
-| Toolchain | gcc-14 14.2.0-19, musl-tools 1.2.5-3.1~deb13u1, qemu-system-arm 1:10.0.13+ds-0+deb13u1, cmake 3.31.6-2 | Debian trixie |
+| Toolchain | gcc-14 14.2.0-19, binutils 2.44-3, qemu-system-arm 1:10.0.13+ds-0+deb13u1; approach 1 also musl-tools 1.2.5-3.1~deb13u1, cmake 3.31.6-2 | Debian trixie |
 
-Git commits pin the sources. The Debian packages are pinned by the image digest plus the
-versions above. The product build (#15) must pin them explicitly.
+Git commits pin the sources, and sha256 sums pin the downloads. The image digest does **not** pin
+the Debian packages: apt installs whatever trixie serves that day. `native.sh` therefore fails if
+gcc, binutils or qemu differ from the versions above. The product build (#15) must pin them for
+real (snapshot.debian.org).
 
 ## Result (glibc build)
 
