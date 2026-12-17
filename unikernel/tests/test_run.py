@@ -417,7 +417,7 @@ p, r = run("fs_probe.wasm", "cat", "/data/../other/other", "cat", "/data/../../d
            flags=["--dir", A + ":/data", "--dir", B + ":/other"])
 check("grant: .. out of a grant is refused", r["status"] == "exit" and b": ok" not in p.stdout,
       p.stdout)
-# vfscore joined "sub" + ".env" as "sub.env" (patches/unikraft-vfscore-dotfile-path.patch).
+# vfscore joined "sub" + ".env" as "sub.env" (patches/unikraft-vfscore-path-conv.patch).
 D = os.path.join(G, "dot")
 os.makedirs(os.path.join(D, "sub"))
 for n, t in (("sub/.env", "right\n"), ("sub.env", "decoy\n"), ("sub/..x", "dots\n")):
@@ -426,7 +426,7 @@ for n, t in (("sub/.env", "right\n"), ("sub.env", "decoy\n"), ("sub/..x", "dots\
 p, r = run("fs_probe.wasm", "cat", "/d/sub/.env", "cat", "/d/sub/..x", flags=["--dir", D + ":/d"])
 check("grant: a dotfile in a subdirectory is that file, not its sibling",
       p.stdout == b"right\ncat /d/sub/.env: ok\ndots\ncat /d/sub/..x: ok\n", p.stdout)
-# A large grant: 24 MiB of data, the guest RAM sized for it (3 x the tree).
+# A large grant: 24 MiB of data, the guest RAM sized for it (wasmbox grants_ram).
 big = os.path.join(G, "big")
 os.makedirs(big)
 data = bytes(range(256)) * (24 * 4096)

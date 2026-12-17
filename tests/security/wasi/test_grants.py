@@ -99,8 +99,8 @@ def functype(a, r):
 
 
 FD = ("fd",)  # the fd the last path_open stored at address 0
-BUF = 1024  # ("rbuf",) and ("wbuf",): one iovec on the 8 bytes here, then the count 1
-ANY = "any"  # a third element in a step: carry on whatever it returns
+BUF = 60000  # ("rbuf",): one iovec on the 64 bytes here, then the count 1; ("wbuf",): on 8
+ANY = "any"  # a third element in a step: carry on whatever it returns; an int: expect that errno
 
 
 def module(path, steps):
@@ -108,7 +108,7 @@ def module(path, steps):
     str or bytes (pushed as pointer and length), FD, or ("iov", bytes) (pointer to one iovec, then
     the count 1). path_open's fd goes to address 0; nwritten/nread to 8. A step that fails ends
     the run: the last step's errno is the exit code; an earlier step's is 200 + its index."""
-    fns = ["proc_exit"] + sorted({st[0] for st in steps})
+    fns = ["proc_exit"] + sorted({st[0] for st in steps if st[0] != "expect_u32"})
     idx = {f: i for i, f in enumerate(fns)}
     data, at = [], 64
 
@@ -122,6 +122,10 @@ def module(path, steps):
     body = bytearray()
     for n, step in enumerate(steps):
         f, args = step[0], step[1]
+        if f == "expect_u32":  # (address, value): exit 200 + n unless the u32 there is value
+            body += (b"\x41" + sleb(args[0]) + b"\x28\x02\x00\x41" + sleb(args[1]) +
+                     b"\x47\x04\x40\x41" + sleb(200 + n) + b"\x10\x00\x0b")
+            continue
         sig = SIG[f][0]
         k = 0
         for a in args:
@@ -129,7 +133,8 @@ def module(path, steps):
                 body += b"\x41\x00\x28\x02\x00"  # i32.load (0)
                 k += 1
             elif a in (("rbuf",), ("wbuf",)):
-                body += b"\x41" + sleb(place(struct.pack("<II", BUF, 8))) + b"\x41\x01"
+                n_ = 64 if a == ("rbuf",) else 8
+                body += b"\x41" + sleb(place(struct.pack("<II", BUF, n_))) + b"\x41\x01"
                 k += 2
             elif isinstance(a, tuple) and a[0] == "iov":
                 p = place(a[1])
@@ -151,6 +156,10 @@ def module(path, steps):
         if n == len(steps) - 1:
             break
         if len(step) > 2 and step[2] == ANY:
+            continue
+        if len(step) > 2:  # if (local 0 != want) proc_exit(200 + n)
+            body += (b"\x20\x00\x41" + sleb(step[2]) + b"\x47\x04\x40\x41" + sleb(200 + n) +
+                     b"\x10\x00\x0b")
             continue
         # if (local 0) proc_exit(200 + n)
         body += b"\x20\x00\x04\x40\x41" + sleb(200 + n) + b"\x10\x00\x0b"
@@ -270,23 +279,36 @@ for label, (steps, want) in WRITES.items():
 steps = [(st[0], st[1], ANY) for st, _ in [(MOUNT[m], 0) for m in MOUNT]]
 for ws, _ in WRITES.values():
     steps += [(st[0], st[1], ANY) for st in ws]
-steps += [open_(3, "f.txt"), ("fd_read", [FD, ("rbuf",), 8]), ("fd_write", [1, ("wbuf",), 8]),
-          open_(3, "sub/s.txt"), open_(3, "empty", oflags=O_DIRECTORY), open_(3, "g.txt")]
+# f.txt: still exactly its 8 bytes (fd_allocate would have grown it); nothing the writes would
+# have made exists, in either grant; what they would have removed is there. (Times: each
+# set_times call's errno is checked above.)
+steps += [open_(3, "f.txt"), ("fd_read", [FD, ("rbuf",), 8]), ("expect_u32", [8, 8]),
+          ("fd_write", [1, ("wbuf",), 12]), open_(3, "sub/s.txt"),
+          open_(3, "empty", oflags=O_DIRECTORY)]
+steps += [open_(3, n_) + (ENOENT,) for n_ in ("new", "sub/new", "d", "sub/d", "h", "s")]
+steps += [open_(4, "f.txt") + (ENOENT,), open_(3, "g.txt")]
 p, r = run(module(os.path.join(SCRATCH, "after.wasm"), steps), *GRANTS)
-check("read-only grant: after every write above, in the same run, f.txt still reads 'granted', "
-      "sub/s.txt and empty/ are there and g.txt isn't", r.get("status") == "exit" and
-      r.get("code") == ENOENT and p.stdout == b"granted\n", (p.stdout, r.get("code")))
+check("read-only grant: after every write above, in the same run, f.txt is its 8 bytes, "
+      "sub/s.txt and empty/ are there, and new, sub/new, d, sub/d, h, s, g.txt and the other "
+      "grant's f.txt aren't", r.get("status") == "exit" and r.get("code") == ENOENT and
+      p.stdout == b"granted\n", (p.stdout, r.get("code")))
 
 # --- socket calls on a granted directory and on a file in it: not sockets -----------------------
 SOCKS = {"sock_recv": [FD, ("rbuf",), 0, 8, 16], "sock_send": [FD, ("wbuf",), 0, 8],
          "sock_shutdown": [FD, 3], "sock_accept": [FD, 0, 8]}
+# ENOTCAPABLE: WAMR's rights refuse first (a directory has no fd_read; send needs fd_write,
+# accept sock_accept). ENOSYS: the call reaches the kernel, which has no socket syscalls.
+SOCK_ERRNO = {("sock_recv", "t"): ENOTCAPABLE, ("sock_recv", "a"): ENOSYS,
+              ("sock_send", "t"): ENOTCAPABLE, ("sock_send", "a"): ENOTCAPABLE,
+              ("sock_shutdown", "t"): ENOSYS, ("sock_shutdown", "a"): ENOSYS,
+              ("sock_accept", "t"): ENOTCAPABLE, ("sock_accept", "a"): ENOTCAPABLE}
 for f, args in SOCKS.items():
     for what, first in (("the grant's directory", ("path_open", [3, 0, ".", O_DIRECTORY, R_READ |
                                                                 (1 << 14), R_READ, 0, 0])),
                         ("a file in the grant", open_(3, "f.txt"))):
         e, r = errno_of([first, (f, args)], "sock")
-        check("%s on %s fails" % (f, what), e not in (None, ESUCCESS) and e < 200,
-              (e, r.get("status")))
+        want = SOCK_ERRNO[f, what[0]]
+        check("%s on %s fails (errno %d)" % (f, what, want), e == want, (e, r.get("status")))
 
 # --- no grant -----------------------------------------------------------------------------------
 e, r = errno_of([("fd_prestat_get", [3, 16])], "nogrant", flags=[])
@@ -313,8 +335,9 @@ check("host: a grant holding a FIFO is a usage error (never opened)", p.returnco
 p, r = run(mod, "--dir", os.path.join(L, "etc") + ":/e")
 check("host: a symlink as the granted directory itself is refused", p.returncode == 2,
       p.stderr[-200:])
-p, r = run(mod, "--dir", os.path.join(L, "etc") + "/:/e")
-check("host: ... also with a trailing slash", p.returncode == 2, p.stderr[-200:])
+for tail in ("/", "/.", "/./", "/./."):
+    p, r = run(mod, "--dir", os.path.join(L, "etc") + tail + ":/e")
+    check("host: ... also as %r" % ("etc" + tail), p.returncode == 2, p.stderr[-200:])
 H = os.path.join(SCRATCH, "withhardlink")
 os.makedirs(H)
 with open(os.path.join(SCRATCH, "outside"), "w") as f:
@@ -325,10 +348,15 @@ check("host: a hard-linked file (another name may be outside the grant) is refus
       p.returncode == 2 and b"a hard link" in p.stderr, p.stderr[-200:])
 N = os.path.join(SCRATCH, "badname")
 os.makedirs(N)
-open(os.path.join(os.fsencode(N), b"\xff"), "w").close()
-p, r = run(mod, "--dir", N + ":/n")
-check("host: a name that isn't UTF-8 is a usage error, not a traceback",
-      p.returncode == 2 and b"Traceback" not in p.stderr, p.stderr[-200:])
+try:
+    open(os.path.join(os.fsencode(N), b"\xff"), "w").close()
+except OSError:  # APFS and others refuse such names: nothing to test there
+    print("  skip  a name that isn't UTF-8: this filesystem refuses one")
+else:
+    p, r = run(mod, "--dir", N + ":/n")
+    check("host: a name that isn't UTF-8 is a usage error, not a traceback",
+          p.returncode == 2 and b"isn't UTF-8" in p.stderr and b"Traceback" not in p.stderr,
+          p.stderr[-200:])
 T = os.path.join(SCRATCH, "trailer")
 os.makedirs(T)
 open(os.path.join(T, "TRAILER!!!"), "w").close()
@@ -340,7 +368,8 @@ C = os.path.join(SCRATCH, "cap")
 for i in range(64):
     os.makedirs(os.path.join(C, "d%02d" % i))
     for j in range(255):
-        open(os.path.join(C, "d%02d" % i, "f%03d" % j), "w").close()
+        with open(os.path.join(C, "d%02d" % i, "f%03d" % j), "w") as f:
+            f.write("x")  # not empty: ramfs allocates nothing for an empty file
 capmod = module(os.path.join(SCRATCH, "cap.wasm"), [open_(3, "d63/f254")])
 p, r = run(capmod, "--dir", C + ":/c")
 check("host: 16384 files and directories (the cap) extract and run", r.get("status") == "exit"

@@ -25,10 +25,18 @@ MAX_GRANT_ENTRIES = 16384  # files and directories, all grants together: ~16 KiB
 
 
 def buddy(n):
-    """Guest RAM a malloc of n bytes takes: the kernel's binary buddy allocator adds a page of
-    header and rounds up to a power-of-two number of pages."""
+    """The heap block a malloc of n bytes needs in the guest: the kernel's binary buddy allocator
+    adds a small header and takes a block of a power-of-two number of pages (handing back the
+    spare pages later, but the block has to be found first). An upper bound: a whole page for
+    the header."""
     pages = -(-n // 4096) + 1
     return 4096 << (pages - 1).bit_length()
+
+
+def cpio_region(archive_len):
+    """ukcpio_extract's inode-list allocation for an archive (cpio.c), held while it extracts."""
+    return 4096 + archive_len // 110 * 16
+
 TREE_ENTRY = struct.Struct("<IIQ")  # flags, path_len, archive_len
 GRANTS_MAX, GRANT_PATH_MAX, GRANT_RW = 8, 255, 1
 
@@ -84,8 +92,8 @@ def pack_dir(host_dir, limit, stats=None):
     (os.fwalk with directory fds; each file opened O_NOFOLLOW and checked by fstat). Anything
     else (a symlink, device, socket, FIFO, a hard-linked file, a name that isn't UTF-8 or is
     TRAILER!!!, an unreadable directory) raises GrantError naming it. limit: the most bytes the
-    archive may take. stats: a dict whose "entries", "data" (guest RAM for the files' contents,
-    see buddy) and "names" counts this adds to."""
+    archive may take. stats: a dict whose "entries", "data" (heap blocks for the files' contents,
+    see buddy), "largest" (the largest of them) and "names" counts this updates."""
     stats = stats if stats is not None else {}
     out, size = [], 0
 
@@ -139,7 +147,9 @@ def pack_dir(host_dir, limit, stats=None):
                     finally:
                         os.close(fd)
                     # ramfs holds a file in one page-aligned buffer (ramfs_vnops.c).
-                    stats["data"] = stats.get("data", 0) + buddy(-(-len(data) // 4096) * 4096)
+                    blk = buddy(-(-len(data) // 4096) * 4096)
+                    stats["data"] = stats.get("data", 0) + blk
+                    stats["largest"] = max(stats.get("largest", 0), blk)
                     add(_cpio_entry(path, 0o100755 if fst.st_mode & 0o111 else 0o100644, data))
                 else:
                     kind = "a symlink" if stat.S_ISLNK(st.st_mode) else "not a file or directory"
@@ -173,6 +183,9 @@ def build_tree(grants, limit, stats=None):
         raise GrantError("--dir-max is smaller than the grant table")
     for host, _, _ in grants:
         a = pack_dir(host, left, stats)
+        blk = buddy(cpio_region(len(a)))
+        stats["regions"] = stats.get("regions", 0) + blk
+        stats["largest"] = max(stats.get("largest", 0), blk)
         left -= len(a)
         archives.append(a)
     table = b"".join(TREE_ENTRY.pack(GRANT_RW if rw else 0, len(p), len(a))

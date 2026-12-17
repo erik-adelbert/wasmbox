@@ -165,7 +165,8 @@ def parse_dir(text):
     host, sep, guest = text.rpartition(":")
     if not sep or not host:
         raise wbio.GrantError("%r is not HOST:GUEST[:ro]" % text)
-    host = host.rstrip("/") or "/"  # "link/" would hide a symlink from islink and O_NOFOLLOW
+    # "link/" or "link/." would hide a symlink from islink and O_NOFOLLOW.
+    host = os.path.normpath(host)
     if not os.path.isdir(host) or os.path.islink(host):
         raise wbio.GrantError("%s: not a directory" % host)
     return host, guest, False
@@ -177,10 +178,22 @@ def guest_ram_mib(memory, module, tree=0, stats=None):
     stats = stats or {}
     need = (GUEST_RAM_BASE + GUEST_RAM_PER_LIMIT * memory
             + GUEST_RAM_PER_MODULE * os.path.getsize(module) + GUEST_RAM_PER_CODE * code_size(module)
-            + (wbio.buddy(tree) if tree else 0) + stats.get("data", 0)
+            + grants_ram(tree, stats))
+    return -(-int(need) // (1 << 20))
+
+
+def grants_ram(tree, stats):
+    """Heap for the grants: every block the guest allocates for them (the tree buffer, ukcpio's
+    region per grant, each file's buffer: wbio.buddy), plus the per-entry costs, plus the largest
+    block once more. The heap starts at an aligned base, so its first block of 2^k bytes lies at
+    offset 2^k: below that the space only holds smaller blocks (measured: one 130 MiB file needs
+    two 256 MiB blocks, refused without the extra one)."""
+    if not tree:
+        return 0
+    blocks = wbio.buddy(tree) + stats.get("regions", 0) + stats.get("data", 0)
+    return (blocks + max(wbio.buddy(tree), stats.get("largest", 0))
             + GUEST_RAM_PER_ENTRY * stats.get("entries", 0)
             + GUEST_RAM_PER_NAME * stats.get("names", 0))
-    return -(-int(need) // (1 << 20))
 
 
 def host_ram_mib():

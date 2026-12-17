@@ -103,8 +103,10 @@ test in `tests/security/wasi/`.
     rename, and symlinks in the middle of a path.
   - **A bug there, patched.** The join left out the `/` before a name starting with `.`, so
     `sub/.env` opened `sub.env`, a sibling (within the grant, which ends in `/`, so never an
-    escape). `unikernel/patches/unikraft-vfscore-dotfile-path.patch` adds it, leaving `.` and
-    `..` as they were; `test_run.py` checks a dotfile against a decoy.
+    escape). `unikernel/patches/unikraft-vfscore-path-conv.patch` adds it, leaving `.` and
+    `..` as they were; `test_run.py` checks a dotfile against a decoy. The same patch fixes the
+    length check before the join, which was one byte short (a path one byte too long wrote its
+    NUL past the buffer).
   - **If an escape got past it.** It would reach only the guest's own filesystem: `/dev`,
     `/tmp` and the other grants, never the host. Step 2 lists what `/dev` holds, and tests that
     a module can't open it: the run disks must not be reachable, or a module could forge its
