@@ -227,6 +227,27 @@ and include paths. Those macros describe a **Linux** build, though, and three of
   from WAMR files, plus ~16,000 from Unikraft's own syscall-shim headers ("Ignoring legacy system call").
   That's fine for a spike. The product build must meet CLAUDE.md's `-Werror` rule for our own code.
 
+- **N10. No W^X in the guest** (`wx/`, for ADR 0003). The boot page tables map the first GiB of
+  RAM read-write-execute, and without paging nothing remaps it. A probe kernel runs code written to
+  `malloc`, `mmap(RW)` and `mmap(RWX)` memory, patches its own `.text` and writes `.rodata`.
+  - Paging alone (`LIBUKVMEM`, `LIBPOSIX_MMAP`) blocks everything except running code from
+    `mmap(RWX)`. Adding `ENFORCE_W_XOR_X` (`SCTLR_EL1.WXN`) blocks that too. RW → `mprotect` → RX
+    still runs in every configuration.
+  - Blocked writes to `.text`/`.rodata` are clean permission faults (`ESR 0x9600004f`). A blocked
+    execute from heap memory is **misclassified** by Unikraft's arm64 fault handler (ISV bit used
+    to detect an execute), and stops only on an assertion in `vma_anon.c:39`. With assertions off
+    the behaviour is untested. Candidate upstream report, on hold.
+  - TCG only so far; the Pi hasn't run the probes.
+  - With paging on, the WAMR behaviour tests pass 10/11. `grow` crashes in WAMR's `mremap` fallback
+    (`os_mremap_slow` → `memcpy`) instead of being refused: probably lazily backed pages running
+    out, not root-caused yet (#24).
+  - Image: 1,552,144 B with paging, against 1,490,704 B.
+
+  ```bash
+  design/research/m1-spike/wx/wx.sh <finished native.sh work dir>   # results in <dir>/wx/
+  ```
+  Output of the 2026-12-17 run: `wx/results.txt`.
+
 ### What this means for the ADRs
 
 - The native port is small: two files of our own plus build glue, and WAMR unmodified. Its guest

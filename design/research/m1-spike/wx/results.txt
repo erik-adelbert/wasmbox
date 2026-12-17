@@ -1,0 +1,44 @@
+# wx.sh output, 2026-12-17, QEMU TCG -cpu cortex-a72 -m 256M (functional only, not yet on the Pi).
+# Each probe prints before its access; a line ending in "Unikraft Crash" means the access was blocked.
+probe-nopaging: 1494800 bytes, LSE atomics 0,
+probe-pagenowx: 1552144 bytes, LSE atomics 0, # CONFIG_ENFORCE_W_XOR_X is not set CONFIG_LIBUKVMEM=y
+probe-paging: 1552144 bytes, LSE atomics 0, CONFIG_ENFORCE_W_XOR_X=y CONFIG_LIBUKVMEM=y
+
+nopaging  mmap-rwx      wx: mmap(RWX) -> 0x48507000 wx: mmap RWX: written, calling wx: mmap RWX: EXECUTED, returned 42
+nopaging  mmap-rw       wx: mmap(RW) -> 0x48507000 wx: mmap RW: written, calling wx: mmap RW: EXECUTED, returned 42
+nopaging  mprotect-rx   wx: mprotect(RX) -> 0 wx: RX page returned 42
+nopaging  malloc        wx: malloc: written, calling wx: malloc: EXECUTED, returned 42
+nopaging  text-write    wx: target() = 7 before patch wx: .text patch: written, calling wx: .text patch: EXECUTED, returned 42
+nopaging  rodata-write  wx: writing const at 0x401e2b84 wx: .rodata WRITTEN, now 6
+pagenowx  mmap-rwx      wx: mmap(RWX) -> 0x1000249000 wx: mmap RWX: written, calling wx: mmap RWX: EXECUTED, returned 42
+pagenowx  mmap-rw       wx: mmap(RW) -> 0x1000249000 wx: mmap RW: written, calling [libukvmem] <vma_anon.c @   39> Assertion failure: fault->type & 0x04 Unikraft Crash - Ijiraq (0.21.0~7351f8b5-custom) ESR_EL1: 0x0000000002000000
+pagenowx  mprotect-rx   wx: mprotect(RX) -> 0 wx: RX page returned 42
+pagenowx  malloc        wx: malloc: written, calling [libukvmem] <vma_anon.c @   39> Assertion failure: fault->type & 0x04 Unikraft Crash - Ijiraq (0.21.0~7351f8b5-custom) ESR_EL1: 0x0000000002000000
+pagenowx  text-write    wx: target() = 7 before patch Unikraft Crash - Ijiraq (0.21.0~7351f8b5-custom) ESR_EL1: 0x000000009600004f
+pagenowx  rodata-write  wx: writing const at 0x401edb84 Unikraft Crash - Ijiraq (0.21.0~7351f8b5-custom) ESR_EL1: 0x000000009600004f
+paging    mmap-rwx      wx: mmap(RWX) -> 0x1000249000 wx: mmap RWX: written, calling [libukvmem] <vma_anon.c @   39> Assertion failure: fault->type & 0x04 Unikraft Crash - Ijiraq (0.21.0~7351f8b5-custom) ESR_EL1: 0x0000000002000000
+paging    mmap-rw       wx: mmap(RW) -> 0x1000249000 wx: mmap RW: written, calling [libukvmem] <vma_anon.c @   39> Assertion failure: fault->type & 0x04 Unikraft Crash - Ijiraq (0.21.0~7351f8b5-custom) ESR_EL1: 0x0000000002000000
+paging    mprotect-rx   wx: mprotect(RX) -> 0 wx: RX page returned 42
+paging    malloc        wx: malloc: written, calling [libukvmem] <vma_anon.c @   39> Assertion failure: fault->type & 0x04 Unikraft Crash - Ijiraq (0.21.0~7351f8b5-custom) ESR_EL1: 0x0000000002000000
+paging    text-write    wx: target() = 7 before patch Unikraft Crash - Ijiraq (0.21.0~7351f8b5-custom) ESR_EL1: 0x000000009600004f
+paging    rodata-write  wx: writing const at 0x401edb84 Unikraft Crash - Ijiraq (0.21.0~7351f8b5-custom) ESR_EL1: 0x000000009600004f
+
+WAMR boot tests with paging and W^X:
+pg/build: 1552144 bytes, LSE atomics 0, CONFIG_ENFORCE_W_XOR_X=y CONFIG_LIBUKVMEM=y
+pg/build-tight: 1552144 bytes, LSE atomics 0, CONFIG_ENFORCE_W_XOR_X=y CONFIG_LIBUKVMEM=y
+QEMU emulator version 10.0.13 (Debian 1:10.0.13+ds-0+deb13u1)
+PASS build hello
+PASS build exit3
+PASS build oob
+PASS build oob_edge
+PASS build oob_wrap
+PASS build recurse
+  missing: grow: refused after [1-9][0-9]* more pages
+  missing: exited with 0$
+  forbidden output found
+FAIL build grow
+PASS build random
+PASS build escape
+PASS build wasi_escape
+PASS build-tight hello
+boot-tests (tcg): FAILED
