@@ -53,7 +53,10 @@ TCG, `-cpu cortex-a72`:
    one-change variants. Its first Pi run found a regression: M1's own command now takes 437 ms
    to hello, against 277 ms at M1. #49's virtio bus `imply`d virtio-PCI, so the PCI bus and its
    ECAM scan: on QEMU virt with highmem, 8192 config reads (each an exit) and a 256 MiB window
-   mapped (`highmem=off` cut 140 ms). The kernel now has no PCI, and build.sh refuses it (#65).
+   mapped (`highmem=off` cut 140 ms). The kernel now has no PCI, and build.sh refuses it (#65):
+   on the Pi a run of hello.wasm went from 400 to 249 ms to its exit line, and M1's command
+   from 437 back to 289 ms. With the banner off too (11 ms), #43 is done: the remaining time is
+   mostly QEMU's own start (about 150 ms before the VM exists); see bench/README.md.
    Next, in issue order: pooling ADR 0006 (#44), baselines (#45).
 2. M1: the product build lives in `unikernel/` (#15, done): `make m1-build`/`m1-run`/`m1-test`,
    16 behaviour tests, the `unikernel` workflow (TCG, then KVM on the Pi). Paging and W^X are on,

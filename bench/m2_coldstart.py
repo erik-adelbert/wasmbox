@@ -51,7 +51,7 @@ METHOD = {
             "records the governor and frequency before and after. A run whose QEMU writes "
             "anything to stderr fails the bench.",
     "t_first_ms": "Spawn to QEMU's first console byte: QEMU's start and the guest's boot up to "
-                  "its first output (the banner, or with the quiet kernel the main line).",
+                  "its first output (the main line: the kernel prints no banner since #43).",
     "t_main_ms": "Spawn to the end of the guest's 'main at' line (-B 1): the guest reached "
                  "main().",
     "guest_main_us": "Unikraft's monotonic clock at main(): it starts at ukplat_time_init, after "
@@ -94,7 +94,7 @@ def append_bench(cmd):
     return opt(cmd, "-append", cmd[i + 1].replace(" -- ", " -- -B 1 ", 1))
 
 
-def variants(base_cmd, quiet_cmd, padded_cmd, initrd_cmd, ram):
+def variants(base_cmd, padded_cmd, initrd_cmd, ram):
     """name: (what, command). Each differs from base in one thing."""
     m = base_cmd[base_cmd.index("-machine") + 1]
     q = base_cmd.index("qemu-system-aarch64")
@@ -106,7 +106,6 @@ def variants(base_cmd, quiet_cmd, padded_cmd, initrd_cmd, ram):
         "ram-64M": ("guest RAM 64 MiB", opt(base_cmd, "-m", "64M")),
         "ram-1G": ("guest RAM 1 GiB", opt(base_cmd, "-m", "1024M")),
         "ram-4G": ("guest RAM 4 GiB", opt(base_cmd, "-m", "4096M")),
-        "quiet": ("the kernel without the boot banner (build.sh quiet)", quiet_cmd),
         "no-disks": ("no virtio-blk devices: hello.wasm in the initrd (M1's path; the module's "
                      "output goes to the console, and the initrd holds it)", initrd_cmd),
         "nographic": ("-nographic (M1's console) instead of -nodefaults -serial stdio",
@@ -229,12 +228,11 @@ def main():
         m1.die("needs the host's qemu-system-aarch64 (no Docker in the measurement)")
     accel = "kvm" if kvm else "tcg"
     product = os.path.join(out, "product", "wasmbox_qemu-arm64")
-    quiet = os.path.join(out, "quiet", "wasmbox_qemu-arm64")
     hello = os.path.join(out, "hello.wasm")
     hello_cpio = os.path.join(out, "hello.cpio")
-    for f in (product, quiet, hello, hello_cpio):
+    for f in (product, hello, hello_cpio):
         if not os.path.isfile(f):
-            m1.die("missing %s (unikernel/build.sh product quiet)" % f)
+            m1.die("missing %s (unikernel/build.sh product)" % f)
 
     tmp = tempfile.mkdtemp(prefix="wasmbox-bench.")
     m1.scrub(tmp, "$TMP")
@@ -265,7 +263,7 @@ def main():
         shutil.copyfile(product, padded)
         with open(padded, "r+b") as f:
             f.truncate(16 << 20)
-        vs = variants(base, cmd_for(quiet), cmd_for(padded), initrd, ram)
+        vs = variants(base, cmd_for(padded), initrd, ram)
         samples = {n: [] for n in vs}
         freq_before = m1.cpufreq()
         seed = a.seed if a.seed is not None else random.SystemRandom().randrange(1 << 32)
@@ -295,7 +293,7 @@ def main():
                 "%.1f" % res["t_main_ms"]["median"] if "t_main_ms" in res else "-",
                 "%.1f" % res["t_done_ms"]["median"] if "t_done_ms" in res else "-",
                 res["t_exit_ms"]["median"]), file=sys.stderr)
-        sizes = {"product": os.path.getsize(product), "quiet": os.path.getsize(quiet),
+        sizes = {"product": os.path.getsize(product),
                  "image-16M": os.path.getsize(padded)}
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
