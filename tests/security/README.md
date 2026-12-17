@@ -10,7 +10,10 @@ a native probe kernel:
   on crafted input disks, one per rule of `unikernel/io-format.md`: the guest must refuse each
   without running the module or writing the disk. It also checks that a module can't forge its
   result through its output, and that `--memory` holds for initial memory, with and without
-  `memory.grow` (WAMR lays the two out differently). Raw wasm, built in the test. The corpus is protected: tests can be added
+  `memory.grow` (WAMR lays the two out differently). Raw wasm, built in the test.
+- `limits/`: CPU limits (#40, ADR 0005). `test_cpu.py`: an infinite loop stops on `--fuel`
+  (status fuel) and on `--cpu-ms` (cpu-limit), a random_get loop that barely uses fuel stops on
+  `--cpu-ms`, and the wall clock stops a module when no other limit is set. The corpus is protected: tests can be added
 through `harness` PRs, and a test is never removed or loosened without Erika's signature.
 
 Populated from milestone 2 on (see design/milestones/README.md, M3).

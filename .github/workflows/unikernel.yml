@@ -64,6 +64,7 @@ jobs:
             ${{ runner.temp }}/uk/out/product/wasmbox_qemu-arm64
             ${{ runner.temp }}/uk/out/tight/wasmbox_qemu-arm64
             ${{ runner.temp }}/uk/out/wxprobe/wasmbox_qemu-arm64
+            ${{ runner.temp }}/uk/out/fuel/wasmbox_qemu-arm64
             ${{ runner.temp }}/uk/out/hello.cpio
             ${{ runner.temp }}/uk/out/tests/tests.cpio
             ${{ runner.temp }}/uk/out/versions.txt
@@ -110,6 +111,9 @@ jobs:
       - name: Run I/O and memory security tests (KVM)
         if: ${{ !cancelled() }}
         run: PYTHONDONTWRITEBYTECODE=1 tests/security/runio/test_runio.py
+      - name: CPU limit security tests (KVM)
+        if: ${{ !cancelled() }}
+        run: PYTHONDONTWRITEBYTECODE=1 tests/security/limits/test_cpu.py
       - name: Upload KVM logs
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -148,6 +152,8 @@ jobs:
             --wasmtime-tar "$WASMBOX_WORK/out/bench/$WASMTIME_TAR" --out "$RUNNER_TEMP/m1.json"
       - name: Memory per limit (KVM, issue 39)
         run: PYTHONDONTWRITEBYTECODE=1 bench/m2_mem.py --out "$RUNNER_TEMP/m2-mem.json"
+      - name: Metering cost (KVM, issue 40)
+        run: PYTHONDONTWRITEBYTECODE=1 bench/m2_cpu.py --out "$RUNNER_TEMP/m2-cpu.json"
       - name: Upload the results
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -157,3 +163,4 @@ jobs:
           path: |
             ${{ runner.temp }}/m1.json
             ${{ runner.temp }}/m2-mem.json
+            ${{ runner.temp }}/m2-cpu.json
