@@ -2,6 +2,8 @@ name: ci
 
 on:
   pull_request:
+    # edited: a title changed after the gate ran is gated again (it becomes the squash subject).
+    types: [opened, synchronize, reopened, edited]
   push:
     branches: [main]
 
@@ -10,7 +12,8 @@ permissions:
 
 concurrency:
   group: ci-${{ github.ref }}
-  cancel-in-progress: true
+  # Never on main: each push run lints only the commits that push added (BASE below).
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   # The definition of done: same `make check` as local, inside the pinned toolchain image.
@@ -26,8 +29,9 @@ jobs:
         run: docker build -t wasmbox-dev:ci .devcontainer
       - name: make check
         env:
-          # A PR: its commits since the base. A push to main: the commits the push adds
-          # (each was linted on its PR; the squash subject through the title, harness/gate.sh).
+          # A PR: its commits since the base. A push to main: the commits the push adds (the
+          # squash subject, already linted as the PR's title by harness/gate.sh, re-gated on
+          # every title edit; this is the backstop for a subject edited in the merge dialog).
           BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
         run: >-
           docker run --rm -v "$PWD":/workspace -w /workspace

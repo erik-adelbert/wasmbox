@@ -9,10 +9,14 @@ TYPES='feat|fix|docs|style|refactor|perf|test|build|ci|chore|revert|sec'
 RE="^(${TYPES})(\([a-z0-9][a-z0-9._/-]*\))?!?: [^ ].{0,71}\$"
 
 check_subject() {
-  local subject="$1" where="$2"
-  case "$subject" in
-    "Merge "*|"fixup! "*|"squash! "*) return 0 ;;
-  esac
+  local subject="$1" where="$2" exempt="${3:-yes}"
+  # git's own subjects for merges and autosquash; never for a PR title, which becomes a
+  # non-merge commit on main.
+  if [[ "$exempt" == yes ]]; then
+    case "$subject" in
+      "Merge "*|"fixup! "*|"squash! "*) return 0 ;;
+    esac
+  fi
   if [[ ! "$subject" =~ $RE ]]; then
     {
       echo "commitlint: bad subject ($where): $subject"
@@ -31,7 +35,7 @@ case "${1:-}" in
   --title)
     # The squash merge's subject is the title plus " (#NN)": lint that, with room for a
     # five-digit PR number, so a title too long for main fails on its PR, not after the merge.
-    check_subject "$2 (#99999)" "PR title, as squashed"
+    check_subject "$2 (#99999)" "PR title, as squashed" no
     ;;
   --range)
     # Read the log first: a failing `git log` must fail the check, not lint nothing.
