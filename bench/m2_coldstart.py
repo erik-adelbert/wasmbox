@@ -1,0 +1,336 @@
+#!/usr/bin/env python3
+"""M2 cold start (#43): where a run's time goes before the module, and what a lighter VMM path
+removes.
+
+Each variant is the product run's QEMU command (unikernel/host/wasmbox qemu_command, hello.wasm
+on the run disks) with one change. They take turns, one run each per round, so heat and clock
+changes spread over all of them alike. Per run, from just before QEMU is spawned (monotonic
+clock): the first console byte, the guest's "main at" line (and the guest's own clock there,
+-B 1), the module's exit line, and QEMU's exit. "qemu-alone" times QEMU itself: the same
+machine with no guest running (-S), to its QMP greeting, then quit.
+
+Needs qemu-system-aarch64 on the host and KVM for numbers worth publishing (CLAUDE.md);
+--allow-tcg is for checking the script, and its numbers are not to be committed.
+Usage: bench/m2_coldstart.py [--runs 15] [--warmup 2] [--out FILE] [--allow-tcg]
+"""
+import argparse
+import datetime
+import importlib.machinery
+import importlib.util
+import json
+import os
+import platform
+import random
+import re
+import select
+import shutil
+import statistics
+import subprocess
+import sys
+import tempfile
+import time
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+ROOT = os.path.dirname(HERE)
+sys.path.insert(0, HERE)
+sys.path.insert(0, os.path.join(ROOT, "unikernel", "host"))
+sys.dont_write_bytecode = True
+import m1  # noqa: E402
+import wbio  # noqa: E402
+
+_loader = importlib.machinery.SourceFileLoader(
+    "wasmbox_cli", os.path.join(ROOT, "unikernel", "host", "wasmbox"))
+_spec = importlib.util.spec_from_loader("wasmbox_cli", _loader)
+wasmbox = importlib.util.module_from_spec(_spec)
+_loader.exec_module(wasmbox)
+
+MEMORY = 64 << 20  # wasmbox's default --memory
+METHOD = {
+    "runs": "Each variant runs --warmup rounds (discarded), then the variants take turns, one "
+            "run each, --runs rounds, in an order shuffled each round (seed recorded). cpufreq "
+            "records the governor and frequency before and after. A run whose QEMU writes "
+            "anything to stderr fails the bench.",
+    "t_first_ms": "Spawn to QEMU's first console byte: QEMU's start and the guest's boot up to "
+                  "its first output (the banner, or with the quiet kernel the main line).",
+    "t_main_ms": "Spawn to the end of the guest's 'main at' line (-B 1): the guest reached "
+                 "main().",
+    "guest_main_us": "Unikraft's monotonic clock at main(): it starts at ukplat_time_init, after "
+                     "the early boot, constructors, heap and interrupt setup, so it covers only "
+                     "what follows (vfs, initrd, virtio probe, the banner).",
+    "guest_counter_us": "CNTVCT_EL0 / CNTFRQ_EL0 at main(): under KVM the virtual counter starts "
+                        "near the VM's creation, so this is the guest's whole life to main(), "
+                        "early boot included (an assumption: compare with t_main_ms).",
+    "t_done_ms": "Spawn to the end of the 'exited with 0' line: the module ran and its status "
+                 "record is written.",
+    "t_exit_ms": "Spawn to QEMU's exit (waitpid): adds the guest's shutdown and QEMU's teardown.",
+    "qemu-alone": "The base machine and devices with -S (no guest code runs) and -qmp stdio. "
+                  "t_first_ms is the QMP greeting, which QEMU sends before it builds the board; "
+                  "t_main_ms is the reply to qmp_capabilities, which comes from the main loop, "
+                  "so after the board, RAM, kernel and devices: QEMU's own start. t_exit_ms "
+                  "after 'quit'.",
+}
+
+
+def opt(cmd, flag, value):
+    """cmd with the value after the first `flag` replaced."""
+    cmd = list(cmd)
+    cmd[cmd.index(flag) + 1] = value
+    return cmd
+
+
+def drop(cmd, *items):
+    """cmd without the given flag/value pairs (by the flag and, if given, the value)."""
+    cmd = list(cmd)
+    for flag, value in items:
+        for i in range(len(cmd) - 1):
+            if cmd[i] == flag and (value is None or cmd[i + 1] == value):
+                del cmd[i:i + 2]
+                break
+    return cmd
+
+
+def append_bench(cmd):
+    i = cmd.index("-append")
+    return opt(cmd, "-append", cmd[i + 1].replace(" -- ", " -- -B 1 ", 1))
+
+
+def variants(base_cmd, quiet_cmd, padded_cmd, initrd_cmd, ram):
+    """name: (what, command). Each differs from base in one thing."""
+    m = base_cmd[base_cmd.index("-machine") + 1]
+    q = base_cmd.index("qemu-system-aarch64")
+    v = {
+        "base": ("the product run, as wasmbox launches it (-m %dM)" % ram, base_cmd),
+        "qemu-alone": ("the same machine and devices, no guest code (-S), to the QMP greeting",
+                       drop(base_cmd, ("-serial", None), ("-monitor", None)) +
+                       ["-S", "-qmp", "stdio"]),
+        "ram-64M": ("guest RAM 64 MiB", opt(base_cmd, "-m", "64M")),
+        "ram-1G": ("guest RAM 1 GiB", opt(base_cmd, "-m", "1024M")),
+        "ram-4G": ("guest RAM 4 GiB", opt(base_cmd, "-m", "4096M")),
+        "quiet": ("the kernel without the boot banner (build.sh quiet)", quiet_cmd),
+        "no-disks": ("no virtio-blk devices: hello.wasm in the initrd (M1's path; the module's "
+                     "output goes to the console, and the initrd holds it)", initrd_cmd),
+        "nographic": ("-nographic (M1's console) instead of -nodefaults -serial stdio",
+                      [c for c in drop(base_cmd, ("-display", "none"), ("-monitor", "none"),
+                                       ("-serial", "stdio")) if c != "-nodefaults"] +
+                      ["-nographic"]),
+        "highmem-off": ("-machine ...,highmem=off", opt(base_cmd, "-machine", m + ",highmem=off")),
+        "acpi-off": ("-machine ...,acpi=off", opt(base_cmd, "-machine", m + ",acpi=off")),
+        "no-user-config": ("-no-user-config", base_cmd[:q + 1] + ["-no-user-config"] +
+                           base_cmd[q + 1:]),
+        "image-16M": ("the same kernel Image padded with zeros to 16 MiB: QEMU reads and copies "
+                      "the whole file; a larger kernel's own costs (bss, text) aren't in it",
+                      padded_cmd),
+    }
+    return v
+
+
+def run_once(cmd, tmp, out_size, qmp=False, timeout=60):
+    """One run: times in ms from spawn, the guest's main_us, and whether it succeeded."""
+    if out_size:
+        wbio.make_output(os.path.join(tmp, "out.img"), out_size - wbio.STATUS_RESERVE)
+    if cmd[0] == "docker":  # --allow-tcg checks only: no fixed name (the last one may still
+        cmd = drop(cmd, ("--name", None))  # be going away), and QMP needs stdin through
+        if qmp:
+            cmd = cmd[:2] + ["-i"] + cmd[2:]
+        cmd = cmd[:2] + ["--label", "wasmbox-bench"] + cmd[2:]
+        while subprocess.run(["docker", "ps", "-q", "--filter", "label=wasmbox-bench"],
+                             capture_output=True).stdout.strip():
+            time.sleep(0.2)  # the last run's container still holds the disks
+    t0 = time.monotonic()
+    err = tempfile.TemporaryFile()
+    p = subprocess.Popen(cmd, stdin=subprocess.PIPE if qmp else subprocess.DEVNULL,
+                         stdout=subprocess.PIPE, stderr=err)
+    buf = bytearray()
+    t = {"first": None, "main": None, "done": None}
+    main_us = counter_us = None
+    state = 0  # QMP: 1 greeting answered, 2 capabilities acknowledged and quit sent
+    fd = p.stdout.fileno()
+    while True:
+        left = t0 + timeout - time.monotonic()
+        if left <= 0:
+            p.kill()
+            p.wait()
+            m1.die("run timed out: %s\n%s" % (m1.public(" ".join(cmd)),
+                                               bytes(buf[-1500:]).decode("utf-8", "replace")))
+        r, _, _ = select.select([fd], [], [], left)
+        if not r:
+            continue
+        chunk = os.read(fd, 65536)
+        now = (time.monotonic() - t0) * 1000
+        if not chunk:
+            break
+        if t["first"] is None:
+            t["first"] = now
+        buf += chunk
+        tail = bytes(buf[-512:])  # each chunk can be a byte: don't rescan the whole console
+        try:
+            if qmp and state == 0 and b'{"QMP"' in buf:
+                p.stdin.write(b'{"execute":"qmp_capabilities"}\n')
+                p.stdin.flush()
+                state = 1
+            elif qmp and state == 1 and b'"return"' in buf:
+                t["main"] = now
+                p.stdin.write(b'{"execute":"quit"}\n')
+                p.stdin.flush()
+                state = 2
+        except BrokenPipeError:
+            break
+        if t["main"] is None and not qmp:
+            m = re.search(rb"\]: main at (\d+) us, cntvct (\d+), cntfrq (\d+)\r?\n", tail)
+            if m:
+                t["main"], main_us = now, int(m.group(1))
+                counter_us = int(m.group(2)) * 1000000 // max(int(m.group(3)), 1)
+        if t["done"] is None and re.search(rb"exited with 0\r?\n", tail):
+            t["done"] = now
+    p.wait()
+    t_exit = (time.monotonic() - t0) * 1000
+    err.seek(0)
+    qemu_err = err.read()
+    err.close()
+    if qemu_err:
+        m1.die("QEMU wrote to stderr (it would shift the times): %s\n%s" % (
+            m1.public(" ".join(cmd)), qemu_err[-1500:].decode("utf-8", "replace")))
+    if qmp:
+        ok = state == 2 and p.returncode == 0
+    else:
+        ok = p.returncode == 0 and t["main"] is not None and t["done"] is not None
+        if ok and out_size:
+            out = wbio.parse_output(os.path.join(tmp, "out.img"), out_size)
+            ok = out.status == ("exit", 0) and bytes(out.stdout).startswith(b"hello")
+    if not ok:
+        m1.die("run failed: %s\n%s" % (m1.public(" ".join(cmd)),
+                                       bytes(buf[-1500:]).decode("utf-8", "replace")))
+    return {"t_first_ms": t["first"], "t_main_ms": t["main"], "t_done_ms": t["done"],
+            "t_exit_ms": t_exit, "guest_main_us": main_us, "guest_counter_us": counter_us}
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    ap.add_argument("--runs", type=int, default=15)
+    ap.add_argument("--warmup", type=int, default=2)
+    ap.add_argument("--out")
+    ap.add_argument("--allow-tcg", action="store_true")
+    ap.add_argument("--seed", type=int)
+    a = ap.parse_args()
+    if a.runs < 2:
+        ap.error("--runs must be at least 2")
+    work = os.environ.get("WASMBOX_WORK") or os.path.join(
+        os.environ.get("XDG_CACHE_HOME") or os.path.expanduser("~/.cache"), "wasmbox", "unikernel")
+    out = os.path.join(work, "out")
+    m1.scrub(work, "$WASMBOX_WORK")
+    m1.scrub(ROOT, "$REPO")
+    if os.environ.get("RUNNER_TEMP"):
+        m1.scrub(os.environ["RUNNER_TEMP"], "$RUNNER_TEMP")
+    m1.scrub(os.path.expanduser("~"), "~")
+    kvm = os.access("/dev/kvm", os.R_OK | os.W_OK)
+    if not kvm and not a.allow_tcg:
+        m1.die("no usable /dev/kvm: numbers come from KVM hosts only (CLAUDE.md)")
+    if kvm and not shutil.which("qemu-system-aarch64"):
+        m1.die("needs the host's qemu-system-aarch64 (no Docker in the measurement)")
+    accel = "kvm" if kvm else "tcg"
+    product = os.path.join(out, "product", "wasmbox_qemu-arm64")
+    quiet = os.path.join(out, "quiet", "wasmbox_qemu-arm64")
+    hello = os.path.join(out, "hello.wasm")
+    hello_cpio = os.path.join(out, "hello.cpio")
+    for f in (product, quiet, hello, hello_cpio):
+        if not os.path.isfile(f):
+            m1.die("missing %s (unikernel/build.sh product quiet)" % f)
+
+    tmp = tempfile.mkdtemp(prefix="wasmbox-bench.")
+    m1.scrub(tmp, "$TMP")
+    try:
+        wbio.build_input(os.path.join(tmp, "in.img"), hello, ["hello.wasm"])
+        out_size = wbio.make_output(os.path.join(tmp, "out.img"), 1 << 20)
+        rootfs = os.path.join(tmp, "rootfs.cpio")
+        wbio.write_rootfs(rootfs)
+        ram = wasmbox.guest_ram_mib(MEMORY, hello)
+        tag = os.urandom(8).hex()
+
+        def cmd_for(kernel, rootfs_=rootfs):
+            c, container = wasmbox.qemu_command(accel, kernel, rootfs_, tmp, 60, tag, ram, MEMORY,
+                                                max_output=1 << 20)
+            if container and kvm:
+                m1.die("the measurement can't run QEMU in a container")
+            return append_bench(c)
+
+        base = cmd_for(product)
+        initrd = cmd_for(product, hello_cpio)
+        initrd = drop(initrd, ("-drive", None), ("-device", None), ("-drive", None),
+                      ("-device", None))
+        i = initrd.index("-append")
+        initrd[i + 1] = re.sub(r" -- .*", " -- -t %s -B 1 -m %d -o %d /hello.wasm" % (
+            tag, MEMORY, 1 << 20), initrd[i + 1])
+        padded = os.path.join(tmp, "img16m", "wasmbox_qemu-arm64")
+        os.makedirs(os.path.dirname(padded))
+        shutil.copyfile(product, padded)
+        with open(padded, "r+b") as f:
+            f.truncate(16 << 20)
+        vs = variants(base, cmd_for(quiet), cmd_for(padded), initrd, ram)
+        samples = {n: [] for n in vs}
+        freq_before = m1.cpufreq()
+        seed = a.seed if a.seed is not None else random.SystemRandom().randrange(1 << 32)
+        rng = random.Random(seed)
+        for rnd in range(a.warmup + a.runs):
+            order = list(vs)
+            rng.shuffle(order)  # no variant always follows the same one
+            for n in order:
+                cmd = vs[n][1]
+                r = run_once(cmd, tmp, 0 if n in ("no-disks", "qemu-alone") else out_size,
+                             qmp=n == "qemu-alone")
+                if rnd >= a.warmup:
+                    samples[n].append(r)
+        freq_after = m1.cpufreq()
+
+        results = {}
+        for n, (what, cmd) in vs.items():
+            res = {"what": what, "command": cmd, "runs": samples[n]}
+            for k in ("t_first_ms", "t_main_ms", "t_done_ms", "t_exit_ms", "guest_main_us",
+                      "guest_counter_us"):
+                xs = [s[k] for s in samples[n] if s[k] is not None]
+                if xs:
+                    res[k] = m1.stats(xs)
+            results[n] = res
+            print("bench: %-15s first %7.1f  main %7s  done %7s  exit %7.1f ms" % (
+                n, res["t_first_ms"]["median"],
+                "%.1f" % res["t_main_ms"]["median"] if "t_main_ms" in res else "-",
+                "%.1f" % res["t_done_ms"]["median"] if "t_done_ms" in res else "-",
+                res["t_exit_ms"]["median"]), file=sys.stderr)
+        sizes = {"product": os.path.getsize(product), "quiet": os.path.getsize(quiet),
+                 "image-16M": os.path.getsize(padded)}
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+    commit = m1.sh(["git", "-C", ROOT, "rev-parse", "HEAD"]) or os.environ.get("GITHUB_SHA")
+    now = datetime.datetime.now(datetime.timezone.utc)
+    result = m1.public({
+        "benchmark": "m2-coldstart",
+        "date": now.isoformat(timespec="seconds"),
+        "commit": commit,
+        "kvm": kvm,
+        "machine": m1.machine(),
+        "kernel": platform.release(),
+        "toolchain": {
+            "qemu": ((m1.sh(["qemu-system-aarch64", "--version"]) or "") + "\n").splitlines()[0],
+            "unikernel": m1.read(os.path.join(out, "versions.txt")),
+            "python": platform.python_version(),
+        },
+        "cpufreq": {"before": freq_before, "after": freq_after},
+        "module": {"path": "hello.wasm", "size_bytes": os.path.getsize(hello),
+                   "sha256": m1.sha256(hello)},
+        "image_bytes": sizes,
+        "guest_ram_mib": ram,
+        "seed": seed,
+        "method": METHOD,
+        "variants": results,
+    })
+    path = a.out or os.path.join(
+        ROOT, "bench", "results",
+        f"m2-coldstart-{now:%Y%m%dT%H%M%SZ}-{(commit or 'nocommit')[:12]}.json")
+    with open(path, "w") as f:
+        json.dump(result, f, indent=1)
+        f.write("\n")
+    print("bench: wrote %s" % m1.public(path), file=sys.stderr)
+
+
+if __name__ == "__main__":
+    main()

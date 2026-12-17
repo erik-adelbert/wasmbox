@@ -22,6 +22,7 @@
 #include <string.h>
 
 #include <uk/plat/config.h>
+#include <uk/plat/time.h>
 
 #include "bh_read_file.h"
 #include "platform_api_vmcore.h"
@@ -240,6 +241,16 @@ static int runs_at_instantiation(wasm_module_t module, const uint8_t *buf,
 
 int main(int argc, char *argv[])
 {
+	/* First: the guest's clocks on entering main, for -B (#43). The
+	 * monotonic clock starts at Unikraft's time init (after the heap and
+	 * IRQ setup); the virtual counter, under KVM, near the VM's creation.
+	 */
+	unsigned long long main_us = ukplat_monotonic_clock() / 1000;
+	unsigned long long cntvct, cntfrq;
+	int bench = 0; /* -B 1: print them (bench/m2_coldstart.py) */
+
+	__asm__ __volatile__("isb; mrs %0, cntvct_el0" : "=r"(cntvct));
+	__asm__ __volatile__("mrs %0, cntfrq_el0" : "=r"(cntfrq));
 	const char *tag = NULL;
 	uint32_t mem_pages = 0;
 	long fuel = -1; /* -f N: instruction limit (WAMR metering); -1 none */
@@ -274,6 +285,8 @@ int main(int argc, char *argv[])
 			tag = argv[2];
 		else if (!strcmp(argv[1], "-o"))
 			out_cap = parse_u64(argv[2], &out_bad);
+		else if (!strcmp(argv[1], "-B"))
+			bench = !strcmp(argv[2], "1");
 		else if (!strcmp(argv[1], "-T"))
 			tree_cap = parse_u64(argv[2], &tree_bad);
 		else if (!strcmp(argv[1], "-f"))
@@ -289,6 +302,9 @@ int main(int argc, char *argv[])
 		path = argv[1];
 	if (tag)
 		snprintf(pfx, sizeof(pfx), "wamr[%s]", tag);
+	if (bench)
+		printf("%s: main at %llu us, cntvct %llu, cntfrq %llu\n", pfx,
+		       main_us, cntvct, cntfrq);
 	wasi_argv[0] = (char *)path;
 
 	/*
