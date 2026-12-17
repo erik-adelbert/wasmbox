@@ -57,10 +57,12 @@ TCG, `-cpu cortex-a72`:
    on the Pi a run of hello.wasm went from 400 to 249 ms to its exit line, and M1's command
    from 437 back to 289 ms. With the banner off too (11 ms), #43 is done: the remaining time is
    mostly QEMU's own start (about 150 ms before the VM exists); see bench/README.md.
-   #44 in progress: ADR 0006 proposed, a pool of pre-booted, single-use guests. QEMU's own
-   start is most of what remains (153 of 236 ms), and only not starting QEMU per run removes it.
-   Snapshots keep that start and clone the CSPRNG state into every run. M2's bar (below M1's
-   277 ms) is already met by #43. Implementation waits for Erika's decision on the ADR.
+   #44 in progress: ADR 0006 proposed, a pool of paused, unbooted QEMUs (`-S`, then QMP `cont`
+   once the run's input is written), each used once. QEMU's own start is most of what remains
+   (182 ms to ready, of 238), and only not starting QEMU per run removes it; the guest runs no
+   code before its input exists. Snapshots keep QEMU's start and clone the CSPRNG state into
+   every run. M2's bar (below M1's 277 ms) is already met by #43. Implementation waits for
+   Erika's decision on the ADR.
    Next: baselines (#45).
 2. M1: the product build lives in `unikernel/` (#15, done): `make m1-build`/`m1-run`/`m1-test`,
    16 behaviour tests, the `unikernel` workflow (TCG, then KVM on the Pi). Paging and W^X are on,
