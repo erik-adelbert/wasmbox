@@ -27,8 +27,9 @@ MAX_STRINGS = 64 * 1024  # argv and env regions, each
 MAX_MODULE = (1 << 32) - 1
 MAX_RECORD = 1 << 30
 STATUS_RESERVE = OUT_RECORD.size + STATUS.size  # 16: the end of the disk, kept for the status
-KIND_EXIT, KIND_TRAP, KIND_REFUSED, KIND_FUEL = 1, 2, 3, 4
-KINDS = {KIND_EXIT: "exit", KIND_TRAP: "trap", KIND_REFUSED: "refused", KIND_FUEL: "fuel"}
+KIND_EXIT, KIND_TRAP, KIND_REFUSED, KIND_FUEL, KIND_OUTPUT = 1, 2, 3, 4, 5
+KINDS = {KIND_EXIT: "exit", KIND_TRAP: "trap", KIND_REFUSED: "refused", KIND_FUEL: "fuel",
+         KIND_OUTPUT: "output-limit"}
 
 
 def _up(n):

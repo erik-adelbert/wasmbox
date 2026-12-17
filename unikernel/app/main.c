@@ -13,6 +13,7 @@
  * host picks a fresh random tag per run; the module never sees it (its argv
  * is only its own path), so it cannot forge the result line.
  */
+#include <errno.h>
 #include <limits.h>
 #include <stddef.h> /* before WAMR's headers: musl then defines offsetof first */
 #include <stdint.h>
@@ -50,6 +51,23 @@ static uint32_t parse_mem_limit(const char *s)
 	    v % 65536)
 		return 0;
 	return (uint32_t)(v / 65536);
+}
+
+/* A decimal u64; sets *bad on anything else. */
+static uint64_t parse_u64(const char *s, int *bad)
+{
+	char *end;
+	unsigned long long v;
+
+	if (*s < '0' || *s > '9') {
+		*bad = 1;
+		return 0;
+	}
+	errno = 0;
+	v = strtoull(s, &end, 10);
+	if (*end || errno == ERANGE)
+		*bad = 1;
+	return v;
 }
 
 /* Fuel: 1..INT_MAX fast-interp instructions (WAMR's counter is an int). */
@@ -121,7 +139,8 @@ int main(int argc, char *argv[])
 	const char *tag = NULL;
 	uint32_t mem_pages = 0;
 	long fuel = -1; /* -f N: instruction limit (WAMR metering); -1 none */
-	int mem_bad = 0;
+	int mem_bad = 0, out_bad = 0;
+	uint64_t out_cap = UINT64_MAX; /* -o BYTES: output cap (#41) */
 	InstantiationArgs iargs;
 	wasm_memory_inst_t mem;
 	const char *path = "/hello.wasm";
@@ -143,6 +162,8 @@ int main(int argc, char *argv[])
 	while (argc > 2 && argv[1][0] == '-') {
 		if (!strcmp(argv[1], "-t"))
 			tag = argv[2];
+		else if (!strcmp(argv[1], "-o"))
+			out_cap = parse_u64(argv[2], &out_bad);
 		else if (!strcmp(argv[1], "-f"))
 			fuel = parse_fuel(argv[2]);
 		else if (!strcmp(argv[1], "-m"))
@@ -186,6 +207,12 @@ int main(int argc, char *argv[])
 		runio_status(RUNIO_KIND_REFUSED, 0);
 		return 1;
 	}
+	if (out_bad) {
+		fprintf(stderr, "%s: bad -o: a byte count\n", pfx);
+		runio_status(RUNIO_KIND_REFUSED, 0);
+		return 1;
+	}
+	runio_set_out_cap(out_cap);
 	if (!fuel) {
 		fprintf(stderr, "%s: bad -f: 1..%d instructions\n", pfx,
 			INT_MAX);
@@ -251,8 +278,18 @@ int main(int argc, char *argv[])
 	inst = wasm_runtime_instantiate_ex(module, &iargs, err, sizeof(err));
 	if (!inst) {
 		fprintf(stderr, "%s: instantiate: %s\n", pfx, err);
-		runio_status(RUNIO_KIND_REFUSED, 0);
+		runio_status(runio_output_over() ? RUNIO_KIND_OUTPUT
+						 : RUNIO_KIND_REFUSED,
+			     0);
 		goto out_module;
+	}
+	/* Code run at instantiation (a start section, _initialize) can write
+	 * past the cap before the stop below is in place: stop here. */
+	if (runio_output_over()) {
+		fprintf(stderr, "%s: %s at instantiation\n", pfx,
+			RUNIO_OUTPUT_LIMIT);
+		runio_status(RUNIO_KIND_OUTPUT, 0);
+		goto out_inst;
 	}
 	/*
 	 * WAMR keeps the module's initial size when it is over the limit (with
@@ -279,6 +316,8 @@ int main(int argc, char *argv[])
 			goto out_inst;
 		}
 	}
+	if (disks == 0)
+		runio_stop_on_overflow(inst);
 	if (!wasm_runtime_lookup_function(inst, "_start")) {
 		fprintf(stderr, "%s: the module has no _start\n", pfx);
 		runio_status(RUNIO_KIND_REFUSED, 0);
@@ -307,11 +346,15 @@ int main(int argc, char *argv[])
 		fprintf(stderr, "%s: %s\n", pfx, exc);
 		/* Exact: other exception texts can carry module-chosen
 		 * names (an unlinked import's, say). */
-		runio_status(exc && !strcmp(exc, "Exception: instruction "
-						 "limit exceeded")
-				 ? RUNIO_KIND_FUEL
-				 : RUNIO_KIND_TRAP,
-			     0);
+		int kind = RUNIO_KIND_TRAP;
+
+		/* The cap is our own flag, not the text: it can't be faked. */
+		if (runio_output_over())
+			kind = RUNIO_KIND_OUTPUT;
+		else if (exc &&
+			 !strcmp(exc, "Exception: instruction limit exceeded"))
+			kind = RUNIO_KIND_FUEL;
+		runio_status(kind, 0);
 		goto out_inst;
 	}
 	{

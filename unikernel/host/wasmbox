@@ -22,7 +22,8 @@ Usage: wasmbox run [options] MODULE.wasm [ARG...]
                        With the host's QEMU on Linux, polled every 20 ms; on macOS and in the
                        build-image container, whole seconds (the kernel's RLIMIT_CPU).
   --max-output BYTES   cap on the guest's output log: stdout + stderr, plus 8 bytes of framing
-                       per write (default 1 MiB); at most BYTES of output are returned
+                       per write (default 1 MiB). A write past it keeps what fits and stops
+                       the module: status output-limit (124), truncated output returned.
   --json FILE          write the result as JSON ('-' = stderr)
   --console FILE       save the guest's console log
   --accel kvm|tcg      default: kvm if /dev/kvm is usable, else tcg ($WASMBOX_ACCEL overrides)
@@ -32,11 +33,12 @@ Usage: wasmbox run [options] MODULE.wasm [ARG...]
 The module's stdout and stderr go to this process's stdout and stderr, as written by the module
 (up to the cap). Exit status:
   the module's exit code (0..255; larger codes give 255) when it exited;
-  124 a limit stopped it (timeout, cpu-limit, fuel); 125 trap, or the guest stopped without a
-  status (crash);
+  124 a limit stopped it (timeout, cpu-limit, fuel, output-limit);
+  125 trap, or the guest stopped without a status (crash);
   126 WasmBox refused the module or the run failed on the host.
 The JSON result tells these apart exactly: status is one of exit, trap, refused, crash,
-timeout, cpu-limit, fuel, host-error. Codes 124-126 from the module itself are only distinguishable there.
+timeout, cpu-limit, fuel, output-limit, host-error. Codes 124-126 from the module itself are
+only distinguishable there.
 
 QEMU: qemu-system-aarch64 on the host if present, else the pinned build image (tcg only).
 Python standard library only.
@@ -157,7 +159,7 @@ def host_ram_mib():
 
 
 def qemu_command(accel, kernel, rootfs, tmp, timeout, tag, ram_mib, memory, fuel=None,
-                 cpu_limit=None):
+                 cpu_limit=None, max_output=0):
     """The QEMU command (a list) and the container name, if it runs in one."""
     if accel == "kvm":
         machine = ["-machine", "virt,gic-version=host", "-accel", "kvm", "-cpu", "host"]
@@ -174,8 +176,8 @@ def qemu_command(accel, kernel, rootfs, tmp, timeout, tag, ram_mib, memory, fuel
             "-device", "virtio-blk-device,drive=in,discard=off,write-zeroes=off",
             "-drive", "file=%s/out.img,if=none,id=out,format=raw" % d,
             "-device", "virtio-blk-device,drive=out,discard=off,write-zeroes=off",
-            "-append", "wasmbox %s -- -t %s -m %d%s" % (
-                fstab, tag, memory, " -f %d" % fuel if fuel else "")]
+            "-append", "wasmbox %s -- -t %s -m %d -o %d%s" % (
+                fstab, tag, memory, max_output, " -f %d" % fuel if fuel else "")]
 
     if shutil.which("qemu-system-aarch64"):
         return ["qemu-system-aarch64"] + args(kernel, rootfs, tmp), None
@@ -297,7 +299,8 @@ def run(opts, module, argv):
         result.update(memory=opts.memory, guest_ram_mib=ram,
                       kernel=os.path.basename(os.path.dirname(opts.kernel)))
         cmd, container = qemu_command(opts.accel, opts.kernel, rootfs, tmp, opts.timeout, tag,
-                                      ram, opts.memory, opts.fuel, opts.cpu_ms)
+                                      ram, opts.memory, opts.fuel, opts.cpu_ms,
+                                      opts.max_output)
         console = Console(opts.console, tag)
         start = time.monotonic()
         def limit_cpu():  # host QEMU: the kernel's backstop, whole seconds (SIGXCPU)
@@ -327,6 +330,10 @@ def run(opts, module, argv):
                 else ru.ru_maxrss
             result["qemu_cpu_ms"] = int((ru.ru_utime + ru.ru_stime) * 1000)
         out = wbio.parse_output(os.path.join(tmp, "out.img"), out_size)
+        # This process's own peak RSS (KiB on Linux): bounded by the output disk, not by what
+        # the module tried to write (#41).
+        own = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+        result["host_peak_rss_kib"] = own // 1024 if sys.platform == "darwin" else own
         if opts.input_disk:
             with open(opts.input_disk, "rb") as a, open(os.path.join(tmp, "in.img"), "rb") as b:
                 result["input_disk_unchanged"] = a.read() == b.read()
@@ -368,6 +375,7 @@ def exit_status(result):
         c = result["code"]
         return c if 0 <= c <= 255 else 255
     return {"timeout": EXIT_TIMEOUT, "fuel": EXIT_TIMEOUT, "cpu-limit": EXIT_TIMEOUT,
+            "output-limit": EXIT_TIMEOUT,
             "trap": EXIT_CRASH,
             "crash": EXIT_CRASH}.get(s, EXIT_HOST)
 

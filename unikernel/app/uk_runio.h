@@ -12,6 +12,11 @@
 #define RUNIO_KIND_TRAP 2
 #define RUNIO_KIND_REFUSED 3
 #define RUNIO_KIND_FUEL 4
+#define RUNIO_KIND_OUTPUT 5
+
+/* The exception that stops a module at the output cap, as WAMR reports it
+ * (wasm_runtime_get_exception adds the "Exception: " prefix). */
+#define RUNIO_OUTPUT_LIMIT "output limit exceeded"
 
 struct runio {
 	char **argv; /* argv[0] first, NULL-terminated, argc entries */
@@ -36,5 +41,22 @@ int runio_init(struct runio *r, char *err, size_t errlen);
  * call once; does nothing when no output disk was found.
  */
 void runio_status(int kind, uint32_t code);
+
+/*
+ * From now on, a write past the output cap stops this module instance
+ * (a wasm_module_inst_t): its output up to the cap is kept, and the run ends
+ * with exception RUNIO_OUTPUT_LIMIT (#41).
+ */
+void runio_stop_on_overflow(void *inst);
+
+/* Nonzero once a write has crossed the output cap, whoever wrote it (code
+ * run at instantiation included): the run's status is then output-limit. */
+int runio_output_over(void);
+
+/*
+ * The output cap in bytes of log records (headers included), as the host
+ * asked for it: the disk's room past it is not used. Default: the disk.
+ */
+void runio_set_out_cap(uint64_t cap);
 
 #endif /* WASMBOX_UK_RUNIO_H */

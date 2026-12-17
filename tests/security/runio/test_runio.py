@@ -71,9 +71,10 @@ def name(t):
     return leb(len(t)) + t.encode()
 
 
-def module(path, writes=(), code=0, pages=1, max_pages=None, grow=False):
+def module(path, writes=(), code=0, pages=1, max_pages=None, grow=False, start=False):
     """A WASI module: memory.grow(0) if grow, each (fd, bytes) in writes is one fd_write, then
-    proc_exit(code). Without memory.grow, WAMR folds the initial pages into one big page."""
+    proc_exit(code). Without memory.grow, WAMR folds the initial pages into one big page.
+    With start=True the same function is also the start section (it runs at instantiation)."""
     segs, body, at = [], bytearray(b"\x41\x00\x40\x00\x1a" if grow else b""), 64
     for fd, payload in writes:  # an iovec at `at`, its bytes right after; nwritten at 0
         buf = at + 8
@@ -90,6 +91,7 @@ def module(path, writes=(), code=0, pages=1, max_pages=None, grow=False):
     mod = (b"\0asm\1\0\0\0" + sec(1, vec(types)) + sec(2, vec(imports)) + sec(3, vec([b"\x02"]))
            + sec(5, vec([limits]))
            + sec(7, vec([name("_start") + b"\x00\x02", name("memory") + b"\x02\x00"]))
+           + (sec(8, leb(2)) if start else b"")
            + sec(10, vec([leb(len(func)) + func]))
            + sec(11, vec([b"\x00\x41" + sleb(a) + b"\x0b" + leb(len(s)) + s for a, s in segs])))
     with open(path, "wb") as f:
@@ -221,8 +223,26 @@ check("output: status-shaped bytes in stdout and stderr stay data; the real exit
       r["status"] == "exit" and r["code"] == 5 and p.stdout == fake + b"\0" * 600 and
       p.stderr.startswith(fake), (r, p.stdout[:40]))
 p, r = run(forge, "--max-output", "20")
-check("output: forged records at the cap stay data, truncated, exit 5",
-      r["status"] == "exit" and r["code"] == 5 and r["truncated"] and len(p.stdout) <= 20, r)
+# Since #41 a write past the cap stops the module: the forged status still doesn't count, the
+# run ends output-limit (124), and what is returned is a prefix of the forged bytes (data).
+check("output: forged records at the cap stay data; the module is stopped (output-limit)",
+      r["status"] == "output-limit" and p.returncode == 124 and r["truncated"] and
+      len(p.stdout) <= 12 and fake.startswith(p.stdout), (p.stdout, r))
+
+flood = module(os.path.join(SCRATCH, "flood.wasm"), [(1, b"x" * 3000)] * 3, code=0)
+p, r = run(flood, "--max-output", "4096")
+# Status output-limit, not exit: the proc_exit(0) after the writes never runs (code is the
+# status record's, 0 for every kind but exit, io-format.md).
+check("output: a module writing past the cap is stopped there; its exit 0 never happens",
+      r["status"] == "output-limit" and p.returncode == 124 and
+      p.stdout == b"x" * 4080, (len(p.stdout), r))
+
+early = module(os.path.join(SCRATCH, "early-flood.wasm"), [(1, b"x" * 3000)] * 3, code=0,
+               start=True)
+p, r = run(early, "--max-output", "4096")
+check("output: a flood from the start section (before _start) is stopped there too",
+      r["status"] == "output-limit" and p.returncode == 124 and
+      p.stdout == b"x" * 4080, (len(p.stdout), r))
 
 # --- memory limit (#39) ---------------------------------------------------------------------
 for grow in (True, False):

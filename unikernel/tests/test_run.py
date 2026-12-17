@@ -105,13 +105,20 @@ p, r = run("loop.wasm", flags=["--timeout", "8"])
 check("timeout: 124, status timeout", p.returncode == 124 and r["status"] == "timeout", r)
 
 p, r = run("io_flood.wasm", "100000", flags=["--max-output", "1000"])
-check("output cap: stdout trimmed, truncated", len(p.stdout) <= 1000 and r["truncated"] and
-      r["status"] == "exit" and set(p.stdout) <= {ord("A")}, (len(p.stdout), r))
+# #41: a write past the cap keeps what fits (cap - 8 header bytes here) and stops the module.
+check("output cap: a stdout flood keeps cap - 8 bytes and stops (output-limit, 124)",
+      p.stdout == b"A" * 992 and r["truncated"] and r["status"] == "output-limit" and
+      p.returncode == 124, (len(p.stdout), r))
 
 p, r = run("io_flood.wasm", "3000", "both", flags=["--max-output", "4096"])
-check("output cap: shared by stdout and stderr", len(p.stdout) + len(p.stderr) == 4096 and
-      r["truncated"] and len(p.stdout) == 3000 and set(p.stderr) == {ord("B")},
-      (len(p.stdout), len(p.stderr), r))
+# 3000 + 8, then the stderr flood gets 4096 - 3008 - 8 = 1080 bytes.
+check("output cap: shared by stdout and stderr, exactly to the byte",
+      p.stdout == b"A" * 3000 and r["stderr_bytes"] == 1080 and
+      p.stderr.startswith(b"B" * 1080 + b"wasmbox: output-limit") and
+      r["status"] == "output-limit", (len(p.stdout), len(p.stderr), r))
+p, r = run("io_writes.wasm", "2:5000", flags=["--max-output", "1000"])
+check("output cap: a stderr flood alone stops too", r["status"] == "output-limit" and
+      r["stderr_bytes"] == 992 and p.stdout == b"", r)
 
 # Small writes across sector boundaries, both streams: every byte in order.
 sizes = [1, 7, 504, 505, 1, 511, 512, 513, 3, 1500, 2, 2000]
@@ -124,11 +131,11 @@ for i, n in enumerate(sizes):
 check("small writes across sectors, both streams", p.stdout == want[1] and p.stderr == want[2]
       and r["status"] == "exit" and not r["truncated"], (len(p.stdout), len(p.stderr), r))
 
-# The disk for --max-output 1008 is 1024 bytes, its log cap 1008: after a 995-byte write
-# (a 1003-byte record) 5 bytes remain, too few for any record: the next write is dropped.
+# Cap 1008: after a 995-byte write (a 1003-byte record) 5 bytes remain, too few for any
+# record: the next write is dropped whole, and the module stops.
 p, r = run("io_writes.wasm", "1:995", "1:3", flags=["--max-output", "1008"])
-check("under 9 bytes left: next write dropped, truncated", p.stdout == letters(0, 995) and
-      r["truncated"] and r["status"] == "exit", (len(p.stdout), r))
+check("under 9 bytes left: next write dropped, output-limit", p.stdout == letters(0, 995) and
+      r["truncated"] and r["status"] == "output-limit", (len(p.stdout), r))
 
 p, r = run("io_spin.wasm", flags=["--timeout", "8"])
 check("timeout keeps the output written before it", p.returncode == 124 and
@@ -154,8 +161,41 @@ check("missing module: host-error, 126", p.returncode == 126 and b'"host-error"'
       p.stderr[-300:])
 
 p, r = run("io_flood.wasm", "1000", flags=["--max-output", "1008"])
-check("output just under the cap: not truncated", len(p.stdout) == 1000 and
-      not r["truncated"], (len(p.stdout), r))
+check("output exactly at the cap (1000 + 8 = 1008): exit 0, not truncated",
+      p.stdout == b"A" * 1000 and not r["truncated"] and r["status"] == "exit", (len(p.stdout), r))
+p, r = run("io_flood.wasm", "999", flags=["--max-output", "1008"])
+check("output just under the cap: exit 0, not truncated", len(p.stdout) == 999 and
+      not r["truncated"] and r["status"] == "exit", (len(p.stdout), r))
+p, r = run("io_flood.wasm", "1001", flags=["--max-output", "1008"])
+check("output one byte over the cap: output-limit, the 1000 that fit returned",
+      p.stdout == b"A" * 1000 and r["truncated"] and r["status"] == "output-limit", r)
+
+# #41: the wall clock covers sleeping, not just computing.
+p, r = run("io_sleep.wasm", "30", flags=["--timeout", "5"])
+check("timeout: a module sleeping past the deadline (timeout, 124), output kept",
+      r["status"] == "timeout" and p.returncode == 124 and p.stdout == b"io_sleep: 30 s\n" and
+      r["seconds"] < 15, (p.stdout, r))
+p, r = run("io_sleep.wasm", "1", flags=["--timeout", "60"])
+check("timeout: a short sleep within the deadline exits", r["status"] == "exit" and
+      b"slept" in p.stdout, (p.stdout, r))
+
+# #41: host memory follows the cap, not what the module tries to write. Control first: the
+# measure must see output it holds (a 32 MiB cap, filled), else the comparison proves nothing.
+MiB = 1 << 20  # io_flood writes 4 KiB at a time: 8 bytes of header each
+p, small = run("io_flood.wasm", str(MiB // 4), flags=["--max-output", str(MiB)])
+p, big = run("io_flood.wasm", str(256 * MiB), flags=["--max-output", str(MiB)])
+p, held = run("io_flood.wasm", str(24 * MiB), flags=["--max-output", str(32 * MiB)])
+rss = [x.get("host_peak_rss_kib", 0) for x in (small, big, held)]
+check("output: control: wasmbox's peak RSS grows with output it holds (24 MiB)",
+      held["status"] == "exit" and held["stdout_bytes"] == 24 * MiB and
+      rss[2] - rss[0] > 16 * 1024, (rss, held["status"]))
+check("output: a 256 MiB flood at a 1 MiB cap costs wasmbox no more than the cap",
+      small["status"] == "exit" and big["status"] == "output-limit" and
+      MiB - 4096 < big["stdout_bytes"] < MiB and abs(rss[1] - rss[0]) < 2048,
+      (rss, big["status"], big["stdout_bytes"]))
+if "qemu_peak_rss_kib" in big:  # host QEMU (Linux) only
+    q = [small["qemu_peak_rss_kib"], big["qemu_peak_rss_kib"]]
+    check("output: QEMU's peak RSS is the same for both", abs(q[1] - q[0]) < 8192, q)
 
 # --- #39: per-run memory limit ---------------------------------------------------------
 MiB = 1 << 20
