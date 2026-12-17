@@ -24,6 +24,7 @@ import random
 import re
 import select
 import shutil
+import socket
 import statistics
 import subprocess
 import sys
@@ -63,6 +64,17 @@ METHOD = {
     "t_done_ms": "Spawn to the end of the 'exited with 0' line: the module ran and its status "
                  "record is written.",
     "t_exit_ms": "Spawn to QEMU's exit (waitpid): adds the guest's shutdown and QEMU's teardown.",
+    "paused": "ADR 0006's pooled run, not a one-change variant. QEMU is spawned with -S and "
+              "QMP on a unix socket, so the machine is built and the kernel loaded but no "
+              "guest code has run. Once QMP is ready (t_ready_ms, from spawn: the pool's refill "
+              "time, not part of the run), the clock restarts: the run's input is written in "
+              "place into the slot's fixed-size in.img (header version 2, with its own tag, "
+              "which the console must show), QMP cont is sent and its reply awaited, and every "
+              "other time is from that restart. Compare its t_done_ms with base's. Left out: "
+              "the client-to-pool handoff (ADR 0006's socket); a slot that waited paused for "
+              "long (colder caches). Guest RAM is sized for hello, as base's; a real slot is "
+              "sized before it knows the module, usually larger (see ram-1G). The console is "
+              "read from after cont's reply, so first and main can lag by under 1 ms.",
     "qemu-alone": "The base machine and devices with -S (no guest code runs) and -qmp stdio. "
                   "t_first_ms is the QMP greeting, which QEMU sends before it builds the board; "
                   "t_main_ms is the reply to qmp_capabilities, which comes from the main loop, "
@@ -95,7 +107,8 @@ def append_bench(cmd):
 
 
 def variants(base_cmd, padded_cmd, initrd_cmd, ram):
-    """name: (what, command). Each differs from base in one thing."""
+    """name: (what, command). Each differs from base in one thing. (main adds `paused`, which
+    doesn't: see METHOD.)"""
     m = base_cmd[base_cmd.index("-machine") + 1]
     q = base_cmd.index("qemu-system-aarch64")
     v = {
@@ -123,10 +136,65 @@ def variants(base_cmd, padded_cmd, initrd_cmd, ram):
     return v
 
 
-def run_once(cmd, tmp, out_size, qmp=False, timeout=60):
-    """One run: times in ms from spawn, the guest's main_us, and whether it succeeded."""
+SLOT_IN = 1 << 20  # a paused slot's in.img: fixed when QEMU starts (ADR 0004, 0006)
+
+
+class QmpError(Exception):
+    pass
+
+
+def qmp_ready(path, p, deadline):
+    """Connect to a paused QEMU's QMP socket and negotiate. Returns the socket."""
+    while True:
+        if p.poll() is not None:
+            raise QmpError("QEMU exited before its QMP socket was ready")
+        if time.monotonic() > deadline:
+            raise QmpError("QMP not ready in time")
+        try:
+            s = socket.socket(socket.AF_UNIX)
+            s.connect(path)
+            break
+        except (FileNotFoundError, ConnectionRefusedError):  # not bound, or not listening yet
+            s.close()
+            time.sleep(0.001)
+    qmp_until(s, b'{"QMP"', deadline)
+    s.sendall(b'{"execute":"qmp_capabilities"}\n')
+    qmp_until(s, b'"return"', deadline)
+    return s
+
+
+def qmp_until(s, mark, deadline):
+    """Read until mark; an error reply, a closed socket or the deadline raise QmpError."""
+    buf = b""
+    while mark not in buf:
+        if b'"error"' in buf:
+            raise QmpError("QMP error: %s" % buf[-300:].decode("utf-8", "replace"))
+        left = deadline - time.monotonic()
+        if left <= 0:
+            raise QmpError("QMP: no %r in time" % mark)
+        s.settimeout(left)
+        try:
+            b = s.recv(4096)
+        except socket.timeout:
+            raise QmpError("QMP: no %r in time" % mark)
+        if not b:
+            raise QmpError("QMP closed before %r" % mark)
+        buf += b
+    return buf
+
+
+def run_once(cmd, tmp, out_size, qmp=False, timeout=60, paused=None):
+    """One run: times in ms from spawn, the guest's main_us, and whether it succeeded.
+    paused: (QMP socket path on the host, a function writing the run's input, the run's tag):
+    the times are then from the start of that write, t_ready_ms is spawn to QMP ready, and the
+    console must show the run's tag (the guest took its parameters from the header)."""
     if out_size:
         wbio.make_output(os.path.join(tmp, "out.img"), out_size - wbio.STATUS_RESERVE)
+    if paused:
+        with open(os.path.join(tmp, "in.img"), "wb") as f:  # a fresh, zeroed slot disk
+            f.truncate(SLOT_IN)
+        if os.path.exists(paused[0]):
+            os.unlink(paused[0])
     if cmd[0] == "docker":  # --allow-tcg checks only: no fixed name (the last one may still
         cmd = drop(cmd, ("--name", None))  # be going away), and QMP needs stdin through
         if qmp:
@@ -139,6 +207,22 @@ def run_once(cmd, tmp, out_size, qmp=False, timeout=60):
     err = tempfile.TemporaryFile()
     p = subprocess.Popen(cmd, stdin=subprocess.PIPE if qmp else subprocess.DEVNULL,
                          stdout=subprocess.PIPE, stderr=err)
+    t_ready = None
+    if paused:
+        try:
+            q = qmp_ready(paused[0], p, t0 + timeout)
+            t_ready = (time.monotonic() - t0) * 1000
+            t0 = time.monotonic()  # the run starts: write its input, then cont
+            paused[1]()
+            q.sendall(b'{"execute":"cont"}\n')
+            qmp_until(q, b'"return"', t0 + timeout)
+            q.close()
+        except BaseException as e:  # never leave a paused QEMU behind (the Pi runner)
+            p.kill()
+            p.wait()
+            err.seek(0)
+            m1.die("paused run failed: %s\nQEMU stderr: %s" % (
+                e, err.read()[-1500:].decode("utf-8", "replace")))
     buf = bytearray()
     t = {"first": None, "main": None, "done": None}
     main_us = counter_us = None
@@ -161,7 +245,8 @@ def run_once(cmd, tmp, out_size, qmp=False, timeout=60):
         if t["first"] is None:
             t["first"] = now
         buf += chunk
-        tail = bytes(buf[-512:])  # each chunk can be a byte: don't rescan the whole console
+        # Each chunk can be one byte: scan only the new bytes and the 512 before them.
+        tail = bytes(buf[-(len(chunk) + 512):])
         try:
             if qmp and state == 0 and b'{"QMP"' in buf:
                 p.stdin.write(b'{"execute":"qmp_capabilities"}\n')
@@ -193,6 +278,8 @@ def run_once(cmd, tmp, out_size, qmp=False, timeout=60):
         ok = state == 2 and p.returncode == 0
     else:
         ok = p.returncode == 0 and t["main"] is not None and t["done"] is not None
+        if ok and paused:
+            ok = ("wamr[%s]:" % paused[2]).encode() in buf
         if ok and out_size:
             out = wbio.parse_output(os.path.join(tmp, "out.img"), out_size)
             ok = out.status == ("exit", 0) and bytes(out.stdout).startswith(b"hello")
@@ -200,7 +287,8 @@ def run_once(cmd, tmp, out_size, qmp=False, timeout=60):
         m1.die("run failed: %s\n%s" % (m1.public(" ".join(cmd)),
                                        bytes(buf[-1500:]).decode("utf-8", "replace")))
     return {"t_first_ms": t["first"], "t_main_ms": t["main"], "t_done_ms": t["done"],
-            "t_exit_ms": t_exit, "guest_main_us": main_us, "guest_counter_us": counter_us}
+            "t_exit_ms": t_exit, "guest_main_us": main_us, "guest_counter_us": counter_us,
+            "t_ready_ms": t_ready}
 
 
 def main():
@@ -244,8 +332,8 @@ def main():
         ram = wasmbox.guest_ram_mib(MEMORY, hello)
         tag = os.urandom(8).hex()
 
-        def cmd_for(kernel, rootfs_=rootfs):
-            c, container = wasmbox.qemu_command(accel, kernel, rootfs_, tmp, 60, tag, ram, MEMORY,
+        def cmd_for(kernel, rootfs_=rootfs, d=tmp):
+            c, container = wasmbox.qemu_command(accel, kernel, rootfs_, d, 60, tag, ram, MEMORY,
                                                 max_output=1 << 20)
             if container and kvm:
                 m1.die("the measurement can't run QEMU in a container")
@@ -264,6 +352,22 @@ def main():
         with open(padded, "r+b") as f:
             f.truncate(16 << 20)
         vs = variants(base, cmd_for(padded), initrd, ram)
+        # ADR 0006's pooled run: its own slot directory and disks, QMP on a socket there.
+        slot = os.path.join(tmp, "slot")
+        os.mkdir(slot, 0o700)
+        slot_out = wbio.make_output(os.path.join(slot, "out.img"), 1 << 20)
+        sock = os.path.join(slot, "qmp.sock")
+        pcmd = cmd_for(product, d=slot)
+        pcmd += ["-S", "-qmp", "unix:%s,server=on,wait=off" % (
+            "/d/qmp.sock" if pcmd[0] == "docker" else sock)]
+        run_tag = os.urandom(8).hex()
+
+        def write_slot():
+            wbio.build_input(os.path.join(slot, "in.img"), hello, ["hello.wasm"],
+                             params=wbio.pack_params(run_tag, MEMORY, 1 << 20), size=SLOT_IN)
+
+        vs["paused"] = ("ADR 0006: a paused, pre-built QEMU; the run writes its input, then cont",
+                        pcmd)
         samples = {n: [] for n in vs}
         freq_before = m1.cpufreq()
         seed = a.seed if a.seed is not None else random.SystemRandom().randrange(1 << 32)
@@ -273,8 +377,11 @@ def main():
             rng.shuffle(order)  # no variant always follows the same one
             for n in order:
                 cmd = vs[n][1]
-                r = run_once(cmd, tmp, 0 if n in ("no-disks", "qemu-alone") else out_size,
-                             qmp=n == "qemu-alone")
+                if n == "paused":
+                    r = run_once(cmd, slot, slot_out, paused=(sock, write_slot, run_tag))
+                else:
+                    r = run_once(cmd, tmp, 0 if n in ("no-disks", "qemu-alone") else out_size,
+                                 qmp=n == "qemu-alone")
                 if rnd >= a.warmup:
                     samples[n].append(r)
         freq_after = m1.cpufreq()
@@ -283,16 +390,18 @@ def main():
         for n, (what, cmd) in vs.items():
             res = {"what": what, "command": cmd, "runs": samples[n]}
             for k in ("t_first_ms", "t_main_ms", "t_done_ms", "t_exit_ms", "guest_main_us",
-                      "guest_counter_us"):
+                      "guest_counter_us", "t_ready_ms"):
                 xs = [s[k] for s in samples[n] if s[k] is not None]
                 if xs:
                     res[k] = m1.stats(xs)
             results[n] = res
-            print("bench: %-15s first %7.1f  main %7s  done %7s  exit %7.1f ms" % (
+            print("bench: %-15s first %7.1f  main %7s  done %7s  exit %7.1f ms%s" % (
                 n, res["t_first_ms"]["median"],
                 "%.1f" % res["t_main_ms"]["median"] if "t_main_ms" in res else "-",
                 "%.1f" % res["t_done_ms"]["median"] if "t_done_ms" in res else "-",
-                res["t_exit_ms"]["median"]), file=sys.stderr)
+                res["t_exit_ms"]["median"],
+                "  (from cont; ready %.1f ms after spawn)" % res["t_ready_ms"]["median"]
+                if "t_ready_ms" in res else ""), file=sys.stderr)
         sizes = {"product": os.path.getsize(product),
                  "image-16M": os.path.getsize(padded)}
     finally:

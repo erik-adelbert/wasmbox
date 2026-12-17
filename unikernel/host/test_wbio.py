@@ -164,6 +164,95 @@ class InputDisk(Tmp):
             with self.subTest(**{k: v}), self.assertRaises(ValueError):
                 wbio.pack_params(**dict(self.PARAMS, **{k: v}))
 
+    def test_in_place_into_a_fixed_disk(self):  # a pooled slot's in.img (ADR 0006)
+        p = self.path("slot.img")
+        with open(p, "wb") as f:
+            f.truncate(64 * 1024)
+        mod = self.module(b"\0asm\1\0\0\0")
+        n = wbio.build_input(p, mod, ["m.wasm", "x"], ["A=1"], io.BytesIO(b"in"),
+                             params=wbio.pack_params(**self.PARAMS), size=64 * 1024)
+        self.assertEqual(n, 64 * 1024)
+        with open(p, "rb") as f:
+            data = f.read()
+        self.assertEqual(len(data), 64 * 1024)
+        r = wbio.check_input(data)
+        self.assertEqual(self.region(data, r, wbio.STDIN), b"in")
+        self.assertEqual(self.region(data, r, wbio.ARGV), b"m.wasm\0x\0")
+
+    def test_in_place_never_grows_the_disk(self):
+        mod = self.module(b"\0asm\1\0\0\0")
+        big = self.module(b"\0asm\1\0\0\0" + bytes(8192))
+        for label, kw in (("stdin", dict(stdin=io.BytesIO(b"s" * 5000))),
+                          ("module", dict(module=big)),
+                          ("argv", dict(argv=["m", "a" * 5000]))):
+            with self.subTest(label):
+                p = self.path("small.img")
+                with open(p, "wb") as f:
+                    f.truncate(4096)
+                with self.assertRaisesRegex(ValueError, "more than the disk"):
+                    wbio.build_input(p, kw.get("module", mod), kw.get("argv", ["m"]),
+                                     stdin=kw.get("stdin"), size=4096)
+                self.assertEqual(os.path.getsize(p), 4096)
+        p = self.path("odd.img")
+        with open(p, "wb") as f:
+            f.truncate(4096)
+        with self.assertRaisesRegex(ValueError, "not 8192 bytes"):
+            wbio.build_input(p, mod, ["m"], size=8192)
+
+    def fixed(self, name, size, fill=b"\0"):
+        p = self.path(name)
+        with open(p, "wb") as f:
+            f.write(fill * size)
+        return p
+
+    def test_in_place_more_overflows(self):
+        mod = self.module(b"\0asm\1\0\0\0")
+        for label, kw in (("env", dict(env=["A=" + "e" * 5000])),
+                          ("tree", dict(tree=b"t" * 5000))):
+            with self.subTest(label):
+                p = self.fixed("ov.img", 4096)
+                with self.assertRaisesRegex(ValueError, "more than the disk"):
+                    wbio.build_input(p, mod, ["m"], size=4096, **kw)
+                self.assertEqual(os.path.getsize(p), 4096)
+        p = self.fixed("thousand.img", 1000)
+        with self.assertRaisesRegex(ValueError, "not 1000 bytes"):
+            wbio.build_input(p, mod, ["m"], size=1000)
+
+    def test_in_place_exact_fit_and_zero_past_the_regions(self):
+        mod = self.module(b"\0asm\1\0\0\0")  # 8 bytes
+        # header sector, argv "m\0" (one sector), env empty, stdin empty, the module: 3 sectors
+        p = self.fixed("exact.img", 1536)
+        wbio.build_input(p, mod, ["m"], size=1536)
+        with open(p, "rb") as f:
+            data = f.read()
+        r = wbio.check_input(data)
+        end = max(o + n for o, n in r.values())
+        self.assertEqual(end, 1024 + 8)
+        self.assertFalse(any(data[end:]))
+        with self.assertRaisesRegex(ValueError, "more than the disk"):
+            wbio.build_input(self.fixed("short.img", 1024), mod, ["m"], size=1024)
+
+    def test_in_place_refuses_before_writing(self):
+        mod = self.module(b"\0asm\1\0\0\0")
+        for label, kw in (("params", dict(params=b"x" * 5)),
+                          ("tree", dict(tree=_Huge(wbio.MAX_TREE + 1)))):
+            with self.subTest(label):
+                p = self.fixed("untouched.img", 8192)
+                with self.assertRaises(ValueError):
+                    wbio.build_input(p, mod, ["m"], size=8192, **kw)
+                with open(p, "rb") as f:
+                    self.assertFalse(any(f.read()))
+
+    def test_in_place_over_a_stale_v2_header(self):  # the whole sector is rewritten
+        mod = self.module(b"\0asm\1\0\0\0")
+        p = self.fixed("stale.img", 8192)
+        wbio.build_input(p, mod, ["m"], params=wbio.pack_params(**self.PARAMS), size=8192)
+        wbio.build_input(p, mod, ["m"], size=8192)
+        with open(p, "rb") as f:
+            data = f.read()
+        wbio.check_input(data)
+        self.assertEqual(struct.unpack_from("<I", data, 8)[0], wbio.IN_VERSION)
+
     def test_validator_rejects_each_broken_param(self):
         good, _ = self.build(params=wbio.pack_params(**self.PARAMS))
         at = wbio.IN_PARAMS_AT
@@ -190,6 +279,17 @@ class InputDisk(Tmp):
         b[at] = ord("a")
         with self.assertRaisesRegex(ValueError, 'reserved header'):
             wbio.check_input(bytes(b))
+
+
+class _Huge:
+    """Stands in for a region larger than a limit without allocating it: only its length is
+    read before build_input refuses it."""
+
+    def __init__(self, n):
+        self.n = n
+
+    def __len__(self):
+        return self.n
 
 
 class Rootfs(Tmp):
