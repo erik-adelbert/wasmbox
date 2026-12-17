@@ -56,6 +56,24 @@ Runs use two virtio-blk disks (ADR 0004), specified in `io-format.md`:
 - Tests: `host/test_wbio.py` (format, 24 unit tests) and `tests/test_run.py` (end-to-end
   runs), both from `run-tests.sh`.
 
+## WASI surface (ADR 0007, #42)
+
+The guest checks a module's imports when it loads it, and refuses (status `refused`, naming the
+import) anything outside this list. Tests: `tests/security/wasi/test_wasi.py`, one run per
+refused function.
+
+| Functions | Status | Why |
+|---|---|---|
+| `args_*`, `environ_*`, `clock_*`, `random_get`, `sched_yield`, `poll_oneoff`, `proc_exit` | supported | |
+| `fd_*` (21) and `path_*` (10) | supported | Files exist only under preopens, and there are none yet (grants: #42). |
+| `sock_accept`, `sock_recv`, `sock_send`, `sock_shutdown` | supported, always fail | Preview1's socket calls act only on a socket fd, and a module can't have one. wasi-libc imports `sock_recv` into ordinary programs. Tested on fds 0 to 15. |
+| WAMR's socket extension: `sock_open`, `sock_connect`, `sock_bind`, `sock_listen`, `sock_addr_resolve` and 43 more | refused | The only way to create a socket. WAMR can't build them out, so the loader refuses them. |
+| `proc_raise` | refused | Not needed; deprecated in preview1. |
+| anything under `wasi_unstable`, or any other module name | refused | WAMR registers preview0 too. An unlinked import would trap only when called, with a name the module chose. |
+| non-function imports (memory, table, global) | refused | |
+
+There is no network either way: the kernel has no network stack, and QEMU runs with `-nic none`.
+
 ## `run.sh` exit status
 
 - **No module given:** 0 only if the guest prints `hello from wasm` and the module exits 0.

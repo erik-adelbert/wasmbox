@@ -53,6 +53,109 @@ static uint32_t parse_mem_limit(const char *s)
 	return (uint32_t)(v / 65536);
 }
 
+/*
+ * ADR 0007: the WASI preview1 functions a module may import. Every other
+ * import is refused at load: WAMR's socket extension (sock_open,
+ * sock_connect and the rest: it can't be built out), proc_raise,
+ * wasi_unstable, and any other module name. Keep in step with
+ * unikernel/README.md.
+ */
+static const char *const wasi_allowed[] = {
+    "args_get",
+    "args_sizes_get",
+    "clock_res_get",
+    "clock_time_get",
+    "environ_get",
+    "environ_sizes_get",
+    "fd_advise",
+    "fd_allocate",
+    "fd_close",
+    "fd_datasync",
+    "fd_fdstat_get",
+    "fd_fdstat_set_flags",
+    "fd_fdstat_set_rights",
+    "fd_filestat_get",
+    "fd_filestat_set_size",
+    "fd_filestat_set_times",
+    "fd_pread",
+    "fd_prestat_dir_name",
+    "fd_prestat_get",
+    "fd_pwrite",
+    "fd_read",
+    "fd_readdir",
+    "fd_renumber",
+    "fd_seek",
+    "fd_sync",
+    "fd_tell",
+    "fd_write",
+    "path_create_directory",
+    "path_filestat_get",
+    "path_filestat_set_times",
+    "path_link",
+    "path_open",
+    "path_readlink",
+    "path_remove_directory",
+    "path_rename",
+    "path_symlink",
+    "path_unlink_file",
+    "poll_oneoff",
+    "proc_exit",
+    "random_get",
+    "sched_yield",
+    /* preview1's socket functions act only on a socket fd, and none can
+     * exist: wasi-libc imports sock_recv into ordinary programs. */
+    "sock_accept",
+    "sock_recv",
+    "sock_send",
+    "sock_shutdown",
+};
+
+/* Print a module-chosen name safely: printable ASCII only, at most 64. */
+static void print_name(const char *s)
+{
+	int i;
+
+	for (i = 0; s && s[i] && i < 64; i++)
+		fputc(s[i] >= 0x20 && s[i] < 0x7f ? s[i] : '?', stderr);
+	if (s && s[i])
+		fputs("...", stderr);
+}
+
+/* 1 if every import is an allowed WASI function, else 0 (and says which). */
+static int imports_allowed(wasm_module_t module, const char *pfx)
+{
+	int32_t n = wasm_runtime_get_import_count(module);
+	int32_t i;
+	size_t k;
+
+	if (n < 0)
+		return 0;
+	for (i = 0; i < n; i++) {
+		wasm_import_t imp;
+		int ok = 0;
+
+		memset(&imp, 0, sizeof(imp));
+		wasm_runtime_get_import_type(module, i, &imp);
+		if (imp.kind == WASM_IMPORT_EXPORT_KIND_FUNC &&
+		    imp.module_name && imp.name &&
+		    !strcmp(imp.module_name, "wasi_snapshot_preview1"))
+			for (k = 0;
+			     k < sizeof(wasi_allowed) / sizeof(wasi_allowed[0]);
+			     k++)
+				ok |= !strcmp(imp.name, wasi_allowed[k]);
+		if (!ok) {
+			fprintf(stderr,
+				"%s: import not allowed (ADR 0007): ", pfx);
+			print_name(imp.module_name);
+			fputc('.', stderr);
+			print_name(imp.name);
+			fputc('\n', stderr);
+			return 0;
+		}
+	}
+	return 1;
+}
+
 /* A decimal u64; sets *bad on anything else. */
 static uint64_t parse_u64(const char *s, int *bad)
 {
@@ -254,6 +357,10 @@ int main(int argc, char *argv[])
 		fprintf(stderr, "%s: load: %s\n", pfx, err);
 		runio_status(RUNIO_KIND_REFUSED, 0);
 		goto out_buf;
+	}
+	if (!imports_allowed(module, pfx)) {
+		runio_status(RUNIO_KIND_REFUSED, 0);
+		goto out_module;
 	}
 	if (fuel > 0 && runs_at_instantiation(module, buf, size)) {
 		fprintf(stderr,

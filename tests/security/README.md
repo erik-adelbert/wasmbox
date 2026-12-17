@@ -13,7 +13,13 @@ a native probe kernel:
   `memory.grow` (WAMR lays the two out differently). Raw wasm, built in the test.
 - `limits/`: CPU limits (#40, ADR 0005). `test_cpu.py`: an infinite loop stops on `--fuel`
   (status fuel) and on `--cpu-ms` (cpu-limit), a random_get loop that barely uses fuel stops on
-  `--cpu-ms`, and the wall clock stops a module when no other limit is set. The corpus is protected: tests can be added
+  `--cpu-ms`, and the wall clock stops a module when no other limit is set.
+- `wasi/`: the WASI surface (#42, ADR 0007). `test_wasi.py`: every function outside the
+  preview1 allowlist (WAMR's socket extension, `proc_raise`, `wasi_unstable`, other modules,
+  non-function imports) is refused at load, preview1's socket calls fail on every fd, and there
+  is no network stack or NIC.
+
+The corpus is protected: tests can be added
 through `harness` PRs, and a test is never removed or loosened without Erika's signature.
 
 Populated from milestone 2 on (see design/milestones/README.md, M3).

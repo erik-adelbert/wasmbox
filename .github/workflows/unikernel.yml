@@ -114,6 +114,9 @@ jobs:
       - name: CPU limit security tests (KVM)
         if: ${{ !cancelled() }}
         run: PYTHONDONTWRITEBYTECODE=1 tests/security/limits/test_cpu.py
+      - name: WASI surface security tests (KVM, issue 42)
+        if: ${{ !cancelled() }}
+        run: PYTHONDONTWRITEBYTECODE=1 tests/security/wasi/test_wasi.py
       - name: Upload KVM logs
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
