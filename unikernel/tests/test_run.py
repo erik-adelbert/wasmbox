@@ -289,5 +289,48 @@ p = subprocess.run([sys.executable, WASMBOX, "run", "--memory", "100K",
 check("memory: not a multiple of 64 KiB: usage error", p.returncode == 2 and
       b"--memory" in p.stderr, p.stderr[-200:])
 
+# --- #40: CPU limits -------------------------------------------------------------------
+p, r = run("loop.wasm", flags=["--fuel", "1000000"])
+check("fuel: an infinite loop runs out of fuel (status fuel, 124)", r["status"] == "fuel" and
+      p.returncode == 124, r)
+
+
+def fuel_ok(f):
+    p, r = run("cpu_work.wasm", "3", flags=["--fuel", str(f)])
+    if r["status"] == "exit" and b"checksum" in p.stdout:
+        return True
+    if r["status"] == "fuel":
+        return False
+    raise AssertionError(r)
+
+
+lo, hi = 1, 1 << 30  # fuel lo runs out, hi is enough
+if fuel_ok(hi):
+    while hi - lo > 1:
+        mid = (lo + hi) // 2
+        if fuel_ok(mid):
+            hi = mid
+        else:
+            lo = mid
+    print("  info  cpu_work.wasm 3 needs exactly %d fuel" % hi)
+    check("fuel: a loop that ends just under the limit exits; one less runs out (and again: "
+          "deterministic)", fuel_ok(hi) and not fuel_ok(hi - 1) and fuel_ok(hi), hi)
+else:
+    check("fuel: cpu_work.wasm 3 within 2^30 fuel", False)
+
+p, r = run("loop.wasm", flags=["--cpu-ms", "1000"])
+check("cpu-ms: an infinite loop hits the CPU limit (status cpu-limit, 124)",
+      r["status"] == "cpu-limit" and p.returncode == 124, r)
+p, r = run("cpu_random.wasm", flags=["--fuel", str((1 << 31) - 1), "--cpu-ms", "2000"])
+check("cpu-ms: a random_get loop barely uses fuel; the CPU limit stops it", r["status"] ==
+      "cpu-limit" and p.stdout == b"cpu_random: start\n", (p.stdout, r))
+p, r = run("cpu_work.wasm", "3", flags=["--cpu-ms", "30000", "--fuel", str(1 << 30)])
+check("cpu-ms and fuel above what the work needs: exit 0", r["status"] == "exit" and
+      r["code"] == 0, r)
+for bad in (["--fuel", "0"], ["--fuel", str(1 << 31)], ["--cpu-ms", "0"]):
+    p = subprocess.run([sys.executable, WASMBOX, "run", *bad, os.path.join(MODS, "exit3.wasm")],
+                       capture_output=True)
+    check("bad %s: usage error" % " ".join(bad), p.returncode == 2, p.stderr[-200:])
+
 print("test_run: %d/%d passed" % (count - len(failures), count))
 sys.exit(1 if failures else 0)

@@ -6,6 +6,7 @@
 #   product  the image (ADRs 0002, 0003)
 #   tight    test-only variant: WAMR's native stack bound is set 2 KiB below the caller
 #   wxprobe  test-only: tests/security/wx/wxprobe.c in place of main.c, same config (W^X tests)
+#   nometer  measurement-only: product without WAMR instruction metering (#40)
 # Work dir: $WASMBOX_WORK (default ~/.cache/wasmbox/unikernel, outside the repo so make check
 #   doesn't lint the fetched sources): sources, builds, and out/ with
 #   out/<variant>/wasmbox_qemu-arm64, out/hello.wasm and out/hello.cpio.
@@ -21,7 +22,7 @@ if [[ "${1:-}" != --inside ]]; then
   case "$(uname -m)" in arm64 | aarch64) ;; *) echo "arm64 hosts only" >&2; exit 1 ;; esac
   variants="${*:-product}"
   for v in $variants; do
-    case "$v" in product | tight | wxprobe) ;; *) echo "unknown variant: $v" >&2; exit 2 ;; esac
+    case "$v" in product | tight | wxprobe | nometer) ;; *) echo "unknown variant: $v" >&2; exit 2 ;; esac
   done
   work="${WASMBOX_WORK:-${XDG_CACHE_HOME:-$HOME/.cache}/wasmbox/unikernel}"
   mkdir -p "$work/dl"
@@ -77,6 +78,9 @@ build() { # build <variant>
   local v="$1" app="$W/app-$1" out="$W/build/$1" k lse
   local -a extra=()
   [[ "$v" != tight ]] || extra=(WASMBOX_TEST_CFLAGS=-DWASMBOX_TEST_TIGHT_STACK_BOUND)
+  # nometer: product without WAMR's instruction metering, to measure its cost (#40).
+  [[ "$v" != nometer ]] ||
+    extra=("WASMBOX_TEST_CFLAGS=-UWASM_ENABLE_INSTRUCTION_METERING -DWASM_ENABLE_INSTRUCTION_METERING=0")
   rm -rf "$app" "$out"
   mkdir -p "$app" "$out/libmusl" "$W/out/$v"
   cp /u/app/* "$app/"

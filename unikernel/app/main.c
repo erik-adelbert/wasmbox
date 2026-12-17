@@ -13,6 +13,7 @@
  * host picks a fresh random tag per run; the module never sees it (its argv
  * is only its own path), so it cannot forge the result line.
  */
+#include <limits.h>
 #include <stddef.h> /* before WAMR's headers: musl then defines offsetof first */
 #include <stdint.h>
 #include <stdio.h>
@@ -51,10 +52,25 @@ static uint32_t parse_mem_limit(const char *s)
 	return (uint32_t)(v / 65536);
 }
 
+/* Fuel: 1..INT_MAX fast-interp instructions (WAMR's counter is an int). */
+static long parse_fuel(const char *s)
+{
+	char *end;
+	unsigned long long v;
+
+	if (*s < '0' || *s > '9')
+		return 0;
+	v = strtoull(s, &end, 10);
+	if (*end || v < 1 || v > INT_MAX)
+		return 0;
+	return (long)v;
+}
+
 int main(int argc, char *argv[])
 {
 	const char *tag = NULL;
 	uint32_t mem_pages = 0;
+	long fuel = -1; /* -f N: instruction limit (WAMR metering); -1 none */
 	int mem_bad = 0;
 	InstantiationArgs iargs;
 	wasm_memory_inst_t mem;
@@ -77,9 +93,10 @@ int main(int argc, char *argv[])
 	while (argc > 2 && argv[1][0] == '-') {
 		if (!strcmp(argv[1], "-t"))
 			tag = argv[2];
-		else if (!strcmp(argv[1], "-m") &&
-			 !(mem_pages = parse_mem_limit(argv[2])))
-			mem_bad = 1;
+		else if (!strcmp(argv[1], "-f"))
+			fuel = parse_fuel(argv[2]);
+		else if (!strcmp(argv[1], "-m"))
+			mem_bad |= !(mem_pages = parse_mem_limit(argv[2]));
 		else
 			break;
 		argc -= 2;
@@ -119,7 +136,8 @@ int main(int argc, char *argv[])
 		runio_status(RUNIO_KIND_REFUSED, 0);
 		return 1;
 	}
-	if (mem_bad || (disks == 0 && !mem_pages)) { /* disk runs need -m */
+	if (mem_bad || !fuel ||
+	    (disks == 0 && !mem_pages)) { /* disk runs need -m */
 		fprintf(stderr,
 			"%s: bad -m: a multiple of 64 KiB, 64 KiB..4 GiB\n",
 			pfx);
@@ -202,10 +220,31 @@ int main(int argc, char *argv[])
 		runio_status(RUNIO_KIND_REFUSED, 0);
 		goto out_inst;
 	}
+	if (fuel > 0) {
+#if WASM_ENABLE_INSTRUCTION_METERING != 0
+		wasm_exec_env_t env = wasm_runtime_get_exec_env_singleton(inst);
+
+		if (!env) {
+			fprintf(stderr, "%s: no exec env for the fuel limit\n",
+				pfx);
+			runio_status(RUNIO_KIND_REFUSED, 0);
+			goto out_inst;
+		}
+		wasm_runtime_set_instruction_count_limit(env, (int)fuel);
+#else
+		fprintf(stderr, "%s: -f: this kernel has no metering\n", pfx);
+		runio_status(RUNIO_KIND_REFUSED, 0);
+		goto out_inst;
+#endif
+	}
 	if (!wasm_application_execute_main(inst, 0, NULL)) {
-		fprintf(stderr, "%s: %s\n", pfx,
-			wasm_runtime_get_exception(inst));
-		runio_status(RUNIO_KIND_TRAP, 0);
+		const char *exc = wasm_runtime_get_exception(inst);
+
+		fprintf(stderr, "%s: %s\n", pfx, exc);
+		runio_status(exc && strstr(exc, "instruction limit exceeded")
+				 ? RUNIO_KIND_FUEL
+				 : RUNIO_KIND_TRAP,
+			     0);
 		goto out_inst;
 	}
 	{
