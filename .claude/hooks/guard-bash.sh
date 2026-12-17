@@ -21,26 +21,30 @@ nl=$'\n'
 X="[^|;&${nl}]"
 
 # Match what the shell would execute, not text that only mentions an action (#9): heredoc bodies
-# and quoted strings holding whitespace (messages, PR bodies, scripts for other interpreters)
-# are dropped. Kept, so still matched: quoted words without whitespace ("make" lock), and double
-# quotes containing $( or a backtick, which the shell runs. Fail-closed: when a shell is asked
-# to run text (bash/sh -c or <<, eval, xargs, source), the whole command is matched.
+# and quoted strings holding whitespace or empty (messages, PR bodies, scripts for other
+# interpreters) become the placeholder Q. Kept, so still matched: quoted words without whitespace
+# ("make" lock), and double quotes containing $( or a backtick, which the shell runs. A heredoc
+# whose delimiter can't be parsed, or that never closes, stays code. Fail-closed: when a shell
+# or a runner is asked to run text (bash/sh -c or <<, eval, xargs, su, ssh, python -c, env -S,
+# ...), the whole command is matched. Known gap, by design: a script an interpreter reads from a
+# heredoc or a file (python3 - <<EOF) is not inspected; the server-side gates still apply.
 code_only() {
   awk -v sq="'" 'BEGIN { RS = "\001"; qc = "[\"" sq "]?" }
-  function keep(q) { return (q ~ /[ \t\n]/) ? "" : q }
+  function keep(q) { return (q == "" || q ~ /[ \t\n]/) ? "Q" : q }
   {
     s = $0; L = length(s); i = 1; out = ""; pend = ""
     while (i <= L) {
       c = substr(s, i, 1)
       if (c == "\n" && pend != "") {          # skip the heredoc body, delimiter line included
-        out = out "\n"; i++
+        out = out "\n"; i++; b0 = i; closed = 0
         while (i <= L) {
           j = index(substr(s, i), "\n")
           line = j ? substr(s, i, j - 1) : substr(s, i)
           i += j ? j : length(line) + 1
           t = line; if (ptab) sub(/^\t+/, "", t)
-          if (t == pend) break
+          if (t == pend) { closed = 1; break }
         }
+        if (!closed) i = b0                     # never closed: not a heredoc body, keep it as code
         pend = ""; continue
       }
       if (c == "\\") { out = out substr(s, i, 2); i += 2; continue }
@@ -57,10 +61,12 @@ code_only() {
       }
       if (substr(s, i, 2) == "<<" && substr(s, i, 3) != "<<<") {
         rest = substr(s, i + 2)
-        if (match(rest, "^-?[ \t]*" qc "[A-Za-z_][A-Za-z0-9_]*" qc)) {
-          d = substr(rest, 1, RLENGTH); ptab = (d ~ /^-/)
+        # The delimiter must end at a word boundary (EOF-1, E\\OF, 1<<n)) are not parsed as one).
+        if (match(rest, "^-?[ \t]*" qc "[A-Za-z_][A-Za-z0-9_]*" qc "([ \t\n;|&<>]|$)")) {
+          n = RLENGTH; if (substr(rest, n, 1) ~ /[ \t\n;|&<>]/) n--
+          d = substr(rest, 1, n); ptab = (d ~ /^-/)
           sub("^-?[ \t]*" qc, "", d); sub("[\"" sq "]$", "", d); pend = d
-          out = out "<<"; i += 2 + RLENGTH; continue
+          out = out "<<"; i += 2 + n; continue
         }
       }
       out = out c; i++
@@ -68,17 +74,25 @@ code_only() {
     printf "%s", out
   }' <<<"$1"
 }
-shell_runs_text="(^|[^[:alnum:]_./-])(bash|sh|zsh|dash|ksh|eval|xargs|source)([[:space:]]|$)"
+# Backslashes: a line continuation is a space, any other backslash is dropped (b\ash = bash).
+unescape() { local t="${1//$'\\\n'/ }"; printf '%s' "${t//\\/}"; }
+B="(^|[^[:alnum:]_.-])" # word start; a / may precede it (/bin/sh)
+shell_runs_text="${B}(bash|sh|zsh|dash|ksh|fish|eval|xargs|source|su|script|watch|ssh)([[:space:]<]|$)"
+interp_runs_text="${B}(python[0-9.]*|perl|ruby|node|php|env)[[:space:]]+(${X}*[[:space:]])?-[[:alnum:]]*[ceS]([[:space:]]|$)"
 # Fail-closed mode: the whole text, quotes turned into spaces so a quoted command matches too.
 # (Looked for in the executed text only: a heredoc body that mentions sh is not a shell.)
-code="$(code_only "$cmd")"
-if [[ "$code" =~ $shell_runs_text ]]; then code="$(tr "'\"\`" '   ' <<<"$cmd")"; fi
+code="$(unescape "$(code_only "$cmd")")"
+if [[ "$code" =~ $shell_runs_text || "$code" =~ $interp_runs_text ]]; then
+  code="$(unescape "$(tr "'\"\`" '   ' <<<"$cmd")")"
+fi
 
 # The hooks path may be read (git config --get, --list, or the key alone), never set.
 while IFS= read -r seg; do
   [[ "$seg" =~ core\.hooksPath ]] || continue
-  if [[ "$seg" =~ git${X}*[[:space:]]config${X}*[[:space:]](--get|--get-all|--get-regexp|--list|-l)([[:space:]]|$) ]] ||
-     [[ "$seg" =~ git${X}*[[:space:]]config[[:space:]]+core\.hooksPath[[:space:]]*$ ]]; then
+  # Only scope/format options may come between config and the read flag or the key.
+  o="([[:space:]]+(--global|--system|--local|--worktree|--show-origin|--show-scope|--null|-z))*"
+  if [[ "$seg" =~ git${X}*[[:space:]]config${o}[[:space:]]+(--get|--get-all|--get-regexp|--list|-l)([[:space:]]|$) ]] ||
+     [[ "$seg" =~ git${X}*[[:space:]]config${o}[[:space:]]+core\.hooksPath[[:space:]]*$ ]]; then
     continue
   fi
   decide deny "harness: changing the hooks path disables the harness"

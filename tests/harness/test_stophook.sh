@@ -40,7 +40,7 @@ expect_ok   "no loop"                   test "${r%% *}" = 0
 
 # Clean tree, nothing unpushed: nothing to check.
 rm "$d/dirty.txt" "$d/Makefile"; git -C "$d" add -A; git -C "$d" commit -qm init
-git init -q --bare "$d.remote"; git -C "$d" remote add up "$d.remote"
+rd="$(tmpdir)"; git init -q --bare "$rd"; git -C "$d" remote add up "$rd"
 git -C "$d" push -q -u up HEAD:trunk 2>/dev/null
 r="$(run_hook false)"
 expect_ok   "clean tree: exit 0"        test "${r%% *}" = 0
