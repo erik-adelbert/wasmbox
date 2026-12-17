@@ -48,6 +48,11 @@ Runs use two virtio-blk disks (ADR 0004), specified in `io-format.md`:
   module, host calls included. `--fuel N` limits fast-interp instructions (status `fuel`,
   deterministic, at most 2^31-1); it runs on the `fuel` kernel (`build.sh fuel`: the product
   plus WAMR's metering, 8 to 15% slower on the Pi). Every limit exits with 124.
+- Wall clock and output (#41): `--timeout S` covers boot, the run (sleeping included) and the
+  output drain (status `timeout`). `--max-output N` caps the output log (stdout + stderr, plus
+  8 bytes per write); the guest gets `-o N`, keeps what fits of the write that crosses it, and
+  stops the module there (status `output-limit`, `truncated` set). The host reads at most the
+  output disk, so its memory doesn't grow with what the module tries to write.
 - Tests: `host/test_wbio.py` (format, 24 unit tests) and `tests/test_run.py` (end-to-end
   runs), both from `run-tests.sh`.
 

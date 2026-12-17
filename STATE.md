@@ -45,9 +45,10 @@ TCG, `-cpu cortex-a72`:
    2 x limit + 1.5 x module + 17 x code + 32 MiB, measured; QEMU peak RSS on the Pi is about
    2 x limit + 55 MiB) and the run I/O security corpus (`tests/security/runio/`, #52) are done.
    #40 done (#55): ADR 0005 accepted (`--cpu-ms` from the host for every run; `--fuel`, WAMR
-   metering, in a separate fuel kernel because metering costs 8 to 15% on the Pi). Next, in
-   issue order: wall clock and output (#41; the CLI has `--timeout` and `--max-output`
-   already), WASI grants (#42), cold start (#43), pooling ADR 0006 (#44), baselines (#45).
+   metering, in a separate fuel kernel because metering costs 8 to 15% on the Pi). #41: a write
+   past `--max-output` stops the module (status `output-limit`); `--timeout` covers sleeping.
+   Next, in issue order: WASI grants (#42), cold start (#43), pooling ADR 0006 (#44),
+   baselines (#45).
 2. M1: the product build lives in `unikernel/` (#15, done): `make m1-build`/`m1-run`/`m1-test`,
    16 behaviour tests, the `unikernel` workflow (TCG, then KVM on the Pi). Paging and W^X are on,
    with `tests/security/wx/` (#24, done); host allocations can't crash the guest (#28, done).

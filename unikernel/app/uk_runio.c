@@ -29,6 +29,7 @@
 #include <uk/posix-fdtab.h>
 
 #include "uk_runio.h"
+#include "wasm_export.h"
 
 #define SECTOR 512
 #define CHUNK_SECTORS 64 /* bounce buffer: 32 KiB */
@@ -58,6 +59,9 @@ static uint8_t *bounce; /* CHUNK_SECTORS sectors, page-aligned */
 static uint64_t stdin_off, stdin_len, stdin_pos;
 static uint64_t out_pos; /* next record offset on the output disk */
 static int out_found, out_dropped, status_done;
+static wasm_module_inst_t stop_inst;  /* runio_stop_on_overflow() */
+static uint64_t out_cap = UINT64_MAX; /* runio_set_out_cap() */
+static int out_over; /* a write crossed the cap: sticky (#41) */
 
 static void errf(char *err, size_t n, const char *fmt, ...)
 {
@@ -477,7 +481,9 @@ static ssize_t out_write(const struct uk_file *f, const struct iovec *iov,
 			 size_t iovcnt, size_t off, long flags __unused)
 {
 	uint8_t type = (uint8_t)(uintptr_t)f->node;
-	uint64_t cap = dout.size - STATUS_RESERVE;
+	uint64_t cap = dout.size - STATUS_RESERVE < out_cap
+			   ? dout.size - STATUS_RESERVE
+			   : out_cap;
 	size_t total = 0, keep;
 
 	if (off)
@@ -491,19 +497,29 @@ static ssize_t out_write(const struct uk_file *f, const struct iovec *iov,
 			     ? iov[i].iov_len
 			     : MAX_RECORD - total;
 	}
+	if (out_over && stop_inst) /* again: nothing may clear it */
+		wasm_runtime_set_exception(stop_inst, RUNIO_OUTPUT_LIMIT);
 	if (!total || out_dropped || status_done)
 		return total;
 	/* Room for a header and at least one byte before the cap? */
 	keep = total;
 	if (out_pos + REC_HDR + keep > cap) {
+		/* Over the cap (#41): keep what fits, then stop the module.
+		 * The exception set here ends it as soon as this host call
+		 * returns (the interpreter checks after every native call). */
 		out_dropped = 1;
-		if (out_pos + REC_HDR >= cap)
-			return total;
-		keep = cap - out_pos - REC_HDR;
+		out_over = 1;
+		if (stop_inst)
+			wasm_runtime_set_exception(stop_inst,
+						   RUNIO_OUTPUT_LIMIT);
+		keep = out_pos + REC_HDR < cap ? cap - out_pos - REC_HDR : 0;
+		if (keep && out_record(type, 0, iov, iovcnt, keep))
+			return -EIO;
+		return total;
 	}
 	if (out_record(type, 0, iov, iovcnt, keep))
 		return -EIO;
-	return total; /* dropped bytes are reported as written */
+	return total;
 }
 
 static int stdio_getstat(const struct uk_file *f __unused,
@@ -627,6 +643,12 @@ int runio_init(struct runio *r, char *err, size_t errlen)
 		return errf(err, errlen, "cannot open stdio"), -EMFILE;
 	return 0;
 }
+
+void runio_set_out_cap(uint64_t cap) { out_cap = cap; }
+
+int runio_output_over(void) { return out_over; }
+
+void runio_stop_on_overflow(void *inst) { stop_inst = inst; }
 
 void runio_status(int kind, uint32_t code)
 {

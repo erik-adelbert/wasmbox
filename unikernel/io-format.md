@@ -83,7 +83,9 @@ length  u32   stdout and stderr: >= 1, and at most 2^30 (larger writes become se
     unsigned);
   - kind 2: it trapped, and `code` is 0;
   - kind 3: WasmBox refused or failed to load it, and `code` is 0;
-  - kind 4: the module ran out of fuel (its instruction limit), and `code` is 0.
+  - kind 4: the module ran out of fuel (its instruction limit), and `code` is 0;
+  - kind 5: the module wrote past the output cap and was stopped (#41), and `code` is 0. Its
+    output up to the cap is in the log, and the truncated flag is set.
 - The host ignores anything after it.
 
 ## Trust
