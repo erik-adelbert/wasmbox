@@ -6,8 +6,9 @@ Last updated: 2026-12-17 by Claude.
 
 **Milestone 0 (harness): complete.** Erika signed off all six items on 2026-12-16
 (`design/erika.md`, end of file). Follow-ups are open issues under the GitHub milestone "M0: Harness".
-**M1 (Unikraft + WAMR "hello") accepted by Erika on 2026-12-17**, as written in
-`design/milestones/README.md`. Issues #13–#17. Spike (#13), both approaches done under QEMU
+**M1 (Unikraft + WAMR "hello") done: Erika signed it off on 2026-12-17** after the review in
+`design/milestones/m1-review.md`. **M2 (complete WASM execution platform) accepted the same day**;
+its issues are under the GitHub milestone "M2". M0 follow-ups #8–#11 merged (#36). Issues #13–#17. Spike (#13), both approaches done under QEMU
 TCG, `-cpu cortex-a72`:
 - **native port works**: WAMR built into a Unikraft app over musl prints `hello from wasm`, exits
   cleanly with the module's exit code, traps out-of-bounds stores (far, at the edge, and 32-bit wrap),
@@ -27,25 +28,25 @@ TCG, `-cpu cortex-a72`:
 
 ## Blocked on Erika (see design/erika.md)
 
-- Sign the M0 follow-ups PR (#8–#11, one `harness` PR) and, after it merges, run
-  `terraform init && terraform plan` in `infra/github`: it should show one import and no changes (#10).
+- Run `terraform init && terraform plan` in `infra/github` (#10, merged in #36): it should show
+  one import and no changes; then `apply`.
 - Network approvals for any new M1 host, listed in `design/erika.md` §6 when it gets blocked
   (2026-12-17: kraftkit and unikraft.io hosts denied, `www.musl-libc.org` approved,
   `sourceware.org` and `fossies.org` denied).
-- Review M1 (`design/milestones/m1-review.md`, PR #34) and accept or edit M2–M4.
+- Optional (M1 review §6.3): make `unikernel / kvm` a required check. Not decided.
+- Accept ADRs proposed for M2 as they come (the first: how inputs and outputs cross the VM).
 
 ## Next (agent)
 
-1. M0 follow-ups #8–#11: done in one `harness` PR, waiting for Erika's signature. Then M2,
-   once Erika has reviewed M1 and accepted the M2 draft.
+1. M2, in issue order: host interface ADR, then the host CLI (module, args, stdin, limits in;
+   stdout, stderr, exit code out), per-run limits, WASI capability grants, cold start, benchmarks.
 2. M1: the product build lives in `unikernel/` (#15, done): `make m1-build`/`m1-run`/`m1-test`,
    16 behaviour tests, the `unikernel` workflow (TCG, then KVM on the Pi). Paging and W^X are on,
    with `tests/security/wx/` (#24, done); host allocations can't crash the guest (#28, done).
    Measured on the Pi (#16, #17, `bench/m1.py`, `bench/results/m1-*.json`): hello takes about
    277 ms and 82 MiB of QEMU RSS in the unikernel, against 12.5 ms and 1.8 MiB for iwasm and
    62 ms and 21 MiB for wasmtime (medians, each including ~12 ms of spawn overhead). Most of the
-   unikernel's time is before its first console output (QEMU start and boot). All M1 issues are
-   done; next is Erika's review of M1, then M2.
+   unikernel's time is before its first console output (QEMU start and boot). M1 is done.
 
 ## Known facts / gotchas
 

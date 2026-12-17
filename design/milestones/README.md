@@ -2,8 +2,8 @@
 
 Each milestone lists acceptance criteria that a machine or a reproducible measurement can check.
 Status: `M0` is complete (signed off 2026-12-16; follow-ups in the GitHub milestone).
-`M1` is accepted (2026-12-17). `M2`–`M4` are **proposed drafts**: Erika accepts or edits them
-before work starts. Tasks live in GitHub issues under the matching GitHub milestone.
+`M1` is complete (signed off 2026-12-17, review in `m1-review.md`). `M2` is accepted
+(2026-12-17). `M3`–`M4` are **proposed drafts**: Erika accepts or edits them before work starts. Tasks live in GitHub issues under the matching GitHub milestone.
 
 ## M0: Harness (constrained dev and CI)
 
@@ -20,17 +20,18 @@ Goal: the agent can work autonomously, and its output is verified mechanically.
 - [x] Pi runner online and `kvm-smoke` green
 - [x] First agent PR auto-merged through the full pipeline
 
-## M1: Unikraft + WAMR "hello" (accepted 2026-12-17)
+## M1: Unikraft + WAMR "hello" (done 2026-12-17)
 
 Goal: a Unikraft unikernel embedding WAMR runs a WASI `hello.wasm` under QEMU/KVM on arm64.
 
 - `make m1-build` produces a unikernel image from pinned Unikraft + WAMR revisions.
 - `make m1-run` boots it under QEMU (TCG in the sandbox, KVM on the Pi) and prints `hello from wasm`.
-- CI on the Pi records image size, boot-to-first-output time and peak RSS to `bench/results/m1.json`.
+- CI on the Pi records image size, boot-to-first-output time and peak RSS to `bench/results/`
+  (one `m1-<date>-<commit>.json` per run, as accepted in the M1 review).
 - Baseline captured for comparison: the same module under `wasmtime` and under WAMR `iwasm` on Linux.
 - ADR: WAMR execution mode (interpreter, fast-JIT or AOT) for M1, with justification.
 
-## M2: Complete WASM execution platform (proposed)
+## M2: Complete WASM execution platform (accepted 2026-12-17)
 
 Goal: a usable sandbox runner for agent-generated code.
 
