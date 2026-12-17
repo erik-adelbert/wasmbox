@@ -40,9 +40,20 @@ non-socket functions, plus preview1's four socket functions. Refused:
 
 Preview1's `sock_accept`, `sock_recv`, `sock_send` and `sock_shutdown` stay allowed because
 wasi-libc imports `sock_recv` into ordinary C programs (seen in `heapoom` and `mem_limit`).
-They act only on a socket fd, and a module can't have one. No socket is preopened, and nothing
-it may import creates one. A test calls each of them on every fd a module can have and expects
-an error.
+- **They don't check that the fd is a socket.** `sock_recv` needs only the fd's read right,
+  `sock_send` its write right, `sock_shutdown` none (`posix.c`). On stdio they call musl's
+  `recvfrom`, `send` and `shutdown`.
+- **The kernel implements no socket syscall.** It has no `uk_syscall_r_socket`, `sendto`,
+  `recvfrom`, `shutdown`, `accept4` or the like, so each call fails with ENOSYS. Nothing a
+  module may import creates a socket.
+- **Tests.** One test checks the kernel's symbols. Another calls the four functions on fds 0 to
+  15 and expects every call to fail.
+- **Accepted risk.** `sock_recv` and `sock_send` allocate a buffer the size of the iovecs'
+  total before they look at the fd (`libc_wasi_wrapper.c`). Iovecs may overlap, so a module can
+  ask for up to 4 GiB per call. The allocation comes from guest RAM: it fails with ENOMEM, or
+  briefly takes what's left. It stays inside the VM, `--cpu-ms` and `--timeout` bound the time,
+  but `--fuel` doesn't. Refusing the two would mean checking that wasi-libc programs never call
+  them; revisit if this matters.
 
 `unikernel/README.md` gets the table of supported and refused functions. Every refusal has a
 test in `tests/security/wasi/`.
@@ -65,14 +76,30 @@ test in `tests/security/wasi/`.
   `GUEST` (WAMR `map_dir_list`, `GUEST::/grants/N`).
   - **Extraction.** The guest checks every archive name before extracting it: relative, no
     `..`, no empty component. It uses Unikraft's `ukcpio` only for archives the host built.
-  - **Read-only grants.** Once extracted, a read-only grant's mount is flipped to `MNT_RDONLY`.
-    vfscore then returns `EROFS` for every write path: open for write, create, unlink, rename,
-    mkdir, chmod and utimes (`vnode.c` `vn_access`, `syscalls.c`). As defence in depth, a
-    read-only grant is never copied out, so even a bypass inside the guest can't reach the host.
+  - **Extraction checks types too.** `ukcpio` creates symlinks from `S_IFLNK` entries
+    (`cpio.c`), so the guest refuses any entry that isn't a regular file or a directory, even
+    though the host never writes one.
+  - **Read-only grants.** vfscore can't remount, so `MNT_RDONLY` can only be set by `mount()`.
+    Once a read-only grant is extracted, the guest sets the flag on that grant's `struct mount`
+    and clears the write bits of its root vnode, as `mount()` does (`mount.c`).
+    - **What vfscore covers.** It then returns `EROFS` on open for write, create, unlink,
+      rename, mkdir, chmod and utimes (`vnode.c` `vn_access`, `syscalls.c`).
+    - **What it doesn't.** `truncate` and `ftruncate` have no read-only check. WASI reaches them
+      only through `fd_filestat_set_size`, and WAMR opens the file for writing first
+      (`posix.c`), which `vn_access` refuses. The tests cover `fd_filestat_set_size` and
+      `path_open` with truncate.
+    - **Defence in depth.** A read-only grant is never copied out, so even a bypass inside the
+      guest can't reach the host.
 - **Path escapes.** WAMR's sandboxed path resolution (`posix.c` `path_get`) keeps lookups under
-  the preopen: `..` past the root, absolute paths and symlinks that point out are refused. An
-  escape it missed would reach only the guest's own ramfs: `/dev`, `/tmp` and the other grants,
-  never the host. The tests check both layers.
+  the preopen: `..` past the root, absolute paths and symlinks that point out are refused.
+  - **A caveat.** `path_get` works in user space on top of `openat`. On vfscore, `openat` joins
+    the directory's path and the name as strings (`main.c`, `taskat_conv`); it doesn't look the
+    name up relative to the directory. So the tests also cover a directory fd held across a
+    rename, and symlinks in the middle of a path.
+  - **If an escape got past it.** It would reach only the guest's own filesystem: `/dev`,
+    `/tmp` and the other grants, never the host. Step 2 lists what `/dev` holds, and tests that
+    a module can't open it: the run disks must not be reachable, or a module could forge its
+    result.
 
 ### 3. Copy out, for `:rw` grants
 

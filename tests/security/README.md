@@ -17,7 +17,7 @@ a native probe kernel:
 - `wasi/`: the WASI surface (#42, ADR 0007). `test_wasi.py`: every function outside the
   preview1 allowlist (WAMR's socket extension, `proc_raise`, `wasi_unstable`, other modules,
   non-function imports) is refused at load, preview1's socket calls fail on every fd, and there
-  is no network stack or NIC.
+  is no network stack, socket syscall or NIC.
 
 The corpus is protected: tests can be added
 through `harness` PRs, and a test is never removed or loosened without Erika's signature.

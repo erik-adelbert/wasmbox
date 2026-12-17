@@ -5,16 +5,20 @@
 - Each refused import is refused at load, by name: every function of WAMR's socket extension
   (the only way to create a socket), proc_raise, the same functions under wasi_unstable, other
   module names, and non-function imports.
-- Preview1's four socket functions, which wasi-libc imports into ordinary programs, fail on every
-  fd a module can have: none is a socket.
-- No network: the kernel config has no network stack, and QEMU runs with no NIC.
+- Preview1's four socket functions, which wasi-libc imports into ordinary programs, reach musl
+  socket syscalls the kernel doesn't implement: they fail on stdio and on fds that don't exist.
+- No network: the built kernel has no socket syscalls (its symbols) and no network stack (its
+  effective config), and QEMU's command line has no NIC.
 
 Modules are raw wasm built here, each import with WAMR's own signature (so a refusal can't come
 from a signature mismatch). Needs the product kernel (unikernel/build.sh product); QEMU as for
 unikernel/host/wasmbox. Usage: tests/security/wasi/test_wasi.py
 """
+import importlib.machinery
+import importlib.util
 import json
 import os
+import struct
 import subprocess
 import sys
 import tempfile
@@ -166,7 +170,9 @@ def refused(p, r, what):
             ("import not allowed (ADR 0007): " + what) in r.get("console_tail", ""))
 
 
-assert len(SIGS) == 94 and len(ALLOWED) == 45 and ALLOWED <= set(SIG), "WAMR's table changed"
+# A check of this file's own tables, not of WAMR: the guest is default-deny, so a function a
+# newer WAMR adds is refused anyway (until the allowlist names it).
+assert len(SIGS) == 94 and len(ALLOWED) == 45 and ALLOWED <= set(SIG), "the tables are wrong"
 
 # Control: every allowed function at once.
 p, r = run(module(os.path.join(SCRATCH, "allowed.wasm"), sorted(ALLOWED - {"proc_exit"})))
@@ -184,6 +190,18 @@ check("refused at load: wasi_unstable.fd_write (WAMR registers preview0 too)",
 p, r = run(module(os.path.join(SCRATCH, "env.wasm"), [("env", "fd_write")]))
 check("refused at load: an import from another module (env.fd_write)",
       refused(p, r, "env.fd_write"), r)
+# WAMR retries an unresolved name without its leading underscore: _sock_open would link to
+# sock_open. The allowlist matches exactly.
+p, r = run(module(os.path.join(SCRATCH, "under.wasm"), [], extra_imports=[
+    name("wasi_snapshot_preview1") + name("_sock_open") + b"\x00\x01"], extra_funcs=1))
+check("refused at load: _sock_open (WAMR would link it to sock_open)",
+      refused(p, r, "wasi_snapshot_preview1._sock_open"), r)
+p, r = run(module(os.path.join(SCRATCH, "table.wasm"), [],
+                  extra_imports=[name("env") + name("tab") + b"\x01\x70\x00\x01"]))
+check("refused at load: a table import (env.tab)", refused(p, r, "env.tab"), r)
+p, r = run(module(os.path.join(SCRATCH, "global.wasm"), [],
+                  extra_imports=[name("env") + name("g") + b"\x03\x7f\x00"]))
+check("refused at load: a global import (env.g)", refused(p, r, "env.g"), r)
 mem_import = name("env") + name("mem") + b"\x02\x00\x01"
 p, r = run(module(os.path.join(SCRATCH, "envmem.wasm"), [], extra_imports=[mem_import],
                   memory=False))
@@ -195,8 +213,9 @@ check("refused at load: a long name with control bytes is printed safely (no raw
       refused(p, r, "wasi_snapshot_preview1.sock_open?[2J") and "\x1b" not in r["console_tail"]
       and "x" * 65 not in r["console_tail"], r)
 
-# Preview1's socket functions on fds 0..15 (stdio, and fds that don't exist): every call must
-# fail. local 0 counts successes; it is the exit code. Buffers at 0..64, an iovec at 64.
+# Preview1's socket functions on fds 0..15: stdio (0..2, files on the run disks, which WAMR
+# hands to musl's recv/send/shutdown: ENOSYS here) and fds that don't exist (EBADF). Every call
+# must fail. (Once grants land, their fds join this list.) local 0 counts successes; it is the exit code. Buffers at 0..64, an iovec at 64.
 body = bytearray()
 CALLS = {"sock_accept": [None, 0, 128], "sock_recv": [None, 64, 1, 0, 128, 132],
          "sock_send": [None, 64, 1, 0, 128], "sock_shutdown": [None, 2]}
@@ -217,15 +236,57 @@ p, r = run(mod, "--stdin", stdin)
 check("preview1 sock_accept/recv/send/shutdown fail on every fd 0..15 (64 calls, 0 succeed)",
       r["status"] == "exit" and r["code"] == 0 and p.stdout == b"" and p.stderr == b"", (p.stdout, r))
 
-# No network: no network stack in the kernel, no NIC in QEMU.
-with open(os.path.join(ROOT, "unikernel", "defconfig")) as f:
-    cfg = [ln for ln in f if ln.startswith("CONFIG_") and ln.rstrip().endswith("=y")]
-net = [ln.strip() for ln in cfg if any(k in ln for k in ("LWIP", "NETDEV", "VIRTIO_NET",
-                                                         "POSIX_SOCKET"))]
-check("no network stack in the kernel config (no lwIP, netdev, virtio-net, sockets)", not net, net)
-with open(WASMBOX) as f:
-    src = f.read()
-check("QEMU runs with no NIC (-nic none) in wasmbox", '"-nic", "none"' in src)
+# No network. QEMU: the argv wasmbox builds (host QEMU assumed, so nothing runs).
+loader = importlib.machinery.SourceFileLoader("wasmbox_cli", WASMBOX)
+spec = importlib.util.spec_from_loader("wasmbox_cli", loader)
+cli = importlib.util.module_from_spec(spec)
+loader.exec_module(cli)
+cli.shutil.which = lambda prog: "/usr/bin/" + prog
+for accel in ("kvm", "tcg"):
+    argv, _ = cli.qemu_command(accel, "/k", "/r", "/d", 60, "t", 64, 1 << 26)
+    joined = " ".join(argv)
+    nics = [argv[i + 1] for i, a in enumerate(argv) if a == "-nic"]
+    check("QEMU (%s): -nodefaults, one -nic and it is none, no -net/-netdev/virtio-net" % accel,
+          "-nodefaults" in argv and nics == ["none"] and "-net" not in argv and
+          "-netdev" not in argv and "virtio-net" not in joined, argv)
+
+# The kernel, where it was built (CI's TCG job builds it; the KVM job gets the stripped image
+# only): its effective config, and its symbols (the .dbg file next to the image).
+WORK = os.environ.get("WASMBOX_WORK") or os.path.join(
+    os.environ.get("XDG_CACHE_HOME") or os.path.join(os.path.expanduser("~"), ".cache"),
+    "wasmbox", "unikernel")
+config = os.path.join(WORK, "app-product", ".config")
+dbg = os.path.join(WORK, "out", "product", "wasmbox_qemu-arm64.dbg")
+
+
+def elf_symbols(path):
+    d = open(path, "rb").read()
+    shoff, = struct.unpack_from("<Q", d, 0x28)
+    shentsize, shnum = struct.unpack_from("<HH", d, 0x3A)
+    secs = [struct.unpack_from("<IIQQQQIIQQ", d, shoff + i * shentsize) for i in range(shnum)]
+    out = set()
+    for s in secs:
+        if s[1] == 2:  # SHT_SYMTAB
+            so = secs[s[6]][4]
+            for j in range(s[5] // 24):
+                nm, = struct.unpack_from("<I", d, s[4] + j * 24)
+                out.add(d[so + nm:d.index(b"\0", so + nm)].decode())
+    return out
+
+
+if os.path.isfile(config) and os.path.isfile(dbg):
+    with open(config) as f:
+        on = [ln.strip() for ln in f if ln.rstrip().endswith("=y")]
+    net = [c for c in on if any(k in c for k in ("LWIP", "NETDEV", "VIRTIO_NET", "SOCKET"))]
+    check("the product kernel's effective config has no network stack or sockets", not net, net)
+    syms = elf_symbols(dbg)
+    calls = ["socket", "socketpair", "connect", "bind", "listen", "accept", "accept4", "sendto",
+             "sendmsg", "recvfrom", "recvmsg", "shutdown", "getsockopt", "setsockopt"]
+    have = [c for c in calls if "uk_syscall_r_" + c in syms]
+    check("the product kernel implements no socket syscall (no uk_syscall_r_socket, ...)",
+          "uk_syscall_r_openat" in syms and not have, have)
+else:
+    print("  skip  kernel config and symbols: not built here (%s)" % WORK)
 
 print("test_wasi: %d/%d passed" % (count - len(failures), count))
 sys.exit(1 if failures else 0)

@@ -130,5 +130,18 @@ check("fuel: a module importing a function named like the fuel exception is refu
       "reported as fuel", r["status"] == "refused" and p.returncode == 126 and
       "import not allowed" in r.get("console_tail", ""), r)
 
+# The guest's exact match on the fuel text, still exercised: an allowed import with the wrong
+# signature stays unlinked, and calling it traps (WAMR's text, not the module's): not fuel.
+wrong = (b"\0asm\1\0\0\0" + sec(1, vec([b"\x60\x00\x00"]))
+         + sec(2, vec([name("wasi_snapshot_preview1") + name("fd_write") + b"\x00\x00"]))
+         + sec(3, vec([b"\x00"])) + sec(5, vec([b"\x00\x01"]))
+         + sec(7, vec([name("_start") + b"\x00\x01", name("memory") + b"\x02\x00"]))
+         + sec(10, vec([b"\x04\x00\x10\x00\x0b"])))
+with open(os.path.join(SCRATCH, "wrongsig.wasm"), "wb") as f:
+    f.write(wrong)
+p, r = run(os.path.join(SCRATCH, "wrongsig.wasm"), "--fuel", "1000000", "--timeout", "120")
+check("fuel: calling an import left unlinked (wrong signature) is a trap, not fuel",
+      r["status"] == "trap" and p.returncode == 125, r)
+
 print("test_cpu: %d/%d passed" % (count - len(failures), count))
 sys.exit(1 if failures else 0)
