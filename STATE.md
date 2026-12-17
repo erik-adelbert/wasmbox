@@ -27,19 +27,17 @@ TCG, `-cpu cortex-a72`:
 
 ## Blocked on Erika (see design/erika.md)
 
-- Sign the `harness` PRs for the follow-ups below, as they come.
+- Sign the M0 follow-ups PR (#8–#11, one `harness` PR) and, after it merges, run
+  `terraform init && terraform plan` in `infra/github`: it should show one import and no changes (#10).
 - Network approvals for any new M1 host, listed in `design/erika.md` §6 when it gets blocked
   (2026-12-17: kraftkit and unikraft.io hosts denied, `www.musl-libc.org` approved,
   `sourceware.org` and `fossies.org` denied).
-- Accept or edit M2–M4 when M1 nears completion.
+- Review M1 (`design/milestones/m1-review.md`, PR #34) and accept or edit M2–M4.
 
 ## Next (agent)
 
-1. M0 follow-ups (milestone "M0: Harness"), all `harness` PRs:
-   - #8 the stop hook should only warn on a stale lock;
-   - #9 the bash guard blocks commands that only *mention* protected actions;
-   - #10 move off the deprecated `vulnerability_alerts` argument;
-   - #11 run `pi-check` inside `kvm-smoke`.
+1. M0 follow-ups #8–#11: done in one `harness` PR, waiting for Erika's signature. Then M2,
+   once Erika has reviewed M1 and accepted the M2 draft.
 2. M1: the product build lives in `unikernel/` (#15, done): `make m1-build`/`m1-run`/`m1-test`,
    16 behaviour tests, the `unikernel` workflow (TCG, then KVM on the Pi). Paging and W^X are on,
    with `tests/security/wx/` (#24, done); host allocations can't crash the guest (#28, done).
