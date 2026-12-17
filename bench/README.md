@@ -62,6 +62,8 @@ Without KVM, `m1.py` refuses; `--allow-tcg` exists for development only and mark
 - `-no-user-config`;
 - the kernel `Image` padded to 16 MiB.
 
+`paused` is ADR 0006's pooled run. QEMU is spawned with `-S` and QMP on a unix socket. Once it is ready, the clock restarts: the run's input is written in place into the slot's fixed-size disk (header version 2, its own tag), and QMP `cont` is sent. Its times are from that restart; `t_ready_ms` is spawn to ready, the pool's refill time.
+
 `qemu-alone` starts the same machine with `-S` and stops at its reply to `qmp_capabilities`, which comes once the machine is built: that is QEMU's own share.
 
 The variants take turns, as in M1, and every run must succeed. CI runs the script in the `bench`

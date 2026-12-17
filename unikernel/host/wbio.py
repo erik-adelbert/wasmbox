@@ -331,11 +331,14 @@ def unpack_params(data):
             "fuel": fuel}
 
 
-def build_input(path, module, argv, env=(), stdin=None, tree=None, params=None):
+def build_input(path, module, argv, env=(), stdin=None, tree=None, params=None, size=None):
     """Write the input disk to `path`. module: path of the .wasm; argv: argv[0] first (at least
     one entry); env: "NAME=value" strings; stdin: a binary file object (copied in chunks) or
     None; tree: a tree region (bytes, from build_tree) or None; params: a parameter block
-    (pack_params) for a version 2 header, or None for version 1. Returns the disk size."""
+    (pack_params) for a version 2 header, or None for version 1. size: write in place into an
+    existing disk of exactly this many bytes (a pooled slot's, ADR 0006: QEMU already has it
+    open, so its size can't change), all zero; else the disk is created at the size it needs.
+    Returns the disk size."""
     argv = [_bytes(a) for a in argv]
     env = [_bytes(e) for e in env]
     if not argv:
@@ -350,33 +353,48 @@ def build_input(path, module, argv, env=(), stdin=None, tree=None, params=None):
         raise ValueError("argv or env larger than %d bytes" % MAX_STRINGS)
     if os.path.getsize(module) > MAX_MODULE:
         raise ValueError("module of 4 GiB or more")
-    with open(path, "wb") as f:
-        f.truncate(0)
+    if size is not None and (os.path.getsize(path) != size or size % SECTOR):
+        raise ValueError("the disk is not %d bytes" % size)
+    room = size if size is not None else None  # a fixed disk: never write past its end
+
+    def fits(at, n):
+        if room is not None and n > room - at:
+            raise ValueError("the input needs more than the disk's %d bytes" % room)
+
+    with open(path, "r+b" if size is not None else "wb") as f:
+        if size is None:
+            f.truncate(0)
         off = SECTOR
         regions = []
         for typ, data in ((ARGV, _strings(argv)), (ENV, _strings(env))):
+            fits(off, len(data))
             f.seek(off)
             f.write(data)
             regions.append((typ, off, len(data)))
             off = _up(off + len(data))
+        fits(off, 0)
         f.seek(off)
-        n = _copy(stdin, f) if stdin is not None else 0
+        n = _copy(stdin, f, None if room is None else room - off) if stdin is not None else 0
         regions.append((STDIN, off, n))
         off = _up(off + n)
+        fits(off, os.path.getsize(module))
         f.seek(off)
         with open(module, "rb") as m:
-            n = _copy(m, f)
+            n = _copy(m, f, None if room is None else room - off)
         regions.append((MODULE, off, n))
         off = _up(off + n)
         if tree is not None:
             if len(tree) > MAX_TREE:
                 raise ValueError("tree region of more than %d bytes" % MAX_TREE)
+            fits(off, len(tree))
             f.seek(off)
             f.write(tree)
             regions.append((TREE, off, len(tree)))
             off = _up(off + len(tree))
-        size = off
-        f.truncate(size)
+        if size is None:
+            size = off
+            f.truncate(size)
+        fits(off, 0)
         f.seek(0)
         f.write(IN_HEADER.pack(IN_MAGIC, IN_VERSION if params is None else IN_VERSION_PARAMS,
                                len(regions), size))
@@ -390,12 +408,15 @@ def build_input(path, module, argv, env=(), stdin=None, tree=None, params=None):
     return size
 
 
-def _copy(src, dst):
+def _copy(src, dst, limit=None):
+    """Copy src to dst in chunks; with a limit, raise ValueError before writing past it."""
     n = 0
     while True:
         b = src.read(1 << 20)
         if not b:
             return n
+        if limit is not None and len(b) > limit - n:
+            raise ValueError("the input needs more than the disk's room")
         dst.write(b)
         n += len(b)
 

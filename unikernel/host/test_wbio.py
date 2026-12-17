@@ -164,6 +164,41 @@ class InputDisk(Tmp):
             with self.subTest(**{k: v}), self.assertRaises(ValueError):
                 wbio.pack_params(**dict(self.PARAMS, **{k: v}))
 
+    def test_in_place_into_a_fixed_disk(self):  # a pooled slot's in.img (ADR 0006)
+        p = self.path("slot.img")
+        with open(p, "wb") as f:
+            f.truncate(64 * 1024)
+        mod = self.module(b"\0asm\1\0\0\0")
+        n = wbio.build_input(p, mod, ["m.wasm", "x"], ["A=1"], io.BytesIO(b"in"),
+                             params=wbio.pack_params(**self.PARAMS), size=64 * 1024)
+        self.assertEqual(n, 64 * 1024)
+        with open(p, "rb") as f:
+            data = f.read()
+        self.assertEqual(len(data), 64 * 1024)
+        r = wbio.check_input(data)
+        self.assertEqual(self.region(data, r, wbio.STDIN), b"in")
+        self.assertEqual(self.region(data, r, wbio.ARGV), b"m.wasm\0x\0")
+
+    def test_in_place_never_grows_the_disk(self):
+        mod = self.module(b"\0asm\1\0\0\0")
+        big = self.module(b"\0asm\1\0\0\0" + bytes(8192))
+        for label, kw in (("stdin", dict(stdin=io.BytesIO(b"s" * 5000))),
+                          ("module", dict(module=big)),
+                          ("argv", dict(argv=["m", "a" * 5000]))):
+            with self.subTest(label):
+                p = self.path("small.img")
+                with open(p, "wb") as f:
+                    f.truncate(4096)
+                with self.assertRaisesRegex(ValueError, "more than the disk"):
+                    wbio.build_input(p, kw.get("module", mod), kw.get("argv", ["m"]),
+                                     stdin=kw.get("stdin"), size=4096)
+                self.assertEqual(os.path.getsize(p), 4096)
+        p = self.path("odd.img")
+        with open(p, "wb") as f:
+            f.truncate(4096)
+        with self.assertRaisesRegex(ValueError, "not 8192 bytes"):
+            wbio.build_input(p, mod, ["m"], size=8192)
+
     def test_validator_rejects_each_broken_param(self):
         good, _ = self.build(params=wbio.pack_params(**self.PARAMS))
         at = wbio.IN_PARAMS_AT
