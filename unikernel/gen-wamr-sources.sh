@@ -7,12 +7,6 @@
 #   --check  exit 1 if the committed file differs from what WAMR's CMake produces
 set -euo pipefail
 
-# Fast interpreter (ADR 0003), WASI, no threads, no SIMD, software bounds checks.
-CMAKE_FLAGS='-DCMAKE_BUILD_TYPE=MinSizeRel -DWAMR_BUILD_INTERP=1 -DWAMR_BUILD_FAST_INTERP=1
--DWAMR_BUILD_AOT=0 -DWAMR_BUILD_JIT=0 -DWAMR_BUILD_FAST_JIT=0 -DWAMR_BUILD_LIBC_WASI=1
--DWAMR_BUILD_LIBC_BUILTIN=0 -DWAMR_BUILD_LIB_PTHREAD=0 -DWAMR_BUILD_THREAD_MGR=0
--DWAMR_BUILD_SHARED_MEMORY=0 -DWAMR_DISABLE_HW_BOUND_CHECK=1 -DWAMR_BUILD_SIMD=0'
-
 here="$(cd "$(dirname "$0")" && pwd)"
 if [[ "${1:-}" != --inside ]]; then
   check=0
@@ -37,9 +31,11 @@ fi
 
 [[ -f /.dockerenv ]] || { echo "--inside runs only in the build container" >&2; exit 1; }
 rm -rf /w/wamr-cc
+# shellcheck source=pins.sh
+. /u/pins.sh
 # shellcheck disable=SC2086 # word splitting of the flag list is intended
 cmake -S /w/src/wamr/product-mini/platforms/linux -B /w/wamr-cc -DCMAKE_EXPORT_COMPILE_COMMANDS=ON \
-  $CMAKE_FLAGS > /w/wamr-cc.log 2>&1 || { echo "cmake failed, see /w/wamr-cc.log" >&2; exit 1; }
+  $WAMR_CMAKE_FLAGS > /w/wamr-cc.log 2>&1 || { echo "cmake failed, see /w/wamr-cc.log" >&2; exit 1; }
 python3 -I - /w/wamr-cc/compile_commands.json <<'PY'
 import json, shlex, sys
 root = '/w/src/wamr/'

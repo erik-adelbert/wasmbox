@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Boots the WasmBox unikernel under QEMU and runs one WASM module. This is `make m1-run`.
 #
-# Usage: unikernel/run.sh [-k kernel] [-i initrd] [-a kvm|tcg] [-t seconds] [-l log] [/module.wasm]
+# Usage: unikernel/run.sh [-k kernel] [-i initrd] [-a kvm|tcg] [-t seconds] [-l log] [-n] [/module.wasm]
+#   -n: print the QEMU command (NUL-separated) instead of running it.
 #   With no module: boots out/hello.cpio and exits 0 only if the guest prints
 #   "hello from wasm" and the module exits 0 (the M1 check).
 #   With a module (a path inside the initrd): prints the guest's output and exits with the
@@ -23,14 +24,16 @@ initrd=""
 accel="${WASMBOX_ACCEL:-}"
 limit=""
 log=""
-while getopts k:i:a:t:l: opt; do
+dry=0
+while getopts k:i:a:t:l:n opt; do
   case "$opt" in
     k) kernel="$OPTARG" ;;
     i) initrd="$OPTARG" ;;
     a) accel="$OPTARG" ;;
     t) [[ "$OPTARG" =~ ^[0-9]+$ ]] || { echo "-t needs seconds" >&2; exit 2; }; limit="$OPTARG" ;;
     l) log="$OPTARG" ;;
-    *) sed -n '3,13p' "$0" >&2; exit 2 ;;
+    n) dry=1 ;;
+    *) sed -n '3,17p' "$0" >&2; exit 2 ;;
   esac
 done
 shift $((OPTIND - 1))
@@ -75,6 +78,9 @@ else
   qemu=(docker run --rm -v "$(dirname "$kernel")":"$(dirname "$kernel")":ro
     -v "$(dirname "$initrd")":"$(dirname "$initrd")":ro "$image" qemu-system-aarch64)
 fi
+
+# -n: print the QEMU command, NUL-separated, and stop (bench/m1.py boots exactly this).
+if ((dry)); then printf '%s\0' "${qemu[@]}" "${qargs[@]}"; exit 0; fi
 
 tmp="$(mktemp)"
 trap 'rm -f "$tmp"' EXIT

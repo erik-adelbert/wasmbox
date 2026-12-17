@@ -41,9 +41,10 @@ TCG, `-cpu cortex-a72`:
    - #10 move off the deprecated `vulnerability_alerts` argument;
    - #11 run `pi-check` inside `kvm-smoke`.
 2. M1: the product build lives in `unikernel/` (#15, done): `make m1-build`/`m1-run`/`m1-test`,
-   15 behaviour tests, the `unikernel` workflow (TCG, then KVM on the Pi). #24: paging and W^X
-   are on in the product; the W^X probes are `tests/security/wx/` tests (a `harness` PR for
-   Erika). Next: the measurements on the Pi (#16, #17), and the heap OOM crash (#28).
+   16 behaviour tests, the `unikernel` workflow (TCG, then KVM on the Pi). Paging and W^X are on,
+   with `tests/security/wx/` (#24, done); host allocations can't crash the guest (#28, done).
+   Measurements (#16, #17): `bench/m1.py` and a `bench` job on the Pi, in a `harness` PR for
+   Erika; then the first results committed to `bench/results/` from a run on `main`.
 
 ## Known facts / gotchas
 
