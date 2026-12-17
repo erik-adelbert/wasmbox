@@ -18,7 +18,7 @@ the repo so that `make check` doesn't lint the fetched sources.
 | `Dockerfile` | Build image: Debian trixie by digest, every package at an exact version, WASI SDK by sha256 |
 | `pins.sh` | Unikraft, lib-musl and WAMR commits; the musl tarball's sha256 and its two sources |
 | `build.sh` | Fetches the pinned sources, applies `patches/`, builds `product` (and `tight`), checks for LSE atomics |
-| `run.sh` | Boots one module under QEMU: KVM if `/dev/kvm` is usable, else TCG; host QEMU if present, else the build image |
+| `run.sh` | Boots one module under QEMU: KVM if `/dev/kvm` is usable, else TCG (or `WASMBOX_ACCEL`); host QEMU if present, else the build image |
 | `defconfig` | Unikraft configuration |
 | `app/` | `main.c` (loads and runs the module), `uk_platform.c` (stack bound), build glue, the WAMR source list |
 | `gen-wamr-sources.sh` | Regenerates `app/wamr-sources.uk` from WAMR's CMake; `--check` compares |
