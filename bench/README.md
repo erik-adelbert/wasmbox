@@ -62,7 +62,7 @@ Without KVM, `m1.py` refuses; `--allow-tcg` exists for development only and mark
 - `-no-user-config`;
 - the kernel `Image` padded to 16 MiB.
 
-`qemu-alone` starts the same machine with `-S` and stops at QMP's greeting: that is QEMU's own share.
+`qemu-alone` starts the same machine with `-S` and stops at its reply to `qmp_capabilities`, which comes once the machine is built: that is QEMU's own share.
 
 The variants take turns, as in M1, and every run must succeed. CI runs the script in the `bench`
 job on the Pi, uploading `m2-coldstart.json` in the `m1-bench` artifact. Without KVM it refuses;
@@ -71,7 +71,7 @@ nothing).
 
 ### Results (Pi 4, KVM)
 
-The results are in `m2-coldstart-20261217T215034Z-b77156cff834.json`: medians of 15 interleaved runs. That run is the PCI-free kernel, with the banner still on.
+The results are in `m2-coldstart-20261217T215034Z-b77156cff834.json`: medians of 15 interleaved runs. That run's `base` is the PCI-free kernel, still with the banner. Its `quiet` variant is the same kernel without the banner, which is today's product kernel. Since then the script has dropped that variant, because it now matches `base`.
 
 **Two changes became defaults:**
 
@@ -79,26 +79,28 @@ The results are in `m2-coldstart-20261217T215034Z-b77156cff834.json`: medians of
    - The first run (#64) had a `highmem=off` variant (16 buses). It cut the whole run by 140 ms.
    - With PCI gone, the run to the module's exit line dropped from 400 to 249 ms, and `highmem=off` gains nothing.
    - M1's own command dropped from 437 to 289 ms (277 at M1).
-   - `build.sh` now refuses a config that has the PCI bus.
-2. **No boot banner.** It is about 400 characters, each one written as an exit to QEMU. Removing it saves 11 ms (249 to 238 ms) and 13 ms to `main`.
+   - `build.sh` refuses a config with the PCI bus.
+2. **No boot banner.** It is about 400 characters, each one written as an exit to QEMU. Removing it saves 11 ms (249.1 to 238.1 ms to the exit line) and 13 ms to `main`. `build.sh` refuses a config with the banner.
 
-**What doesn't help:**
-- **Guest RAM** from 64 MiB to 4 GiB: within a few ms. Neither QEMU nor the guest touches memory it doesn't use.
-- **`acpi=off`, `-no-user-config`, `highmem=off`:** noise.
+**What doesn't help, or isn't open to us:**
+- **Less guest RAM:** 64 MiB gains nothing over the base's 161 MiB. More RAM costs a little: the exit line is at 254.6 ms with 1 GiB and 256.8 ms with 4 GiB. That extra comes after the VM exists (the guest counter goes from 77 to 83 ms).
+- **`acpi=off`, `-no-user-config`, `highmem=off`:** each within 2 ms, which is noise.
 - **No disks** saves 16 ms, but the run disks are the I/O path (ADR 0004).
-- **M1's `-nographic`** costs 64 ms more than wasmbox's `-nodefaults -serial stdio`: its default devices and monitor mux.
-- **The kernel file's size** costs about 9.7 ms per MiB: padding the Image to 16 MiB adds 140 ms. QEMU reads the file and copies it into guest RAM at reset. The 1.6 MB kernel pays about 15 ms of that.
+- **M1's `-nographic`** costs 64 ms more than wasmbox's `-nodefaults -serial stdio`. The cause is untested; likely its default devices and monitor.
+- **The kernel file's size** costs 9.7 ms per MiB: padding the Image to 16 MiB adds 140 ms. Almost all of that falls before the VM exists (the first byte moves 138 ms, the guest counter 12 ms), so it is QEMU's loading, not the guest. At about 100 MiB/s it is too slow to be a plain file read and copy, and the cause is unexplained. If the cost is linear from zero, the 1.6 MB kernel pays about 15 ms.
+- **The rest of #43's list:** `-cpu host` is already the base. QEMU 8.2 has no `microvm` machine for arm64.
 
-**Where the 238 ms go now.** Base run, banner off:
+**Where the time goes now.** Banner-off kernel; per-run medians, so the rows don't add up exactly:
 
 | Phase | ms | Source |
 |---|---|---|
-| QEMU before the VM exists | ~154 | `t_main_ms` minus the guest's counter at `main` |
-| QEMU's remaining setup, then the guest's early boot (page tables, heap, IRQs) | ~42 | guest counter minus guest monotonic clock |
-| Guest from time init to `main`: vfs, initrd, virtio | ~21 | guest monotonic clock, banner off |
-| The module (`hello.wasm`) and its status record | ~18 | `t_done_ms` minus `t_main_ms` |
-| Shutdown and QEMU's exit (after the result) | ~25 | `t_exit_ms` minus `t_done_ms` |
+| QEMU before the VM exists | 153 | `t_main_ms` minus the guest's counter at `main` |
+| QEMU's remaining setup, then the guest's early boot (page tables, heap, IRQs) | 43 | guest counter minus guest monotonic clock |
+| Guest from time init to `main`: vfs, initrd, virtio | 21 | guest monotonic clock |
+| The module (`hello.wasm`) and its status record | 20 | `t_done_ms` minus `t_main_ms` |
+| **The result, from spawn** | **238** | `t_done_ms` |
+| Shutdown and QEMU's exit, after the result | 24 | `t_exit_ms` minus `t_done_ms` |
 
-For QEMU alone, `qemu-alone` measures 182 ms to ready: spawn to the reply to `qmp_capabilities`, with the machine built and the kernel loaded but no guest running. So about two thirds of the run is QEMU starting: the process, the accelerator, the board and loading the kernel. It happens before any guest code runs, and a lighter guest can't remove it. That is #44's job: a pool of pre-booted guests removes both QEMU's start and the guest's boot, while a snapshot restore would still pay QEMU's start.
+QEMU alone (`qemu-alone`) takes 182 ms to ready: spawn to the reply to `qmp_capabilities`, with the machine built and the kernel loaded but no guest running. That is 76% of the 238 ms. Even the 153 ms before the VM exists is 64%. Neither part runs guest code, so a lighter guest can't remove it. That is #44's job: a pool of pre-booted guests removes both QEMU's start and the guest's boot, while a snapshot restore would still pay QEMU's start.
 
-The split between the first two rows assumes that the virtual counter starts when KVM creates the VM. That is about 28 ms before QEMU is ready (154 against 182 ms), so the second row also holds QEMU's last setup: device reset, and copying the kernel and initrd into guest RAM. The guest's early boot on its own is under 42 ms.
+The split between the first two rows assumes that the virtual counter starts when KVM creates the VM. That is about 29 ms before QEMU is ready (153 against 182 ms), so the second row also holds QEMU's last setup: device reset and copying the kernel and initrd into guest RAM. A cross-variant estimate puts the guest's own early boot at roughly 15 ms: 217.6 ms to `main`, minus QEMU's 182.5, minus the 21.4 after time init.

@@ -2,7 +2,7 @@
 # Builds the WasmBox unikernel (Unikraft + musl + WAMR fast interpreter) for QEMU arm64 virt,
 # Cortex-A72, plus the hello module. This is `make m1-build`.
 #
-# Usage: unikernel/build.sh [product|tight|wxprobe]...     (default: product)
+# Usage: unikernel/build.sh [product|tight|wxprobe|fuel|quiet]...     (default: product)
 #   product  the image (ADRs 0002, 0003)
 #   tight    test-only variant: WAMR's native stack bound is set 2 KiB below the caller
 #   wxprobe  test-only: tests/security/wx/wxprobe.c in place of main.c, same config (W^X tests)
@@ -98,6 +98,10 @@ build() { # build <variant>
   # No PCI bus (#43): a Kconfig `imply` brought it in once, unasked; refuse it coming back.
   if grep -q '^CONFIG_LIBUKBUS_PCI=y' "$app/.config"; then
     echo "$v: the PCI bus is enabled (see the defconfig's note, #43)" >&2
+    exit 1
+  fi
+  if ! grep -q '^CONFIG_LIBUKBOOT_BANNER_NONE=y' "$app/.config"; then
+    echo "$v: the boot banner is enabled (see the defconfig's note, #43)" >&2
     exit 1
   fi
   uk -j"$(nproc)" > "$out.log" 2>&1 || {

@@ -7,7 +7,7 @@ on the run disks) with one change. They take turns, one run each per round, so h
 changes spread over all of them alike. Per run, from just before QEMU is spawned (monotonic
 clock): the first console byte, the guest's "main at" line (and the guest's own clock there,
 -B 1), the module's exit line, and QEMU's exit. "qemu-alone" times QEMU itself: the same
-machine with no guest running (-S), to its QMP greeting, then quit.
+machine with no guest running (-S), to its reply to qmp_capabilities, then quit.
 
 Needs qemu-system-aarch64 on the host and KVM for numbers worth publishing (CLAUDE.md);
 --allow-tcg is for checking the script, and its numbers are not to be committed.
@@ -56,7 +56,7 @@ METHOD = {
                  "main().",
     "guest_main_us": "Unikraft's monotonic clock at main(): it starts at ukplat_time_init, after "
                      "the early boot, constructors, heap and interrupt setup, so it covers only "
-                     "what follows (vfs, initrd, virtio probe, the banner).",
+                     "what follows (vfs, initrd, virtio probe).",
     "guest_counter_us": "CNTVCT_EL0 / CNTFRQ_EL0 at main(): under KVM the virtual counter starts "
                         "near the VM's creation, so this is the guest's whole life to main(), "
                         "early boot included (an assumption: compare with t_main_ms).",
@@ -100,7 +100,7 @@ def variants(base_cmd, padded_cmd, initrd_cmd, ram):
     q = base_cmd.index("qemu-system-aarch64")
     v = {
         "base": ("the product run, as wasmbox launches it (-m %dM)" % ram, base_cmd),
-        "qemu-alone": ("the same machine and devices, no guest code (-S), to the QMP greeting",
+        "qemu-alone": ("the same machine and devices, no guest code (-S), to the qmp_capabilities reply",
                        drop(base_cmd, ("-serial", None), ("-monitor", None)) +
                        ["-S", "-qmp", "stdio"]),
         "ram-64M": ("guest RAM 64 MiB", opt(base_cmd, "-m", "64M")),
