@@ -1,0 +1,29 @@
+diff --git a/lib/vfscore/task.c b/lib/vfscore/task.c
+index ef6e9f22..9382f9d4 100644
+--- a/lib/vfscore/task.c
++++ b/lib/vfscore/task.c
+@@ -65,7 +65,8 @@ path_conv(const char *wd, const char *cpath, char *full)
+ 	len = strlen(path);
+ 	if (len >= PATH_MAX)
+ 		return ENAMETOOLONG;
+-	if (strlen(wd) + len >= PATH_MAX)
++	/* wd, a '/', path and the NUL (WasmBox, #42: was one short). */
++	if (strlen(wd) + 1 + len >= PATH_MAX)
+ 		return ENAMETOOLONG;
+ 	src = path;
+ 	tgt = full;
+@@ -77,7 +78,13 @@ path_conv(const char *wd, const char *cpath, char *full)
+ 		strlcpy(full, wd, PATH_MAX);
+ 		len = strlen(wd);
+ 		tgt += len;
+-		if (len > 1 && path[0] != '.') {
++		/* Join with '/' unless the first component is "." or ".."
++		 * (handled below): "sub" + ".env" is "sub/.env", not
++		 * "sub.env" (WasmBox, #42). */
++		if (len > 1 &&
++		    !(path[0] == '.' &&
++		      (path[1] == '\0' || path[1] == '/' ||
++		       (path[1] == '.' && (path[2] == '\0' || path[2] == '/'))))) {
+ 			*tgt = '/';
+ 			tgt++;
+ 			len++;

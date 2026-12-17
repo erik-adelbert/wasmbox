@@ -385,5 +385,63 @@ for bad in (["--fuel", "0"], ["--fuel", str(1 << 31)], ["--cpu-ms", "0"]):
                        capture_output=True)
     check("bad %s: usage error" % " ".join(bad), p.returncode == 2, p.stderr[-200:])
 
+# --- #42: directory grants (ADR 0007), read-only ---------------------------------------------
+G = tempfile.mkdtemp(prefix="wasmbox-grant.")
+os.makedirs(os.path.join(G, "a", "sub"))
+os.makedirs(os.path.join(G, "b"))
+with open(os.path.join(G, "a", "f.txt"), "w") as f:
+    f.write("granted\n")
+with open(os.path.join(G, "a", "sub", "g.txt"), "w") as f:
+    f.write("deep\n")
+with open(os.path.join(G, "b", "other"), "w") as f:
+    f.write("second\n")
+A, B = os.path.join(G, "a"), os.path.join(G, "b")
+p, r = run("fs_probe.wasm", "ls", "/data", "cat", "/data/f.txt", "cat", "/data/sub/g.txt",
+           "cat", "/other/other", flags=["--dir", A + ":/data", "--dir", B + ":/other"])
+check("grant: two read-only grants list and read, in place", r["status"] == "exit" and
+      p.stdout == (b"  f.txt\n  sub\nls /data: ok\ngranted\ncat /data/f.txt: ok\n"
+                   b"deep\ncat /data/sub/g.txt: ok\nsecond\ncat /other/other: ok\n") and
+      r["tree_bytes"] > 0, (p.stdout, r))
+p, r = run("fs_probe.wasm", "write", "/data/new", "x", "write", "/data/f.txt", "x", "mkdir",
+           "/data/d", "rm", "/data/f.txt", "cat", "/data/f.txt", flags=["--dir", A + ":/data"])
+check("grant: writes to a read-only grant fail (EROFS), the file is intact",
+      p.stdout == (b"write /data/new: Read-only file system\nwrite /data/f.txt: Read-only file "
+                   b"system\nmkdir /data/d: Read-only file system\nrm /data/f.txt: Read-only "
+                   b"file system\ngranted\ncat /data/f.txt: ok\n"), p.stdout)
+with open(os.path.join(A, "f.txt")) as f:
+    check("grant: the host file is unchanged", f.read() == "granted\n")
+p, r = run("fs_probe.wasm", "ls", "/", "cat", "/data/f.txt")
+check("no grant: no files at all", r["status"] == "exit" and b"ls /: ok" not in p.stdout and
+      b"cat /data/f.txt: ok" not in p.stdout, p.stdout)
+p, r = run("fs_probe.wasm", "cat", "/data/../other/other", "cat", "/data/../../dev/null",
+           flags=["--dir", A + ":/data", "--dir", B + ":/other"])
+check("grant: .. out of a grant is refused", r["status"] == "exit" and b": ok" not in p.stdout,
+      p.stdout)
+# vfscore joined "sub" + ".env" as "sub.env" (patches/unikraft-vfscore-path-conv.patch).
+D = os.path.join(G, "dot")
+os.makedirs(os.path.join(D, "sub"))
+for n, t in (("sub/.env", "right\n"), ("sub.env", "decoy\n"), ("sub/..x", "dots\n")):
+    with open(os.path.join(D, n), "w") as f:
+        f.write(t)
+p, r = run("fs_probe.wasm", "cat", "/d/sub/.env", "cat", "/d/sub/..x", flags=["--dir", D + ":/d"])
+check("grant: a dotfile in a subdirectory is that file, not its sibling",
+      p.stdout == b"right\ncat /d/sub/.env: ok\ndots\ncat /d/sub/..x: ok\n", p.stdout)
+# A large grant: 24 MiB of data, the guest RAM sized for it (wasmbox grants_ram).
+big = os.path.join(G, "big")
+os.makedirs(big)
+data = bytes(range(256)) * (24 * 4096)
+with open(os.path.join(big, "blob"), "wb") as f:
+    f.write(data)
+want = 0
+for b in data:
+    want = (want * 31 + b) & ((1 << 64) - 1)
+p, r = run("fs_probe.wasm", "sum", "/big/blob", flags=["--dir", big + ":/big"])
+check("grant: a 24 MiB file arrives whole (size and checksum)", r["status"] == "exit" and
+      p.stdout.startswith(b"/big/blob: %d bytes, sum %d\n" % (len(data), want)), (p.stdout, r))
+p = subprocess.run([sys.executable, WASMBOX, "run", "--dir", big + ":/big", "--dir-max", "16M",
+                    os.path.join(MODS, "fs_probe.wasm")], capture_output=True)
+check("grant: over --dir-max is a usage error", p.returncode == 2 and b"--dir-max" in p.stderr,
+      p.stderr[-200:])
+
 print("test_run: %d/%d passed" % (count - len(failures), count))
 sys.exit(1 if failures else 0)

@@ -43,7 +43,8 @@
 #define REC_STATUS 3
 #define STATUS_TRUNCATED 1
 
-enum { R_ARGV = 1, R_ENV, R_STDIN, R_MODULE };
+enum { R_ARGV = 1, R_ENV, R_STDIN, R_MODULE, R_TREE };
+#define MAX_TREE_BYTES (1ull << 30) /* io-format.md: the tree region */
 
 static const char IN_MAGIC[8] = {'W', 'B', 'X', 'I', 'N', 0, 0, 1};
 
@@ -253,7 +254,7 @@ static int header_check(const uint8_t *h, struct region *reg, char *err,
 		uint32_t type = le32(e), flags = le32(e + 4);
 		uint64_t off = le64(e + 8), len = le64(e + 16);
 
-		if (type < R_ARGV || type > R_MODULE || reg[type].present)
+		if (type < R_ARGV || type > R_TREE || reg[type].present)
 			return errf(err, errlen, "region %u: bad type", i),
 			       -EINVAL;
 		if (flags)
@@ -277,6 +278,8 @@ static int header_check(const uint8_t *h, struct region *reg, char *err,
 		return errf(err, errlen, "argv or env too large"), -E2BIG;
 	if (reg[R_MODULE].len > UINT32_MAX)
 		return errf(err, errlen, "module too large"), -E2BIG;
+	if (reg[R_TREE].present && reg[R_TREE].len > MAX_TREE_BYTES)
+		return errf(err, errlen, "tree too large"), -E2BIG;
 	return 0;
 }
 
@@ -592,7 +595,7 @@ static const struct uk_file err_file = {
 
 int runio_init(struct runio *r, char *err, size_t errlen)
 {
-	struct region reg[R_MODULE + 1] = {0};
+	struct region reg[R_TREE + 1] = {0};
 	uint8_t *hdr;
 	int rc;
 
@@ -632,6 +635,15 @@ int runio_init(struct runio *r, char *err, size_t errlen)
 		return errf(err, errlen, "module does not fit in RAM"), -ENOMEM;
 	if (disk_read_bytes(reg[R_MODULE].off, reg[R_MODULE].len, r->module))
 		return errf(err, errlen, "cannot read the module"), -EIO;
+	if (reg[R_TREE].present) {
+		r->tree_size = reg[R_TREE].len;
+		r->tree = malloc(r->tree_size ? r->tree_size : 1);
+		if (!r->tree)
+			return errf(err, errlen, "tree does not fit in RAM"),
+			       -ENOMEM;
+		if (disk_read_bytes(reg[R_TREE].off, reg[R_TREE].len, r->tree))
+			return errf(err, errlen, "cannot read the tree"), -EIO;
+	}
 	if (reg[R_STDIN].present) {
 		stdin_off = reg[R_STDIN].off;
 		stdin_len = reg[R_STDIN].len;

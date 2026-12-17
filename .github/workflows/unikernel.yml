@@ -117,6 +117,9 @@ jobs:
       - name: WASI surface security tests (KVM, issue 42)
         if: ${{ !cancelled() }}
         run: PYTHONDONTWRITEBYTECODE=1 tests/security/wasi/test_wasi.py
+      - name: Directory grant security tests (KVM, issue 42)
+        if: ${{ !cancelled() }}
+        run: PYTHONDONTWRITEBYTECODE=1 tests/security/wasi/test_grants.py
       - name: Upload KVM logs
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

@@ -5,6 +5,14 @@ Usage: wasmbox run [options] MODULE.wasm [ARG...]
 
   --env NAME=value     add to the module's environment (repeatable; empty by default)
   --stdin FILE         the module's stdin ('-' = this process's stdin; default: empty)
+  --dir HOST:GUEST[:ro]
+                       grant the directory HOST to the module at the absolute path GUEST,
+                       read-only (ADR 0007; :rw comes later). Repeatable, up to 8, paths not
+                       nested. A copy: the guest gets its files and directories in RAM, never
+                       the host directory. A symlink or other special file in it is refused.
+                       No grant: the module has no files beyond stdin, stdout and stderr.
+  --dir-max SIZE       the most the grants may take together (default 64M, at most 1G), and
+                       at most 16384 files and directories. Hard-linked files are refused.
   --timeout SECONDS    wall-clock limit for the whole run, boot included (default 60; tcg 300)
   --memory SIZE        the module's linear memory limit, e.g. 64M (default), 64K..4G in 64 KiB
                        steps. A module whose initial memory is larger is refused; memory.grow
@@ -78,6 +86,15 @@ GUEST_RAM_BASE = 32 << 20
 GUEST_RAM_PER_LIMIT = 2
 GUEST_RAM_PER_MODULE = 1.5
 GUEST_RAM_PER_CODE = 17
+# Grants (ADR 0007): the tree region is read into one buffer, and each file is copied into its
+# own ramfs buffer while the region is still there; the kernel's buddy allocator rounds each up
+# to a power of two (wbio.buddy). Each file or directory also costs a ramfs node, a vnode, a
+# dentry and copies of its name and path, each at least a page: 16 KiB an entry, measured with
+# 1-byte files under TCG (#42: 2048 files +32 MiB, 8192 +127 MiB; one 8 MiB file +28 MiB).
+# wbio.MAX_GRANT_ENTRIES caps the count.
+GUEST_RAM_PER_ENTRY = 10 << 10  # plus the file's data, which wbio counts with buddy()
+GUEST_RAM_PER_NAME = 2
+MAX_DIR = 1 << 30
 
 
 def work_dir():
@@ -136,11 +153,47 @@ def code_size(path):
     return 0
 
 
-def guest_ram_mib(memory, module):
-    """Guest RAM for a linear-memory limit and a module: see GUEST_RAM_* (measured, #39)."""
+def parse_dir(text):
+    """--dir HOST:GUEST[:ro] -> (host, guest, rw). The guest path starts with '/' and holds no
+    ':', so the last ':' before it splits the two."""
+    mode = "ro"
+    for m in ("ro", "rw"):
+        if text.endswith(":" + m):
+            text, mode = text[:-len(m) - 1], m
+    if mode == "rw":
+        raise wbio.GrantError("read-write grants come with ADR 0007 step 3 (not yet)")
+    host, sep, guest = text.rpartition(":")
+    if not sep or not host:
+        raise wbio.GrantError("%r is not HOST:GUEST[:ro]" % text)
+    # "link/" or "link/." would hide a symlink from islink and O_NOFOLLOW.
+    host = os.path.normpath(host)
+    if not os.path.isdir(host) or os.path.islink(host):
+        raise wbio.GrantError("%s: not a directory" % host)
+    return host, guest, False
+
+
+def guest_ram_mib(memory, module, tree=0, stats=None):
+    """Guest RAM for a linear-memory limit, a module, and a tree region of `tree` bytes whose
+    contents wbio counted in `stats`: see GUEST_RAM_* (measured, #39)."""
+    stats = stats or {}
     need = (GUEST_RAM_BASE + GUEST_RAM_PER_LIMIT * memory
-            + GUEST_RAM_PER_MODULE * os.path.getsize(module) + GUEST_RAM_PER_CODE * code_size(module))
+            + GUEST_RAM_PER_MODULE * os.path.getsize(module) + GUEST_RAM_PER_CODE * code_size(module)
+            + grants_ram(tree, stats))
     return -(-int(need) // (1 << 20))
+
+
+def grants_ram(tree, stats):
+    """Heap for the grants: every block the guest allocates for them (the tree buffer, ukcpio's
+    region per grant, each file's buffer: wbio.buddy), plus the per-entry costs, plus the largest
+    block once more. The heap starts at an aligned base, so its first block of 2^k bytes lies at
+    offset 2^k: below that the space only holds smaller blocks (measured: one 130 MiB file needs
+    two 256 MiB blocks, refused without the extra one)."""
+    if not tree:
+        return 0
+    blocks = wbio.buddy(tree) + stats.get("regions", 0) + stats.get("data", 0)
+    return (blocks + max(wbio.buddy(tree), stats.get("largest", 0))
+            + GUEST_RAM_PER_ENTRY * stats.get("entries", 0)
+            + GUEST_RAM_PER_NAME * stats.get("names", 0))
 
 
 def host_ram_mib():
@@ -279,7 +332,8 @@ def run(opts, module, argv):
                     shutil.copyfile(opts.input_disk, os.path.join(tmp, "in.img"))
                 else:
                     wbio.build_input(os.path.join(tmp, "in.img"), module,
-                                     [os.path.basename(module)] + argv, opts.env, stdin)
+                                     [os.path.basename(module)] + argv, opts.env, stdin,
+                                     opts.tree)
                 out_size = wbio.make_output(os.path.join(tmp, "out.img"), opts.max_output)
                 rootfs = opts.rootfs
                 if not rootfs:
@@ -290,13 +344,14 @@ def run(opts, module, argv):
         finally:
             if stdin is not None and stdin is not sys.stdin.buffer:
                 stdin.close()
-        ram = opts.guest_ram or guest_ram_mib(opts.memory, module)
+        ram = opts.guest_ram or guest_ram_mib(opts.memory, module, len(opts.tree or b""),
+                                                 opts.tree_stats)
         host = host_ram_mib()
         if host and ram > host:
             raise RuntimeError("the run needs %d MiB of guest RAM (--memory %d MiB and the "
                                "module), more than this machine's %d MiB" %
                                (ram, opts.memory >> 20, host))
-        result.update(memory=opts.memory, guest_ram_mib=ram,
+        result.update(memory=opts.memory, guest_ram_mib=ram, tree_bytes=len(opts.tree or b""),
                       kernel=os.path.basename(os.path.dirname(opts.kernel)))
         cmd, container = qemu_command(opts.accel, opts.kernel, rootfs, tmp, opts.timeout, tag,
                                       ram, opts.memory, opts.fuel, opts.cpu_ms,
@@ -387,6 +442,8 @@ def main():
     r = sub.add_parser("run", usage="wasmbox run [options] MODULE.wasm [ARG...]")
     r.add_argument("--env", action="append", default=[])
     r.add_argument("--stdin")
+    r.add_argument("--dir", action="append", default=[])
+    r.add_argument("--dir-max", type=parse_size, default="64M")
     r.add_argument("--timeout", type=float)
     r.add_argument("--max-output", type=int, default=1 << 20)
     r.add_argument("--memory", type=parse_size, default="64M")
@@ -421,6 +478,15 @@ def main():
         ap.error("--guest-ram must be 16..2^20 MiB")
     if not 64 << 10 <= opts.memory <= MAX_MEMORY or opts.memory % (64 << 10):
         ap.error("--memory must be a multiple of 64 KiB, from 64K to 4G")
+    if not 1 <= opts.dir_max <= MAX_DIR:
+        ap.error("--dir-max must be 1..1G")
+    opts.tree, opts.tree_stats = None, {}
+    if opts.dir:
+        try:
+            opts.tree = wbio.build_tree([parse_dir(d) for d in opts.dir], opts.dir_max,
+                                        opts.tree_stats)
+        except (wbio.GrantError, OSError) as e:
+            ap.error("--dir: %s" % e)
     try:
         for f in (opts.kernel, opts.rootfs or opts.kernel, opts.module):
             if not os.path.isfile(f):

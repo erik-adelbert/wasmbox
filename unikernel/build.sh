@@ -71,8 +71,9 @@ fetch() { # fetch <dir> <repo> <commit>: clean checkout of exactly <commit>
 fetch unikraft "$UK_REPO" "$UK_COMMIT"
 fetch libs/musl "$MUSL_REPO" "$MUSL_COMMIT"
 fetch wamr "$WAMR_REPO" "$WAMR_COMMIT"
-git -C "$W/src/unikraft" apply /u/patches/unikraft-arm64-syscall-handler-include.patch ||
-  { echo "unikraft patch does not apply" >&2; exit 1; }
+for p in /u/patches/unikraft-*.patch; do   # on the clean checkout fetch just made
+  git -C "$W/src/unikraft" apply "$p" || { echo "$p does not apply" >&2; exit 1; }
+done
 
 build() { # build <variant>
   local v="$1" app="$W/app-$1" out="$W/build/$1" k lse

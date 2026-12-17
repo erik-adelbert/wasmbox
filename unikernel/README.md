@@ -65,12 +65,25 @@ refused function.
 | Functions | Status | Why |
 |---|---|---|
 | `args_*`, `environ_*`, `clock_*`, `random_get`, `sched_yield`, `poll_oneoff`, `proc_exit` | supported | |
-| `fd_*` (21) and `path_*` (10) | supported | Files exist only under preopens, and there are none yet (grants: #42). |
+| `fd_*` (21) and `path_*` (10) | supported | Files exist only under granted directories (`--dir`, below): with none, a module has no files. |
 | `sock_accept`, `sock_recv`, `sock_send`, `sock_shutdown` | supported, always fail | wasi-libc imports `sock_recv` into ordinary programs. They reach musl socket syscalls that this kernel doesn't implement (ENOSYS). Tested on fds 0 to 15, and against the kernel's symbols. |
 | WAMR's socket extension: `sock_open`, `sock_connect`, `sock_bind`, `sock_listen`, `sock_addr_resolve` and 43 more | refused | The only way to create a socket. WAMR can't build them out, so the loader refuses them. |
 | `proc_raise` | refused | Not needed; deprecated in preview1. |
 | anything under `wasi_unstable`, or any other module name | refused | WAMR registers preview0 too. An unlinked import would trap only when called, with a name the module chose. |
 | non-function imports (memory, table, global) | refused | |
+
+**Directory grants** (`--dir HOST:GUEST[:ro]`, ADR 0007 section 2):
+- **The host packs, the guest unpacks.** The host packs each granted directory into a CPIO
+  archive on the input disk (the tree region, `io-format.md`), refusing symlinks and special
+  files. The guest checks the whole region, extracts each grant into its own ramfs, makes it
+  read-only, and preopens it at `GUEST`.
+- **A copy, never the host directory.** Guest RAM grows with the grants: the kernel's buddy
+  allocator rounds the tree and each file up to a power of two, and every file or directory
+  costs about 16 KiB more (measured). `--dir-max` (default 64M) bounds the bytes, and grants
+  hold at most 16384 files and directories. Hard-linked files are refused: another name for
+  one may lie outside the grant.
+- **Read-write grants (`:rw`) are refused until step 3.**
+- **Tests:** `tests/security/wasi/test_grants.py`: escapes, every write call, crafted trees.
 
 There is no network either way: the kernel has no network stack and no socket syscalls, and
 QEMU runs with `-nic none`. The tests check all three.

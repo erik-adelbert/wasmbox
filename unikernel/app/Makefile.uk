@@ -25,6 +25,7 @@ APPWAMR_SRCS-y += $(APPWAMR_BASE)/uk_platform.c
 APPWAMR_SRCS-y += $(APPWAMR_BASE)/uk_memmap.c
 APPWAMR_SRCS-y += $(APPWAMR_BASE)/uk_malloc.c
 APPWAMR_SRCS-y += $(APPWAMR_BASE)/uk_runio.c
+APPWAMR_SRCS-y += $(APPWAMR_BASE)/uk_grants.c
 # The -Wno-* above reach our files too, and a specific -Wno-x beats -Wall: turn them back on.
 OUR_WARNINGS := -Wall -Wextra -Werror -Wunused-parameter -Wsign-compare -Wunused-variable
 APPWAMR_MAIN_FLAGS-y += $(OUR_WARNINGS)

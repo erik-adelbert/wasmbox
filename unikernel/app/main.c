@@ -27,6 +27,7 @@
 #include "platform_api_vmcore.h"
 #include "wasm_export.h"
 
+#include "uk_grants.h"
 #include "uk_runio.h"
 
 #define WASM_STACK (64 * 1024)
@@ -252,6 +253,10 @@ int main(int argc, char *argv[])
 	char **run_argv = wasi_argv;
 	int run_argc = 1;
 	struct runio rio;
+	static struct grant grants[GRANTS_MAX]; /* static: ~4.8 KiB */
+	const char *maps[GRANTS_MAX];
+	uint32_t ngrants = 0;
+	char gerr[160];
 	char rerr[128];
 	int disks;
 	RuntimeInitArgs init;
@@ -371,10 +376,28 @@ int main(int argc, char *argv[])
 		runio_status(RUNIO_KIND_REFUSED, 0);
 		goto out_module;
 	}
+	if (disks == 0 && rio.tree) {
+		/* ADR 0007: check every grant, then mount them, before the
+		 * module can run. Their maps become WASI preopens, fd 3 on. */
+		uint32_t i;
+
+		if (grants_check(rio.tree, rio.tree_size, grants, &ngrants,
+				 gerr, sizeof(gerr)) ||
+		    grants_mount(grants, ngrants, gerr, sizeof(gerr))) {
+			fprintf(stderr, "%s: --dir: %s\n", pfx, gerr);
+			runio_status(RUNIO_KIND_REFUSED, 0);
+			goto out_module;
+		}
+		free(rio.tree);
+		rio.tree = NULL;
+		for (i = 0; i < ngrants; i++)
+			maps[i] = grants[i].map;
+	}
 	if (disks == 0)
-		wasm_runtime_set_wasi_args_ex(
-		    module, NULL, 0, NULL, 0, (const char **)rio.envp, rio.envc,
-		    run_argv, run_argc, rio.fd_in, rio.fd_out, rio.fd_err);
+		wasm_runtime_set_wasi_args_ex(module, NULL, 0, maps, ngrants,
+					      (const char **)rio.envp, rio.envc,
+					      run_argv, run_argc, rio.fd_in,
+					      rio.fd_out, rio.fd_err);
 	else
 		wasm_runtime_set_wasi_args(module, NULL, 0, NULL, 0, NULL, 0,
 					   run_argv, run_argc);

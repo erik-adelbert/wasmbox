@@ -81,13 +81,18 @@ test in `tests/security/wasi/`.
     though the host never writes one.
   - **Read-only grants.** vfscore can't remount, so `MNT_RDONLY` can only be set by `mount()`.
     Once a read-only grant is extracted, the guest sets the flag on that grant's `struct mount`
-    and clears the write bits of its root vnode, as `mount()` does (`mount.c`).
+    and clears the write bits of its root vnode, as `mount()` does (`mount.c`). It finds the
+    mount through an fd on the grant's root (`vfscore_get_file`, exported), and checks that the
+    dentry is that mount's root; `vfs_findroot` isn't exported.
     - **What vfscore covers.** It then returns `EROFS` on open for write, create, unlink,
       rename, mkdir, chmod and utimes (`vnode.c` `vn_access`, `syscalls.c`).
     - **What it doesn't.** `truncate` and `ftruncate` have no read-only check. WASI reaches them
       only through `fd_filestat_set_size`, and WAMR opens the file for writing first
       (`posix.c`), which `vn_access` refuses. The tests cover `fd_filestat_set_size` and
       `path_open` with truncate.
+    - **Two layers.** WAMR's rights refuse a write on an fd opened for reading (ENOTCAPABLE)
+      before vfscore sees it. The tests open for writing with only the rights a write needs,
+      so the refusal they see (EROFS) is the mount's.
     - **Defence in depth.** A read-only grant is never copied out, so even a bypass inside the
       guest can't reach the host.
 - **Path escapes.** WAMR's sandboxed path resolution (`posix.c` `path_get`) keeps lookups under
@@ -96,6 +101,12 @@ test in `tests/security/wasi/`.
     the directory's path and the name as strings (`main.c`, `taskat_conv`); it doesn't look the
     name up relative to the directory. So the tests also cover a directory fd held across a
     rename, and symlinks in the middle of a path.
+  - **A bug there, patched.** The join left out the `/` before a name starting with `.`, so
+    `sub/.env` opened `sub.env`, a sibling (within the grant, which ends in `/`, so never an
+    escape). `unikernel/patches/unikraft-vfscore-path-conv.patch` adds it, leaving `.` and
+    `..` as they were; `test_run.py` checks a dotfile against a decoy. The same patch fixes the
+    length check before the join, which was one byte short (a path one byte too long wrote its
+    NUL past the buffer).
   - **If an escape got past it.** It would reach only the guest's own filesystem: `/dev`,
     `/tmp` and the other grants, never the host. Step 2 lists what `/dev` holds, and tests that
     a module can't open it: the run disks must not be reachable, or a module could forge its
