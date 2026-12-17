@@ -54,7 +54,7 @@ Without KVM, `m1.py` refuses; `--allow-tcg` exists for development only and mark
 - the module's `exited with 0` line;
 - QEMU's exit.
 
-**Variants.** The base is the command `wasmbox run` launches. Each other variant changes one thing:
+**Variants.** The base is the command `wasmbox run` launches. Each other variant except `paused` (below) changes one thing:
 - guest RAM: 64 MiB, 1 GiB or 4 GiB;
 - no virtio-blk disks (M1's initrd path);
 - M1's `-nographic` console;
@@ -62,7 +62,10 @@ Without KVM, `m1.py` refuses; `--allow-tcg` exists for development only and mark
 - `-no-user-config`;
 - the kernel `Image` padded to 16 MiB.
 
-`paused` is ADR 0006's pooled run. QEMU is spawned with `-S` and QMP on a unix socket. Once it is ready, the clock restarts: the run's input is written in place into the slot's fixed-size disk (header version 2, its own tag), and QMP `cont` is sent. Its times are from that restart; `t_ready_ms` is spawn to ready, the pool's refill time.
+`paused` is ADR 0006's pooled run, and the one variant that is not a single change from base.
+- **The run:** QEMU is spawned with `-S` and QMP on a unix socket. Once it is ready, the clock restarts, the run's input is written in place into the slot's fixed-size disk (header version 2, with its own tag, which the console must show), and QMP `cont` is sent.
+- **Its times** are from that restart; `t_ready_ms` is spawn to ready, the pool's refill time. Compare its `t_done_ms` with base's.
+- **Left out:** the client-to-pool handoff, and a slot that waited paused for long. `method.paused` in the JSON lists the rest.
 
 `qemu-alone` starts the same machine with `-S` and stops at its reply to `qmp_capabilities`, which comes once the machine is built: that is QEMU's own share.
 

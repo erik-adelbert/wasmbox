@@ -355,6 +355,10 @@ def build_input(path, module, argv, env=(), stdin=None, tree=None, params=None, 
         raise ValueError("module of 4 GiB or more")
     if size is not None and (os.path.getsize(path) != size or size % SECTOR):
         raise ValueError("the disk is not %d bytes" % size)
+    if params is not None and len(params) != IN_PARAMS.size:
+        raise ValueError("params: not a parameter block")
+    if tree is not None and len(tree) > MAX_TREE:
+        raise ValueError("tree region of more than %d bytes" % MAX_TREE)
     room = size if size is not None else None  # a fixed disk: never write past its end
 
     def fits(at, n):
@@ -384,8 +388,6 @@ def build_input(path, module, argv, env=(), stdin=None, tree=None, params=None, 
         regions.append((MODULE, off, n))
         off = _up(off + n)
         if tree is not None:
-            if len(tree) > MAX_TREE:
-                raise ValueError("tree region of more than %d bytes" % MAX_TREE)
             fits(off, len(tree))
             f.seek(off)
             f.write(tree)
@@ -395,16 +397,16 @@ def build_input(path, module, argv, env=(), stdin=None, tree=None, params=None, 
             size = off
             f.truncate(size)
         fits(off, 0)
-        f.seek(0)
-        f.write(IN_HEADER.pack(IN_MAGIC, IN_VERSION if params is None else IN_VERSION_PARAMS,
-                               len(regions), size))
-        for typ, o, ln in regions:
-            f.write(IN_REGION.pack(typ, 0, o, ln))
+        # The whole header sector in one write, last: every byte of it is ours, zero padded.
+        h = bytearray(SECTOR)
+        IN_HEADER.pack_into(h, 0, IN_MAGIC, IN_VERSION if params is None else IN_VERSION_PARAMS,
+                            len(regions), size)
+        for i, (typ, o, ln) in enumerate(regions):
+            IN_REGION.pack_into(h, IN_HEADER.size + i * IN_REGION.size, typ, 0, o, ln)
         if params is not None:
-            if len(params) != IN_PARAMS.size:
-                raise ValueError("params: not a parameter block")
-            f.seek(IN_PARAMS_AT)
-            f.write(params)
+            h[IN_PARAMS_AT:IN_PARAMS_AT + IN_PARAMS.size] = params
+        f.seek(0)
+        f.write(h)
     return size
 
 
