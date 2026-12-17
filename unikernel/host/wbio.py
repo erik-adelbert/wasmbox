@@ -135,6 +135,42 @@ def check_input(data):
     return regions
 
 
+def _cpio_entry(name, mode, data=b""):
+    name = name.encode() + b"\0"
+    hdr = b"070701" + b"".join(b"%08X" % v for v in (
+        0, mode, 0, 0, 1, 0, len(data), 0, 0, 0, 0, len(name), 0))
+    pad = lambda n: b"\0" * (-n % 4)  # noqa: E731
+    return hdr + name + pad(len(hdr) + len(name)) + data + pad(len(data))
+
+
+def write_rootfs(path):
+    """The guest's root for run-disk boots: a newc cpio holding only the mount points /dev
+    (devfs, for WASI random_get) and /tmp. The module comes on the input disk."""
+    with open(path, "wb") as f:
+        f.write(_cpio_entry("dev", 0o40755) + _cpio_entry("tmp", 0o41777)
+                + _cpio_entry("TRAILER!!!", 0))
+
+
+def read_cpio(path):
+    """{name: bytes} for the regular files of a newc cpio (test helper; trusted input)."""
+    files = {}
+    with open(path, "rb") as f:
+        data = f.read()
+    pos = 0
+    while pos + 110 <= len(data):
+        fields = [int(data[pos + 6 + 8 * i:pos + 14 + 8 * i], 16) for i in range(13)]
+        mode, size, namesize = fields[1], fields[6], fields[11]
+        name_at = pos + 110
+        name = data[name_at:name_at + namesize - 1].decode()
+        body = name_at + namesize + (-(110 + namesize) % 4)
+        if name == "TRAILER!!!":
+            break
+        if mode & 0o170000 == 0o100000:
+            files[name.lstrip("./")] = data[body:body + size]
+        pos = body + size + (-size % 4)
+    return files
+
+
 def make_output(path, cap):
     """Create a zeroed output disk whose cap (disk size - 16) is at least `cap` bytes of stdout
     and stderr records, headers included. Returns the disk size."""

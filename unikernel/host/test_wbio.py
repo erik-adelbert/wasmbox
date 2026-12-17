@@ -137,6 +137,18 @@ class InputDisk(Tmp):
         broken(lambda b: b.__setitem__(slice(0, len(b)), b[:-512]) or None, 'disk_size')  # size mismatch
 
 
+class Rootfs(Tmp):
+    def test_rootfs_is_mount_points_only(self):
+        p = self.path("r.cpio")
+        wbio.write_rootfs(p)
+        data = open(p, "rb").read()
+        self.assertEqual(data[:6], b"070701")
+        self.assertIn(b"dev\0", data)
+        self.assertIn(b"tmp\0", data)
+        self.assertEqual(wbio.read_cpio(p), {})  # directories only
+        self.assertEqual(len(data) % 4, 0)
+
+
 class OutputDisk(Tmp):
     def parse(self, data, size=None):
         p, size = self.disk(data, size)  # noqa

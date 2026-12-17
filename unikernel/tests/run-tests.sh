@@ -30,7 +30,8 @@ if [[ "${SKIP_MODULE_BUILD:-0}" != 1 ]]; then
     set -euo pipefail
     rm -rf /t/rootfs && mkdir -p /t/rootfs/dev /t/rootfs/tmp
     "$WASI_SDK/bin/clang" --target=wasm32-wasip1 -O2 -o /t/rootfs/hello.wasm /u/examples/hello.c
-    for m in exit3 exit256 nonl forge oob oob_edge oob_wrap recurse grow heapoom random escape wasi_escape loop; do
+    for m in exit3 exit256 nonl forge oob oob_edge oob_wrap recurse grow heapoom random escape wasi_escape loop \
+        io_args io_echo io_binary io_interleave io_flood; do
       "$WASI_SDK/bin/clang" --target=wasm32-wasip1 -O1 -o "/t/rootfs/$m.wasm" "/u/tests/$m.c"
     done
     "$WASI_SDK/bin/llvm-objdump" -d /t/rootfs/oob_wrap.wasm > /t/oob_wrap.dis
@@ -100,5 +101,8 @@ limit=(-t 20)
 expect product loop 124 '^loop: start$'
 # Mutation build: WAMR is told the native stack ends 2 KiB below; its check must fire.
 expect tight hello 125 '^@: Exception: native stack overflow$'
+# Run disks (#38): the same modules through `wasmbox run`.
+PYTHONDONTWRITEBYTECODE=1 python3 "$here/tests/test_run.py" "$t/rootfs" "$t/tests.cpio" || fail=$((fail + 1))
+
 if ((fail)); then echo "run-tests: FAILED" >&2; else echo "run-tests: all passed"; fi
 exit "$fail"
