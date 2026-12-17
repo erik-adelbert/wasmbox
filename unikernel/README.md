@@ -6,8 +6,10 @@ WAMR's fast interpreter (ADR 0003). The target is QEMU `virt` on arm64, built fo
 ```bash
 unikernel/build.sh                 # make m1-build: kernel + hello module
 unikernel/run.sh                   # make m1-run: boots hello, exits 0 only on "hello from wasm"
-unikernel/build.sh product tight   # also the test-only kernel
-unikernel/tests/run-tests.sh       # 15 behaviour tests, each booted through run.sh
+unikernel/build.sh product tight wxprobe   # also the test-only kernels
+unikernel/tests/run-tests.sh               # 15 behaviour tests, each booted through run.sh
+tests/security/wx/test_wx.sh               # W^X: 5 blocked attacks, 2 refusals, 1 control
+make m1-test                               # all of the above
 ```
 
 Builds go to `$WASMBOX_WORK`, by default `~/.cache/wasmbox/unikernel`: about 3.5 GB, kept outside
@@ -17,7 +19,7 @@ the repo so that `make check` doesn't lint the fetched sources.
 |---|---|
 | `Dockerfile` | Build image: Debian trixie by digest, every package at an exact version, WASI SDK by sha256 |
 | `pins.sh` | Unikraft, lib-musl and WAMR commits; the musl tarball's sha256 and its two sources |
-| `build.sh` | Fetches the pinned sources, applies `patches/`, builds `product` (and `tight`), checks for LSE atomics |
+| `build.sh` | Fetches the pinned sources, applies `patches/`, builds `product` (and the test-only `tight` and `wxprobe`), checks for LSE atomics |
 | `run.sh` | Boots one module under QEMU: KVM if `/dev/kvm` is usable, else TCG (or `WASMBOX_ACCEL`); host QEMU if present, else the build image |
 | `defconfig` | Unikraft configuration |
 | `app/` | `main.c` (loads and runs the module), `uk_platform.c` (stack bound), `uk_memmap.c` (populated, never-executable mappings), build glue, the WAMR source list |
@@ -52,6 +54,12 @@ With `SKIP_MODULE_BUILD=1`, the script reuses the modules already in `$WASMBOX_W
 host without Docker (the Pi) can run it. The findings behind each test are in
 `design/research/m1-spike/README.md` (N3, N6, N7).
 
+**W^X** (`tests/security/wx/`, protected): the `wxprobe` kernel is the product config with
+`wxprobe.c` in place of `main.c`. Code written to `malloc` and `mmap` memory (RW and RWX) must not
+run, and writes to `.text` and `.rodata` must fault: each of these must end in a guest crash that
+`run.sh` names. The control, RW then `mprotect` to RX, must run, and `uk_memmap.c` must refuse
+executable memory. Without paging, all 5 attacks go through and the test fails.
+
 ## Known gaps
 
 - **W^X relies on a Unikraft assertion for heap and mmap memory.** Paging and W^X are on (#24),
@@ -79,9 +87,9 @@ host without Docker (the Pi) can run it. The findings behind each test are in
 ## Bumping a pin
 
 1. Change `pins.sh` or the `Dockerfile`.
-2. Rebuild with `build.sh product tight`.
+2. Rebuild with `build.sh product tight wxprobe`.
 3. Run `gen-wamr-sources.sh --check` (after a WAMR bump, regenerate, and review the diff against the
    overrides in `app/Makefile.uk`).
-4. Run `tests/run-tests.sh`.
+4. Run `tests/run-tests.sh` and `tests/security/wx/test_wx.sh` (or just `make m1-test`).
 
 Performance numbers come from the Pi only.

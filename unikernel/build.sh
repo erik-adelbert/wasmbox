@@ -2,9 +2,10 @@
 # Builds the WasmBox unikernel (Unikraft + musl + WAMR fast interpreter) for QEMU arm64 virt,
 # Cortex-A72, plus the hello module. This is `make m1-build`.
 #
-# Usage: unikernel/build.sh [product|tight]...     (default: product)
+# Usage: unikernel/build.sh [product|tight|wxprobe]...     (default: product)
 #   product  the image (ADRs 0002, 0003)
 #   tight    test-only variant: WAMR's native stack bound is set 2 KiB below the caller
+#   wxprobe  test-only: tests/security/wx/wxprobe.c in place of main.c, same config (W^X tests)
 # Work dir: $WASMBOX_WORK (default ~/.cache/wasmbox/unikernel, outside the repo so make check
 #   doesn't lint the fetched sources): sources, builds, and out/ with
 #   out/<variant>/wasmbox_qemu-arm64, out/hello.wasm and out/hello.cpio.
@@ -20,7 +21,7 @@ if [[ "${1:-}" != --inside ]]; then
   case "$(uname -m)" in arm64 | aarch64) ;; *) echo "arm64 hosts only" >&2; exit 1 ;; esac
   variants="${*:-product}"
   for v in $variants; do
-    case "$v" in product | tight) ;; *) echo "unknown variant: $v" >&2; exit 2 ;; esac
+    case "$v" in product | tight | wxprobe) ;; *) echo "unknown variant: $v" >&2; exit 2 ;; esac
   done
   work="${WASMBOX_WORK:-${XDG_CACHE_HOME:-$HOME/.cache}/wasmbox/unikernel}"
   mkdir -p "$work/dl"
@@ -49,7 +50,7 @@ if [[ "${1:-}" != --inside ]]; then
   # As the calling user: nothing root-owned is left in the work dir.
   # shellcheck disable=SC2086 # variants are single words, checked above
   exec docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp \
-    -v "$here":/u:ro -v "$work":/w "$image" bash /u/build.sh --inside $variants
+    -v "$here":/u:ro -v "$(cd "$here/../tests/security/wx" && pwd)":/s:ro -v "$work":/w "$image" bash /u/build.sh --inside $variants
 fi
 
 # ---------------------------------------------------------------- inside the build image
@@ -79,6 +80,7 @@ build() { # build <variant>
   rm -rf "$app" "$out"
   mkdir -p "$app" "$out/libmusl" "$W/out/$v"
   cp /u/app/* "$app/"
+  [[ "$v" != wxprobe ]] || cp /s/wxprobe.c "$app/main.c"   # the W^X probe replaces the loader
   cp /u/defconfig "$app/.config"
   cp "$W/dl/$MUSL_TGZ" "$out/libmusl/"   # checked on the host; lib-musl skips its download
   uk() {

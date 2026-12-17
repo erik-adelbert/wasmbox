@@ -116,9 +116,10 @@ m1-build:
 m1-run:
 	unikernel/run.sh
 
-# The image (via m1-build), the test-only kernel, the source-list check, then every behaviour
-# test booted through run.sh (the m1-run path).
+# The image (via m1-build), the test-only kernels, the source-list check, then every behaviour
+# test booted through run.sh (the m1-run path), and the W^X security tests.
 m1-test: m1-build
-	unikernel/build.sh tight
+	unikernel/build.sh tight wxprobe
 	unikernel/gen-wamr-sources.sh --check
 	unikernel/tests/run-tests.sh
+	tests/security/wx/test_wx.sh
