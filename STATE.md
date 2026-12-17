@@ -31,7 +31,6 @@ TCG, `-cpu cortex-a72`:
 - Network approvals for any new M1 host, listed in `design/erika.md` §6 when it gets blocked
   (2026-12-17: kraftkit and unikraft.io hosts denied, `www.musl-libc.org` approved,
   `sourceware.org` and `fossies.org` denied).
-- Accept or reject ADR 0002 (WAMR as a native Unikraft app), `design/adr/0002-*`.
 - Accept or edit M2–M4 when M1 nears completion.
 
 ## Next (agent)
@@ -43,7 +42,7 @@ TCG, `-cpu cortex-a72`:
    - #11 run `pi-check` inside `kvm-smoke`.
 2. M1: boot the native image on the Pi under KVM (needs a CI job: `.github/` is a `harness`
    change), the execution-mode ADR (#14), then `make m1-build`/`m1-run` (#15) and the
-   measurements (#16, #17). ADR 0002 (approach) is proposed.
+   measurements (#16, #17). ADR 0002 (approach) is accepted.
 
 ## Known facts / gotchas
 
@@ -86,3 +85,5 @@ TCG, `-cpu cortex-a72`:
 - 2026-12-17: M1 accepted by Erika as written. Plan for #13: elfloader baseline first, then the
   native port time-boxed to ~3 days, then an ADR on measured results. Sources from GitHub at pinned
   commits, not kraftkit's index.
+
+- 2026-12-17: Erika accepted ADR 0001 (harness trust model) and ADR 0002 (WAMR as a native Unikraft app).
