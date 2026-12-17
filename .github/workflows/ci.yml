@@ -26,7 +26,9 @@ jobs:
         run: docker build -t wasmbox-dev:ci .devcontainer
       - name: make check
         env:
-          BASE: ${{ github.event.pull_request.base.sha }}
+          # A PR: its commits since the base. A push to main: the commits the push adds
+          # (each was linted on its PR; the squash subject through the title, harness/gate.sh).
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
         run: >-
           docker run --rm -v "$PWD":/workspace -w /workspace
           -e HOME=/tmp -e BASE="$BASE" -e WASMBOX_DEVCONTAINER=1

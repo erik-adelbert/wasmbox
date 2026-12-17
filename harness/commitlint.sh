@@ -29,7 +29,9 @@ case "${1:-}" in
     check_subject "$subject" "message"
     ;;
   --title)
-    check_subject "$2" "PR title"
+    # The squash merge's subject is the title plus " (#NN)": lint that, with room for a
+    # five-digit PR number, so a title too long for main fails on its PR, not after the merge.
+    check_subject "$2 (#99999)" "PR title, as squashed"
     ;;
   --range)
     # Read the log first: a failing `git log` must fail the check, not lint nothing.
