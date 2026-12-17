@@ -21,8 +21,11 @@ import tempfile
 
 SECTOR = 512
 IN_MAGIC = b"WBXIN\0\0\1"
-IN_VERSION = 1
+IN_VERSION = 1  # without run parameters: the kernel command line gives them
+IN_VERSION_PARAMS = 2  # with them (ADR 0006): the command line's are then ceilings
 IN_HEADER = struct.Struct("<8sIIQ40x")  # magic, version, count, disk_size
+IN_PARAMS_AT = 256  # version 2: after the region table (64 + 8 * 24 = 256)
+IN_PARAMS = struct.Struct("<16sQQQI")  # tag, memory, out_cap, tree_cap, fuel (0: no limit)
 IN_REGION = struct.Struct("<IIQQ")  # type, flags, offset, length
 MAX_REGIONS = 8
 ARGV, ENV, STDIN, MODULE, TREE = 1, 2, 3, 4, 5
@@ -299,10 +302,40 @@ def _check_archive(a, g):
             raise ValueError("grant %d: past the end" % g)
 
 
-def build_input(path, module, argv, env=(), stdin=None, tree=None):
+def pack_params(tag, memory, out_cap, tree_cap=0, fuel=0):
+    """A version 2 header's parameter block. Raises ValueError on what the guest refuses."""
+    t = _bytes(tag)
+    if not 1 <= len(t) <= 16 or any(c not in b"0123456789abcdef" for c in t):
+        raise ValueError("tag must be 1..16 lowercase hex digits")
+    if not 65536 <= memory <= 1 << 32 or memory % 65536:
+        raise ValueError("memory must be a multiple of 64 KiB, 64 KiB..4 GiB")
+    if not 0 <= fuel <= (1 << 31) - 1:
+        raise ValueError("fuel must be 0 (no limit) or 1..2^31-1")
+    if not (0 <= out_cap < 1 << 64 and 0 <= tree_cap < 1 << 64):
+        raise ValueError("caps must fit in 64 bits")
+    return IN_PARAMS.pack(t, memory, out_cap, tree_cap, fuel)
+
+
+def unpack_params(data):
+    """The parameter block of a version 2 header (bytes of the header sector), checked as the
+    guest checks it: {"tag", "memory", "out_cap", "tree_cap", "fuel"}."""
+    t, memory, out_cap, tree_cap, fuel = IN_PARAMS.unpack_from(data, IN_PARAMS_AT)
+    tag = t.rstrip(b"\0")
+    if not tag or b"\0" in tag or any(c not in b"0123456789abcdef" for c in tag):
+        raise ValueError("params: tag")
+    if not 65536 <= memory <= 1 << 32 or memory % 65536:
+        raise ValueError("params: memory")
+    if fuel > (1 << 31) - 1:
+        raise ValueError("params: fuel")
+    return {"tag": tag.decode(), "memory": memory, "out_cap": out_cap, "tree_cap": tree_cap,
+            "fuel": fuel}
+
+
+def build_input(path, module, argv, env=(), stdin=None, tree=None, params=None):
     """Write the input disk to `path`. module: path of the .wasm; argv: argv[0] first (at least
     one entry); env: "NAME=value" strings; stdin: a binary file object (copied in chunks) or
-    None; tree: a tree region (bytes, from build_tree) or None. Returns the disk size."""
+    None; tree: a tree region (bytes, from build_tree) or None; params: a parameter block
+    (pack_params) for a version 2 header, or None for version 1. Returns the disk size."""
     argv = [_bytes(a) for a in argv]
     env = [_bytes(e) for e in env]
     if not argv:
@@ -345,9 +378,15 @@ def build_input(path, module, argv, env=(), stdin=None, tree=None):
         size = off
         f.truncate(size)
         f.seek(0)
-        f.write(IN_HEADER.pack(IN_MAGIC, IN_VERSION, len(regions), size))
+        f.write(IN_HEADER.pack(IN_MAGIC, IN_VERSION if params is None else IN_VERSION_PARAMS,
+                               len(regions), size))
         for typ, o, ln in regions:
             f.write(IN_REGION.pack(typ, 0, o, ln))
+        if params is not None:
+            if len(params) != IN_PARAMS.size:
+                raise ValueError("params: not a parameter block")
+            f.seek(IN_PARAMS_AT)
+            f.write(params)
     return size
 
 
@@ -369,15 +408,22 @@ def check_input(data):
     magic, version, count, size = IN_HEADER.unpack_from(data, 0)
     if magic != IN_MAGIC:
         raise ValueError("bad magic")
-    if version != IN_VERSION:
+    if version not in (IN_VERSION, IN_VERSION_PARAMS):
         raise ValueError("unsupported version %d" % version)
     if not 1 <= count <= MAX_REGIONS:
         raise ValueError("region count %d out of 1..%d" % (count, MAX_REGIONS))
     if size != len(data):
         raise ValueError("disk_size %d is not the device size %d" % (size, len(data)))
     table_end = IN_HEADER.size + count * IN_REGION.size
-    if any(data[24:IN_HEADER.size]) or any(data[table_end:SECTOR]):
+    p_end = IN_PARAMS_AT + IN_PARAMS.size
+    if version == IN_VERSION_PARAMS:
+        rest = data[table_end:IN_PARAMS_AT] + data[p_end:SECTOR]
+    else:
+        rest = data[table_end:SECTOR]
+    if any(data[24:IN_HEADER.size]) or any(rest):
         raise ValueError("reserved header bytes not zero")
+    if version == IN_VERSION_PARAMS:
+        unpack_params(data)
     regions, prev_end = {}, SECTOR
     for i in range(count):
         typ, flags, off, length = IN_REGION.unpack_from(data, IN_HEADER.size + i * IN_REGION.size)

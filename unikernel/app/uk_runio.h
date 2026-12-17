@@ -28,6 +28,14 @@ struct runio {
 	uint8_t *tree; /* the tree region (directory grants), or NULL */
 	uint64_t tree_size;
 	int fd_in, fd_out, fd_err; /* the module's stdin, stdout, stderr */
+	/* A version 2 header carries the run's parameters (ADR 0006); the
+	 * kernel command line's values are then ceilings (main.c). */
+	int has_params;
+	char tag[17];	   /* [0-9a-f]{1,16} */
+	uint64_t memory;   /* bytes: 64 KiB..4 GiB, a multiple of 64 KiB */
+	uint64_t out_cap;  /* bytes of output (-o) */
+	uint64_t tree_cap; /* copy-out budget (-T); 0: none */
+	uint32_t fuel;	   /* instructions (-f); 0: no limit */
 };
 
 /*

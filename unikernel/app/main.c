@@ -341,6 +341,36 @@ int main(int argc, char *argv[])
 		runio_status(RUNIO_KIND_REFUSED, 0);
 		return 1;
 	}
+	if (disks == 0 && rio.has_params && fuel && !mem_bad) {
+		/* ADR 0006: the header carries the run's parameters, and the
+		 * command line's are ceilings (a pooled slot's limits). Fuel 0
+		 * means no limit, so it passes only without a ceiling. A bad
+		 * -f or -m is reported below, as on a version 1 header. */
+		const char *over = NULL;
+
+		if (mem_pages && rio.memory / 65536 > mem_pages)
+			over = "memory";
+		else if (rio.out_cap > out_cap)
+			over = "output cap";
+		else if (rio.tree_cap > tree_cap)
+			over = "tree cap";
+		else if (fuel > 0 && (!rio.fuel || rio.fuel > fuel))
+			over = "fuel";
+		if (over) {
+			fprintf(stderr,
+				"%s: run disks refused: %s above the "
+				"kernel's limit\n",
+				pfx, over);
+			runio_status(RUNIO_KIND_REFUSED, 0);
+			return 1;
+		}
+		snprintf(pfx, sizeof(pfx), "wamr[%s]", rio.tag);
+		mem_pages = (uint32_t)(rio.memory / 65536);
+		out_cap = rio.out_cap;
+		tree_cap = rio.tree_cap;
+		if (fuel > 0 || rio.fuel)
+			fuel = rio.fuel ? (long)rio.fuel : -1;
+	}
 	runio_set_out_cap(out_cap);
 	if (!fuel) {
 		fprintf(stderr, "%s: bad -f: 1..%d instructions\n", pfx,

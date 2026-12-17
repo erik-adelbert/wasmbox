@@ -406,9 +406,13 @@ def run(opts, module, argv):
                 if opts.input_disk:  # test-only: a crafted disk, as is
                     shutil.copyfile(opts.input_disk, os.path.join(tmp, "in.img"))
                 else:
+                    # Version 2: the run's parameters on the disk too (ADR 0006). The kernel
+                    # command line carries the same values, as ceilings.
                     wbio.build_input(os.path.join(tmp, "in.img"), module,
                                      [os.path.basename(module)] + argv, opts.env, stdin,
-                                     opts.tree)
+                                     opts.tree, wbio.pack_params(
+                                         tag, opts.memory, opts.max_output, opts.tree_cap,
+                                         opts.fuel or 0))
                 out_size = wbio.make_output(os.path.join(tmp, "out.img"),
                                             opts.max_output + tree_room(opts))
                 rootfs = opts.rootfs
