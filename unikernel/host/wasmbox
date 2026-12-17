@@ -6,6 +6,12 @@ Usage: wasmbox run [options] MODULE.wasm [ARG...]
   --env NAME=value     add to the module's environment (repeatable; empty by default)
   --stdin FILE         the module's stdin ('-' = this process's stdin; default: empty)
   --timeout SECONDS    wall-clock limit for the whole run, boot included (default 60; tcg 300)
+  --memory SIZE        the module's linear memory limit, e.g. 64M (default), 64K..4G in 64 KiB
+                       steps. A module whose initial memory is larger is refused; memory.grow
+                       past it returns -1. Guest RAM is sized from it and the module, and is
+                       the hard bound on everything else (tables, code, WASI buffers): those
+                       fail cleanly when it runs out, and can make memory.grow fail early.
+                       A run that needs more RAM than this machine has is a host-error.
   --max-output BYTES   cap on the guest's output log: stdout + stderr, plus 8 bytes of framing
                        per write (default 1 MiB); at most BYTES of output are returned
   --json FILE          write the result as JSON ('-' = stderr)
@@ -28,6 +34,8 @@ Python standard library only.
 import argparse
 import json
 import os
+import re
+import resource
 import select
 import shutil
 import signal
@@ -46,6 +54,18 @@ EXIT_TIMEOUT, EXIT_CRASH, EXIT_HOST = 124, 125, 126
 CONSOLE_KEEP = 64 * 1024  # bytes of guest console kept in memory (the tail)
 CONSOLE_FILE_MAX = 16 << 20  # at most this much of it goes to --console
 MAX_OUTPUT = 1 << 31  # --max-output limit (the guest's records are capped at 2^30 each)
+MAX_MEMORY = 4 << 30  # the wasm32 address space
+# Guest RAM = BASE + PER_LIMIT x --memory + PER_MODULE x module size + PER_CODE x code
+# section size (#39). Measured under TCG (RAM sizes, not timings): the smallest RAM at which
+# tests/mem_limit.c still reaches its limit is about 2 x limit + 23 MiB (limits 1..256 MiB; a
+# grow reallocates, so old and new memory coexist), plus about 1 x the module's size (8 and
+# 33 MiB data segments); fast-interp code takes about 16 bytes per byte of a dense code section
+# (4 MiB: 69 MiB, 16 MiB: 261 MiB). Below that, loading or memory.grow fails cleanly: the guest
+# never crashed. Tables, locals and WASI buffers are bounded only by guest RAM, not --memory.
+GUEST_RAM_BASE = 32 << 20
+GUEST_RAM_PER_LIMIT = 2
+GUEST_RAM_PER_MODULE = 1.5
+GUEST_RAM_PER_CODE = 17
 
 
 def work_dir():
@@ -70,7 +90,63 @@ def build_image():
     return img
 
 
-def qemu_command(accel, kernel, rootfs, tmp, timeout, tag):
+def parse_size(text):
+    """Bytes from '64M', '64MiB', '1G', '512K', '65536' (binary units)."""
+    m = re.fullmatch(r"([0-9]{1,12})(?:([KMG])(?:i?B)?)?", text.strip(), re.IGNORECASE)
+    if not m:
+        raise ValueError("bad size %r" % text)
+    return int(m.group(1)) << {None: 0, "K": 10, "M": 20, "G": 30}[
+        m.group(2) and m.group(2).upper()]
+
+
+def code_size(path):
+    """Bytes of the module's code section, or of the whole file if it doesn't parse (the
+    guest refuses such a module anyway). Only an estimate for guest RAM."""
+    with open(path, "rb") as f:
+        data = f.read()
+    pos = 8
+    if data[:8] != b"\0asm\1\0\0\0":
+        return len(data)
+    while pos < len(data):
+        sid, pos = data[pos], pos + 1
+        size = shift = 0
+        while True:
+            if pos >= len(data) or shift > 28:
+                return len(data)
+            b, pos = data[pos], pos + 1
+            size |= (b & 0x7F) << shift
+            shift += 7
+            if not b & 0x80:
+                break
+        if sid == 10:
+            return min(size, len(data))
+        pos += size
+    return 0
+
+
+def guest_ram_mib(memory, module):
+    """Guest RAM for a linear-memory limit and a module: see GUEST_RAM_* (measured, #39)."""
+    need = (GUEST_RAM_BASE + GUEST_RAM_PER_LIMIT * memory
+            + GUEST_RAM_PER_MODULE * os.path.getsize(module) + GUEST_RAM_PER_CODE * code_size(module))
+    return -(-int(need) // (1 << 20))
+
+
+def host_ram_mib():
+    """This machine's RAM in MiB, or None if unknown."""
+    try:
+        if sys.platform == "darwin":
+            out = subprocess.run(["sysctl", "-n", "hw.memsize"], capture_output=True, text=True)
+            return int(out.stdout) >> 20
+        with open("/proc/meminfo") as f:
+            for line in f:
+                if line.startswith("MemTotal:"):
+                    return int(line.split()[1]) >> 10
+    except (OSError, ValueError):
+        pass
+    return None
+
+
+def qemu_command(accel, kernel, rootfs, tmp, timeout, tag, ram_mib, memory):
     """The QEMU command (a list) and the container name, if it runs in one."""
     if accel == "kvm":
         machine = ["-machine", "virt,gic-version=host", "-accel", "kvm", "-cpu", "host"]
@@ -80,14 +156,14 @@ def qemu_command(accel, kernel, rootfs, tmp, timeout, tag):
 
     def args(k, r, d):
         return machine + [
-            "-m", "256M", "-nodefaults", "-display", "none", "-monitor", "none",
+            "-m", "%dM" % ram_mib, "-nodefaults", "-display", "none", "-monitor", "none",
             "-serial", "stdio", "-no-reboot", "-nic", "none",
             "-kernel", k, "-initrd", r,
             "-drive", "file=%s/in.img,if=none,id=in,format=raw,readonly=on" % d,
             "-device", "virtio-blk-device,drive=in,discard=off,write-zeroes=off",
             "-drive", "file=%s/out.img,if=none,id=out,format=raw" % d,
             "-device", "virtio-blk-device,drive=out,discard=off,write-zeroes=off",
-            "-append", "wasmbox %s -- -t %s" % (fstab, tag)]
+            "-append", "wasmbox %s -- -t %s -m %d" % (fstab, tag, memory)]
 
     if shutil.which("qemu-system-aarch64"):
         return ["qemu-system-aarch64"] + args(kernel, rootfs, tmp), None
@@ -177,7 +253,15 @@ def run(opts, module, argv):
         finally:
             if stdin is not None and stdin is not sys.stdin.buffer:
                 stdin.close()
-        cmd, container = qemu_command(opts.accel, opts.kernel, rootfs, tmp, opts.timeout, tag)
+        ram = opts.guest_ram or guest_ram_mib(opts.memory, module)
+        host = host_ram_mib()
+        if host and ram > host:
+            raise RuntimeError("the run needs %d MiB of guest RAM (--memory %d MiB and the "
+                               "module), more than this machine's %d MiB" %
+                               (ram, opts.memory >> 20, host))
+        result.update(memory=opts.memory, guest_ram_mib=ram)
+        cmd, container = qemu_command(opts.accel, opts.kernel, rootfs, tmp, opts.timeout, tag,
+                                      ram, opts.memory)
         console = Console(opts.console, tag)
         start = time.monotonic()
         proc = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
@@ -192,6 +276,10 @@ def run(opts, module, argv):
                 proc.wait()
             console.close()
         result["seconds"] = round(time.monotonic() - start, 3)
+        if not container:
+            # QEMU is this process's only waited-for child: its peak RSS (KiB on Linux).
+            rss = resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss
+            result["qemu_peak_rss_kib"] = rss // 1024 if sys.platform == "darwin" else rss
         out = wbio.parse_output(os.path.join(tmp, "out.img"), out_size)
     # The guest's cap can exceed the request by up to 511 bytes: trim to the request.
     room = opts.max_output
@@ -230,6 +318,8 @@ def main():
     r.add_argument("--stdin")
     r.add_argument("--timeout", type=float)
     r.add_argument("--max-output", type=int, default=1 << 20)
+    r.add_argument("--memory", type=parse_size, default="64M")
+    r.add_argument("--guest-ram", type=int, help=argparse.SUPPRESS)  # MiB, for measurements
     r.add_argument("--json")
     r.add_argument("--console")
     r.add_argument("--accel", choices=["kvm", "tcg"], default=os.environ.get("WASMBOX_ACCEL"))
@@ -246,6 +336,10 @@ def main():
         opts.timeout = 60.0 if opts.accel == "kvm" else 300.0
     if not 0 <= opts.max_output <= MAX_OUTPUT or opts.timeout <= 0:
         ap.error("--max-output must be in 0..2^31 and --timeout > 0")
+    if opts.guest_ram is not None and not 16 <= opts.guest_ram <= 1 << 20:
+        ap.error("--guest-ram must be 16..2^20 MiB")
+    if not 64 << 10 <= opts.memory <= MAX_MEMORY or opts.memory % (64 << 10):
+        ap.error("--memory must be a multiple of 64 KiB, from 64K to 4G")
     try:
         for f in (opts.kernel, opts.rootfs or opts.kernel, opts.module):
             if not os.path.isfile(f):
