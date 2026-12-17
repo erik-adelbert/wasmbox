@@ -134,7 +134,7 @@ Full instructions: [`design/pi-setup.md`](pi-setup.md) (Ubuntu Server 24.04, KVM
 
 ## 6b. Pi runner: QEMU for the M1 KVM boot
 
-- [ ] Check that QEMU is on the Pi (`design/pi-setup.md` §2 installs `qemu-system-arm`):
+- [x] Check that QEMU is on the Pi (`design/pi-setup.md` §2 installs `qemu-system-arm`):
   ```bash
   qemu-system-aarch64 --version
   ```

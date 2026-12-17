@@ -24,12 +24,24 @@ resource "github_repository" "wasmbox" {
   allow_auto_merge            = true
   delete_branch_on_merge      = true
 
-  vulnerability_alerts = true
-  archive_on_destroy   = true
+  archive_on_destroy = true
 
   lifecycle {
     prevent_destroy = true
   }
+}
+
+# Dependabot alerts: their own resource since provider 6.13 (the repository's
+# `vulnerability_alerts` argument is deprecated, #10). Imported, so the move is a no-op on the
+# live repository: the argument was optional and computed, so dropping it changes nothing.
+import {
+  to = github_repository_vulnerability_alerts.wasmbox
+  id = var.repository
+}
+
+resource "github_repository_vulnerability_alerts" "wasmbox" {
+  repository = github_repository.wasmbox.name
+  enabled    = true
 }
 
 # No bypass actors: Erika goes through PRs too; his authority is the commit signature.
