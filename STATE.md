@@ -59,8 +59,8 @@ TCG, `-cpu cortex-a72`:
   `-cpu cortex-a72`, never `-cpu max` (see `design/research/m1-spike/`).
 - Unikraft's kernel command line: the first word is `argv[0]` and is never parsed as a parameter.
 - QEMU's `virt` machine enumerates virtio-mmio devices in **reverse order**; Unikraft's
-  `uk_blkdev_sync_io` hangs without a queue event callback; its 9p client crashes at shutdown
-  (`_fid_mgmt_cleanup`). See `design/research/m2-io/`.
+  `uk_blkdev_sync_io` hangs without a queue event callback; its 9p client asserts at unmount when
+  files are still open. See `design/research/m2-io/`.
 - Unikraft compiles with `-U __linux__`: any `#ifdef __linux__` code in a ported library is
   silently dropped. In WAMR, that disabled the native stack overflow check
   (`design/research/m1-spike/README.md`, finding N3).

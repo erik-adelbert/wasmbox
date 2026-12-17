@@ -1,0 +1,13 @@
+diff --git a/drivers/virtio/blk/virtio_blk.c b/drivers/virtio/blk/virtio_blk.c
+index 172977c3..6fbc24ed 100644
+--- a/drivers/virtio/blk/virtio_blk.c
++++ b/drivers/virtio/blk/virtio_blk.c
+@@ -199,7 +199,7 @@ static int virtio_blkdev_request_write(struct uk_blkdev_queue *queue,
+ 	vbdev = queue->vbd;
+ 	cap = &vbdev->blkdev.capabilities;
+ 	req = virtio_blk_req->req;
+-	if (req->operation == UK_BLKREQ_WRITE &&
++	if (0 && req->operation == UK_BLKREQ_WRITE &&
+ 			cap->mode == O_RDONLY)
+ 		return -EPERM;
+ 
