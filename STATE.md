@@ -40,10 +40,10 @@ TCG, `-cpu cortex-a72`:
    - #9 the bash guard blocks commands that only *mention* protected actions;
    - #10 move off the deprecated `vulnerability_alerts` argument;
    - #11 run `pi-check` inside `kvm-smoke`.
-2. M1: the product build lives in `unikernel/` (#15): pinned image, `build.sh`, `run.sh`, 15
-   behaviour tests. `make m1-build`/`m1-run`/`m1-test` and the `unikernel` CI workflow (TCG
-   build, then KVM on the Pi) are in a `harness` PR for Erika. Then W^X in the guest (#24) and
-   the measurements (#16, #17). ADRs 0002 and 0003 are accepted.
+2. M1: the product build lives in `unikernel/` (#15, done): `make m1-build`/`m1-run`/`m1-test`,
+   15 behaviour tests, the `unikernel` workflow (TCG, then KVM on the Pi). #24: paging and W^X
+   are on in the product. Next: the W^X probes as `tests/security/` tests (a `harness` PR), then
+   the measurements on the Pi (#16, #17).
 
 ## Known facts / gotchas
 
@@ -57,9 +57,13 @@ TCG, `-cpu cortex-a72`:
 - Unikraft compiles with `-U __linux__`: any `#ifdef __linux__` code in a ported library is
   silently dropped. In WAMR, that disabled the native stack overflow check
   (`design/research/m1-spike/README.md`, finding N3).
-- **The guest has no W^X without paging**: heap is executable, `.text` and `.rodata` are writable
-  (`design/research/m1-spike/wx/`). Paging + `ENFORCE_W_XOR_X` fixes that, but breaks `grow` (#24).
-- `unikernel/run.sh` exits with the module's status (125 on a WAMR exception, 124 on timeout);
+- **W^X needs paging** (`LIBUKVMEM`, `LIBPOSIX_MMAP`, `ENFORCE_W_XOR_X`, on since #24). With
+  paging, anonymous memory is allocated on first touch, so running out of RAM crashes the guest
+  instead of failing `mmap()`: `unikernel/app/uk_memmap.c` maps linear memory with `MAP_POPULATE`;
+  the Unikraft heap itself is still demand-paged (#28). An exec from
+  heap memory is stopped only by a `ukvmem` assertion: keep `LIBUKDEBUG_ENABLE_ASSERT`.
+- `unikernel/run.sh` exits with the module's status (125 on a WAMR exception or a guest crash,
+  124 on timeout);
   the timeout is the only CPU limit.
 - WAMR's macros come from its Linux CMake build. Under Unikraft three were wrong and failed
   silently (stack check off, `random_get` broken, `memory.grow` always refused): finding N3, N6, N7.

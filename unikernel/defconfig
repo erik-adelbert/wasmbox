@@ -21,7 +21,15 @@ CONFIG_LIBUKCPIO=y
 CONFIG_LIBDEVFS=y
 CONFIG_LIBPOSIX_SYSINFO=y
 CONFIG_LIBPOSIX_TIME=y
-# mmap comes from ukmmap (heap-backed, no page protection): posix-mmap needs LIBUKVMEM paging.
+# Paging with W^X (#24, ADR 0003): no page is both writable and executable, .text and .rodata
+# are read-only, heap and mmap memory never execute. Mappings come from posix-mmap over ukvmem
+# (app/uk_memmap.c populates them, so running out of RAM fails mmap() cleanly).
+CONFIG_LIBUKVMEM=y
+CONFIG_LIBPOSIX_MMAP=y
+CONFIG_ENFORCE_W_XOR_X=y
+# Keep: ukvmem misreads an exec fault on a present heap/mmap page as a read fault, and only the
+# assertion in vma_anon.c stops it (ADR 0003, N10). Without assertions, that path is unverified.
+CONFIG_LIBUKDEBUG_ENABLE_ASSERT=y
 # WAMR's WASI random_get uses /dev/urandom here (its getrandom path needs __linux__):
 # expose Unikraft's CSPRNG as /dev/urandom; devfs is mounted at /dev by the command-line fstab.
 CONFIG_LIBUKRANDOM_DEVFS=y

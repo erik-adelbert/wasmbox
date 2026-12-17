@@ -5,8 +5,9 @@
 #   With no module: boots out/hello.cpio and exits 0 only if the guest prints
 #   "hello from wasm" and the module exits 0 (the M1 check).
 #   With a module (a path inside the initrd): prints the guest's output and exits with the
-#   module's exit status; 125 if WAMR reports an exception or no result, or if the status is
-#   above 255; 124 on timeout; 126 if QEMU itself fails.
+#   module's exit status; 125 if WAMR reports an exception or no result (a guest kernel crash,
+#   e.g. a blocked W^X access, is named on stderr), or if the status is above 255; 124 on
+#   timeout; 126 if QEMU itself fails.
 # Only result lines carrying this run's tag count: a fresh random tag on the kernel command line
 #   (or $WASMBOX_TAG, hex), which the module never sees, so its own output can't forge a result.
 # Defaults: kernel and initrd from $WASMBOX_WORK/out (default ~/.cache/wasmbox/unikernel/out);
@@ -102,6 +103,18 @@ if ((check_hello)); then
   echo "run.sh: no \"hello from wasm\" with exit status 0" >&2
   exit 1
 fi
-[[ -n "$status" ]] || exit 125
+if [[ -z "$status" ]]; then
+  # No result: a wasm exception (WAMR printed it), or the guest kernel stopped. A blocked memory
+  # access (W^X, an unmapped page) ends in a Unikraft crash dump; name it. This line is advice
+  # for a human reading the output: the status is 125 either way, so forging it gains nothing.
+  # An assertion failure comes first when ukvmem stops a fault (e.g. an exec from the heap): then
+  # the ESR shown is the assertion's trap, not the original fault, so show the assertion too.
+  if grep -q 'Unikraft Crash' <<<"$text"; then
+    why="$(grep -o 'Assertion failure: .*' <<<"$text" | head -1 || true)"
+    why="${why:-$(grep -o 'ESR_EL1: 0x[0-9a-f]*' <<<"$text" | head -1 || true)}"
+    echo "run.sh: guest kernel crashed (${why:-no detail})" >&2
+  fi
+  exit 125
+fi
 if ((${#status} > 3 || status > 255)); then echo "run.sh: exit status $status doesn't fit" >&2; exit 125; fi
 exit "$status"
