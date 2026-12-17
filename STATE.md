@@ -63,7 +63,13 @@ TCG, `-cpu cortex-a72`:
    code before its input exists. Snapshots keep QEMU's start and clone the CSPRNG state into
    every run. M2's bar (below M1's 277 ms) is already met by #43. Implementation waits for
    Erika's decision on the ADR.
-   Next: baselines (#45).
+   #45 (baselines) waits on Erika: rootless Podman on the Pi for the container baselines
+   (design/erika.md §6c). Every baseline is fetched by CI, pinned by version and checksum:
+   - gVisor: release 20261214.0, aarch64;
+   - Firecracker: v1.19.0, with its v1.13 CI guest kernel and rootfs.
+
+   Firecracker supports only Graviton officially. It has a GICv2 backend and its guest kernel
+   has the GICv2 driver, so the Pi 4 is worth a try.
 2. M1: the product build lives in `unikernel/` (#15, done): `make m1-build`/`m1-run`/`m1-test`,
    16 behaviour tests, the `unikernel` workflow (TCG, then KVM on the Pi). Paging and W^X are on,
    with `tests/security/wx/` (#24, done); host allocations can't crash the guest (#28, done).
