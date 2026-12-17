@@ -1,0 +1,18 @@
+--- a/unikernel/app/main.c
++++ b/unikernel/app/main.c
+@@
+ #include <stdint.h>
++#include <fcntl.h>
+@@
+-	wasm_runtime_set_wasi_args(module, NULL, 0, NULL, 0, NULL, 0, wasi_argv,
+-				   1);
++	{
++		/* ADR 0004 probe: stdio from/to files on the 9p share. */
++		int in = open("/io/stdin", O_RDONLY);
++		int o = open("/io/stdout", O_WRONLY | O_CREAT | O_TRUNC, 0644);
++		int e = open("/io/stderr", O_WRONLY | O_CREAT | O_TRUNC, 0644);
++
++		printf("%s: probe fds %d %d %d\n", pfx, in, o, e);
++		wasm_runtime_set_wasi_args_ex(module, NULL, 0, NULL, 0, NULL, 0,
++					      wasi_argv, 1, in, o, e);
++	}
