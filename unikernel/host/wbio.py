@@ -9,6 +9,8 @@ status" with the output found up to that point.
 Python standard library only (it runs as is on the Pi and on macOS).
 """
 import os
+import re
+import stat
 import struct
 
 SECTOR = 512
@@ -17,7 +19,10 @@ IN_VERSION = 1
 IN_HEADER = struct.Struct("<8sIIQ40x")  # magic, version, count, disk_size
 IN_REGION = struct.Struct("<IIQQ")  # type, flags, offset, length
 MAX_REGIONS = 8
-ARGV, ENV, STDIN, MODULE = 1, 2, 3, 4
+ARGV, ENV, STDIN, MODULE, TREE = 1, 2, 3, 4, 5
+MAX_TREE = 1 << 30  # the tree region (directory grants, ADR 0007)
+TREE_ENTRY = struct.Struct("<IIQ")  # flags, path_len, archive_len
+GRANTS_MAX, GRANT_PATH_MAX, GRANT_RW = 8, 255, 1
 
 OUT_RECORD = struct.Struct("<BBHI")  # type, flags, zero, length
 OUT_END, OUT_STDOUT, OUT_STDERR, OUT_STATUS = 0, 1, 2, 3
@@ -44,10 +49,193 @@ def _strings(items):
     return b"".join(b + b"\0" for b in items)
 
 
-def build_input(path, module, argv, env=(), stdin=None):
+class GrantError(ValueError):
+    """A --dir grant that can't be packed; the message names the path."""
+
+
+_GUEST_PATH = re.compile(r"^/$|^(/[\x21-\x2e\x30-\x7e]+)+$")  # segments hold no "/"
+
+
+def guest_path_ok(p):
+    """io-format.md: absolute, normalised, printable ASCII without ':', at most 255 bytes."""
+    return (isinstance(p, str) and 1 <= len(p.encode()) <= GRANT_PATH_MAX and
+            bool(_GUEST_PATH.match(p)) and ":" not in p and
+            not any(c in (".", "..") for c in p.split("/")[1:]) and "//" not in p)
+
+
+def _nests(a, b):
+    return b == "/" or a == b or a.startswith(b + "/")
+
+
+def pack_dir(host_dir, limit):
+    """A newc archive of host_dir: its directories and regular files, never following a symlink
+    (os.fwalk with directory fds; each file opened O_NOFOLLOW and checked by fstat). Anything
+    else (a symlink, device, socket, FIFO) raises GrantError naming it. limit: the most bytes
+    the archive may take."""
+    out, size = [], 0
+
+    def add(b):
+        nonlocal size
+        size += len(b)
+        if size > limit:
+            raise GrantError("%s: grants are larger than --dir-max (%d bytes)" % (host_dir, limit))
+        out.append(b)
+
+    top = os.open(host_dir, os.O_RDONLY | os.O_DIRECTORY | getattr(os, "O_NOFOLLOW", 0))
+    try:
+        for dirpath, dirnames, filenames, dfd in os.fwalk(".", dir_fd=top, follow_symlinks=False):
+            rel = os.path.normpath(dirpath)
+            dirnames.sort()
+            for name in sorted(dirnames + filenames):
+                path = name if rel == "." else rel + "/" + name
+                st = os.stat(name, dir_fd=dfd, follow_symlinks=False)
+                if stat.S_ISDIR(st.st_mode):
+                    add(_cpio_entry(path, 0o40755))
+                elif stat.S_ISREG(st.st_mode):
+                    fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=dfd)
+                    try:
+                        fst = os.fstat(fd)
+                        if not stat.S_ISREG(fst.st_mode):
+                            raise GrantError("%s/%s: changed while packing" % (host_dir, path))
+                        if fst.st_size > limit:
+                            raise GrantError("%s: grants are larger than --dir-max (%d bytes)"
+                                             % (host_dir, limit))
+                        with os.fdopen(fd, "rb", closefd=False) as f:
+                            data = f.read(limit + 1)
+                    finally:
+                        os.close(fd)
+                    add(_cpio_entry(path, 0o100755 if fst.st_mode & 0o111 else 0o100644, data))
+                else:
+                    kind = "a symlink" if stat.S_ISLNK(st.st_mode) else "not a file or directory"
+                    raise GrantError("%s/%s: %s (only files and directories can be granted)"
+                                     % (host_dir, path, kind))
+    finally:
+        os.close(top)
+    add(_cpio_entry("TRAILER!!!", 0))
+    return b"".join(out)
+
+
+def build_tree(grants, limit):
+    """The tree region (io-format.md) for grants: (host_dir, guest_path, rw) tuples. limit: the
+    most bytes all archives may take together (--dir-max)."""
+    if not 1 <= len(grants) <= GRANTS_MAX:
+        raise GrantError("between 1 and %d grants" % GRANTS_MAX)
+    for _, g, _ in grants:
+        if not guest_path_ok(g):
+            raise GrantError("%r: a guest path is absolute and normalised, printable ASCII "
+                             "without ':', at most %d bytes" % (g, GRANT_PATH_MAX))
+    for i, (_, a, _) in enumerate(grants):
+        for j, (_, b, _) in enumerate(grants):
+            if i != j and _nests(a, b):
+                raise GrantError("%s and %s: guest paths nest" % (a, b))
+    archives, left = [], limit
+    for host, _, _ in grants:
+        a = pack_dir(host, left)
+        left -= len(a)
+        archives.append(a)
+    paths = [g.encode() for _, g, _ in grants]
+    table = b"".join(TREE_ENTRY.pack(GRANT_RW if rw else 0, len(p), len(a))
+                     for (_, _, rw), p, a in zip(grants, paths, archives))
+    names = b"".join(paths)
+    return (struct.pack("<II", len(grants), 0) + table + names + b"\0" * (-len(names) % 8)
+            + b"".join(archives))
+
+
+def check_tree(t):
+    """Validate a tree region (bytes) against io-format.md: the rules the guest enforces."""
+    if len(t) < 8:
+        raise ValueError("tree too short")
+    n, zero = struct.unpack_from("<II", t, 0)
+    if not 1 <= n <= GRANTS_MAX or zero:
+        raise ValueError("tree: grant count %d" % n)
+    if len(t) < 8 + n * TREE_ENTRY.size:
+        raise ValueError("tree too short")
+    ents = [TREE_ENTRY.unpack_from(t, 8 + i * TREE_ENTRY.size) for i in range(n)]
+    for i, (flags, plen, alen) in enumerate(ents):
+        if flags & ~GRANT_RW:
+            raise ValueError("grant %d: flags" % i)
+        if flags & GRANT_RW:
+            raise ValueError("grant %d: read-write grants come with ADR 0007 step 3" % i)
+        if not 1 <= plen <= GRANT_PATH_MAX:
+            raise ValueError("grant %d: path length" % i)
+        if alen % 4 or alen > len(t):
+            raise ValueError("grant %d: archive length" % i)
+    pos = 8 + n * TREE_ENTRY.size
+    plens = sum(e[1] for e in ents)
+    if pos + _up8(plens) + sum(e[2] for e in ents) != len(t):
+        raise ValueError("tree: lengths don't add up")
+    paths = []
+    for i, (_, plen, _) in enumerate(ents):
+        try:
+            p = t[pos:pos + plen].decode("ascii")
+        except UnicodeDecodeError:
+            p = None
+        if p is None or not guest_path_ok(p):
+            raise ValueError("grant %d: bad guest path" % i)
+        paths.append(p)
+        pos += plen
+    if any(t[pos:pos + (-plens % 8)]):
+        raise ValueError("tree: padding")
+    pos += -plens % 8
+    for i, a in enumerate(paths):
+        for j, b in enumerate(paths):
+            if i != j and _nests(a, b):
+                raise ValueError("grants %d and %d: paths nest" % (i, j))
+    for i, (_, _, alen) in enumerate(ents):
+        _check_archive(t[pos:pos + alen], i)
+        pos += alen
+
+
+def _up8(n):
+    return -(-n // 8) * 8
+
+
+def _check_archive(a, g):
+    pos = 0
+    while True:
+        if len(a) - pos < 110 or a[pos:pos + 6] != b"070701":
+            raise ValueError("grant %d: bad header at %d" % (g, pos))
+        try:
+            f = [int(a[pos + 6 + 8 * i:pos + 14 + 8 * i], 16) for i in range(13)]
+        except ValueError:
+            raise ValueError("grant %d: bad header at %d" % (g, pos))
+        if any(not re.match(rb"^[0-9A-Fa-f]{8}$", a[pos + 6 + 8 * i:pos + 14 + 8 * i])
+               for i in range(13)):
+            raise ValueError("grant %d: bad header at %d" % (g, pos))
+        mode, nlink, filesize, namesize = f[1], f[4], f[6], f[11]
+        if namesize < 2 or namesize > len(a) - pos - 110:
+            raise ValueError("grant %d: bad name size" % g)
+        name = a[pos + 110:pos + 110 + namesize]
+        if name[-1] != 0 or 0 in name[:-1]:
+            raise ValueError("grant %d: bad name" % g)
+        pos = (pos + 110 + namesize + 3) & ~3
+        if name[:-1] == b"TRAILER!!!":
+            if mode or filesize or pos != len(a):
+                raise ValueError("grant %d: data after the trailer" % g)
+            return
+        parts = name[:-1].split(b"/")
+        if name[0] == ord("/") or any(c in (b"", b".", b"..") for c in parts):
+            raise ValueError("grant %d: bad path in archive" % g)
+        typ = mode & 0o170000
+        if typ not in (0o100000, 0o40000):
+            raise ValueError("grant %d: not a file or directory" % g)
+        if mode & ~(0o170000 | 0o777):
+            raise ValueError("grant %d: bad mode" % g)
+        if nlink != 1:
+            raise ValueError("grant %d: a hard link" % g)
+        if typ == 0o40000 and filesize:
+            raise ValueError("grant %d: directory data" % g)
+        if pos > len(a) or filesize > len(a) - pos:
+            raise ValueError("grant %d: past the end" % g)
+        pos = (pos + filesize + 3) & ~3
+        if pos > len(a):
+            raise ValueError("grant %d: past the end" % g)
+
+
+def build_input(path, module, argv, env=(), stdin=None, tree=None):
     """Write the input disk to `path`. module: path of the .wasm; argv: argv[0] first (at least
     one entry); env: "NAME=value" strings; stdin: a binary file object (copied in chunks) or
-    None. Returns the disk size."""
+    None; tree: a tree region (bytes, from build_tree) or None. Returns the disk size."""
     argv = [_bytes(a) for a in argv]
     env = [_bytes(e) for e in env]
     if not argv:
@@ -79,7 +267,15 @@ def build_input(path, module, argv, env=(), stdin=None):
         with open(module, "rb") as m:
             n = _copy(m, f)
         regions.append((MODULE, off, n))
-        size = max(_up(off + n), off)
+        off = _up(off + n)
+        if tree is not None:
+            if len(tree) > MAX_TREE:
+                raise ValueError("tree region of more than %d bytes" % MAX_TREE)
+            f.seek(off)
+            f.write(tree)
+            regions.append((TREE, off, len(tree)))
+            off = _up(off + len(tree))
+        size = off
         f.truncate(size)
         f.seek(0)
         f.write(IN_HEADER.pack(IN_MAGIC, IN_VERSION, len(regions), size))
@@ -118,7 +314,7 @@ def check_input(data):
     regions, prev_end = {}, SECTOR
     for i in range(count):
         typ, flags, off, length = IN_REGION.unpack_from(data, IN_HEADER.size + i * IN_REGION.size)
-        if typ not in (ARGV, ENV, STDIN, MODULE) or typ in regions:
+        if typ not in (ARGV, ENV, STDIN, MODULE, TREE) or typ in regions:
             raise ValueError("region %d: bad or repeated type %d" % (i, typ))
         if flags:
             raise ValueError("region %d: flags not zero" % i)
@@ -135,6 +331,11 @@ def check_input(data):
         raise ValueError("argv or env region too large")
     if regions[MODULE][1] > MAX_MODULE:
         raise ValueError("module too large")
+    if TREE in regions:
+        if regions[TREE][1] > MAX_TREE:
+            raise ValueError("tree too large")
+        off, length = regions[TREE]
+        check_tree(data[off:off + length])
     off, length = regions[ARGV]
     if not length or data[off + length - 1] != 0:
         raise ValueError("argv empty or not NUL-terminated")

@@ -19,7 +19,7 @@ offset 0   magic       8 bytes  "WBXIN\0\0\1"
       16   disk_size   u64      the device's size in bytes; must equal it
       24   reserved    40 bytes zero
       64   regions     count × 24 bytes:
-                         type    u32   1 argv, 2 env, 3 stdin, 4 module
+                         type    u32   1 argv, 2 env, 3 stdin, 4 module, 5 tree
                          flags   u32   0
                          offset  u64   multiple of 512, >= 512
                          length  u64
@@ -44,6 +44,31 @@ The guest refuses a disk that breaks any of these rules, and its status record t
   RAM.
 - **stdin:** read from the disk as the module reads it, never copied whole into RAM.
 - **module:** the `.wasm` binary, copied into RAM.
+- **tree:** directory grants (ADR 0007, `--dir`), at most 1 GiB, copied into RAM. Checked whole
+  before anything is extracted:
+
+  ```
+  offset 0   count       u32      grants, 1..8
+         4   reserved    u32      0
+         8   entries     count x 16 bytes:
+                           flags        u32   0 read-only (1 read-write: refused until
+                                              ADR 0007 step 3; other bits reserved)
+                           path_len     u32   1..255
+                           archive_len  u64   a multiple of 4
+             paths       the guest paths, path_len bytes each, then zero padding to 8
+             archives    one newc CPIO archive per grant, in order
+  ```
+
+  The lengths add up to the region's length exactly.
+  - **Guest paths:** absolute and normalised (no empty, `.` or `..` component, no trailing
+    `/` except `/` itself), printable ASCII without `:` or space. No path equals or lies under
+    another.
+  - **Archives:** newc entries (`070701`, hex fields), each name relative with no empty, `.` or
+    `..` component; regular files and directories only (mode bits within 0777), `nlink` 1, no
+    data for a directory, everything within the archive; the `TRAILER!!!` entry ends it exactly.
+    A directory comes before what it holds.
+  - **In the guest:** grant N is extracted into its own ramfs at `/grants/N` and preopened at its
+    guest path, as WASI fd 3 + N. A read-only grant's mount is then read-only.
 
 ## Output disk
 

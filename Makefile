@@ -128,3 +128,4 @@ m1-test: m1-build
 	PYTHONDONTWRITEBYTECODE=1 tests/security/runio/test_runio.py
 	PYTHONDONTWRITEBYTECODE=1 tests/security/limits/test_cpu.py
 	PYTHONDONTWRITEBYTECODE=1 tests/security/wasi/test_wasi.py
+	PYTHONDONTWRITEBYTECODE=1 tests/security/wasi/test_grants.py

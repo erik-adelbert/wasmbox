@@ -25,6 +25,8 @@ struct runio {
 	uint32_t envc;
 	uint8_t *module; /* the .wasm, in RAM */
 	uint32_t module_size;
+	uint8_t *tree; /* the tree region (directory grants), or NULL */
+	uint64_t tree_size;
 	int fd_in, fd_out, fd_err; /* the module's stdin, stdout, stderr */
 };
 

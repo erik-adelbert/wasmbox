@@ -286,7 +286,7 @@ if os.path.isfile(config) and os.path.isfile(dbg):
     check("the product kernel implements no socket syscall (no uk_syscall_r_socket, ...)",
           "uk_syscall_r_openat" in syms and not have, have)
 else:
-    print("  skip  kernel config and symbols: not built here (%s)" % WORK)
+    print("  skip  kernel config and symbols: the kernel wasn't built on this machine")
 
 print("test_wasi: %d/%d passed" % (count - len(failures), count))
 sys.exit(1 if failures else 0)

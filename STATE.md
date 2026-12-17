@@ -47,8 +47,8 @@ TCG, `-cpu cortex-a72`:
    a write past `--max-output` stops the module (status `output-limit`); `--timeout` covers
    sleeping; host memory follows the cap, not the flood (checked for QEMU too on the Pi).
    #42 in progress: ADR 0007 proposed (an import allowlist: preview1 without proc_raise and
-   without WAMR's socket extension; `--dir` grants copied in, `:rw` copied out). Step 1, the
-   allowlist and `tests/security/wasi/`, is in review. Then grants (copy in), then copy-out.
+   without WAMR's socket extension; `--dir` grants copied in, `:rw` copied out). Step 1 (the
+   allowlist, #59) is done; step 2, read-only `--dir` grants, is in review; then copy-out.
    Next, in issue order: cold start (#43), pooling ADR 0006 (#44), baselines (#45).
 2. M1: the product build lives in `unikernel/` (#15, done): `make m1-build`/`m1-run`/`m1-test`,
    16 behaviour tests, the `unikernel` workflow (TCG, then KVM on the Pi). Paging and W^X are on,

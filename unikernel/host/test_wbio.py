@@ -6,6 +6,7 @@ output parser survives hostile disks. Standard library only:
 import io
 import os
 import random
+import shutil
 import struct
 import sys
 import tempfile
@@ -272,6 +273,60 @@ class OutputDisk(Tmp):
             r = self.parse(data)
             self.assertLessEqual(len(r.stdout) + len(r.stderr), len(data))
             self.assertTrue(r.status is None or r.status[0] in wbio.KINDS.values())
+
+
+class Tree(unittest.TestCase):
+    """Directory grants (ADR 0007): build_tree packs, check_tree validates like the guest."""
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        self.a = os.path.join(self.tmp, "a")
+        os.makedirs(os.path.join(self.a, "sub"))
+        with open(os.path.join(self.a, "sub", "f"), "wb") as f:
+            f.write(b"data")
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp)
+
+    def test_round_trip(self):
+        t = wbio.build_tree([(self.a, "/a", False)], 1 << 20)
+        wbio.check_tree(t)
+        self.assertIn(b"sub/f\0", t)
+        self.assertIn(b"TRAILER!!!", t)
+
+    def test_build_input_carries_it(self):
+        t = wbio.build_tree([(self.a, "/a", False)], 1 << 20)
+        disk = os.path.join(self.tmp, "in.img")
+        mod = os.path.join(self.tmp, "m.wasm")
+        with open(mod, "wb") as f:
+            f.write(b"\0asm\1\0\0\0")
+        wbio.build_input(disk, mod, ["m"], tree=t)
+        with open(disk, "rb") as f:
+            regions = wbio.check_input(f.read())
+        self.assertEqual(regions[wbio.TREE][1], len(t))
+
+    def test_refusals(self):
+        os.symlink("/etc", os.path.join(self.a, "l"))
+        with self.assertRaises(wbio.GrantError):
+            wbio.build_tree([(self.a, "/a", False)], 1 << 20)
+        os.remove(os.path.join(self.a, "l"))
+        for grants in ([(self.a, "/a", False), (self.a, "/a/b", False)],
+                       [(self.a, "rel", False)], [(self.a, "/a:b", False)],
+                       [(self.a, "/a", False)] * 9):
+            with self.assertRaises(wbio.GrantError):
+                wbio.build_tree(grants, 1 << 20)
+        with self.assertRaises(wbio.GrantError):
+            wbio.build_tree([(self.a, "/a", False)], 100)  # over the limit
+
+    def test_check_tree_mutations(self):
+        t = bytearray(wbio.build_tree([(self.a, "/a", False)], 1 << 20))
+        for off, val in ((0, 0), (0, 9), (4, 1), (8, 1), (8, 2), (12, 0)):
+            bad = bytearray(t)
+            bad[off] = val
+            with self.assertRaises(ValueError):
+                wbio.check_tree(bytes(bad))
+        with self.assertRaises(ValueError):
+            wbio.check_tree(bytes(t) + b"\0\0\0\0")
 
 
 if __name__ == "__main__":

@@ -81,13 +81,18 @@ test in `tests/security/wasi/`.
     though the host never writes one.
   - **Read-only grants.** vfscore can't remount, so `MNT_RDONLY` can only be set by `mount()`.
     Once a read-only grant is extracted, the guest sets the flag on that grant's `struct mount`
-    and clears the write bits of its root vnode, as `mount()` does (`mount.c`).
+    and clears the write bits of its root vnode, as `mount()` does (`mount.c`). It finds the
+    mount through an fd on the grant's root (`vfscore_get_file`, exported), and checks that the
+    dentry is that mount's root; `vfs_findroot` isn't exported.
     - **What vfscore covers.** It then returns `EROFS` on open for write, create, unlink,
       rename, mkdir, chmod and utimes (`vnode.c` `vn_access`, `syscalls.c`).
     - **What it doesn't.** `truncate` and `ftruncate` have no read-only check. WASI reaches them
       only through `fd_filestat_set_size`, and WAMR opens the file for writing first
       (`posix.c`), which `vn_access` refuses. The tests cover `fd_filestat_set_size` and
       `path_open` with truncate.
+    - **Two layers.** WAMR's rights refuse a write on an fd opened for reading (ENOTCAPABLE)
+      before vfscore sees it. The tests open for writing with only the rights a write needs,
+      so the refusal they see (EROFS) is the mount's.
     - **Defence in depth.** A read-only grant is never copied out, so even a bypass inside the
       guest can't reach the host.
 - **Path escapes.** WAMR's sandboxed path resolution (`posix.c` `path_get`) keeps lookups under
