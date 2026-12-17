@@ -8,10 +8,16 @@ status" with the output found up to that point.
 
 Python standard library only (it runs as is on the Pi and on macOS).
 """
+import mmap
 import os
 import re
+import secrets
+import shutil
+import signal
 import stat
 import struct
+import sys
+import tempfile
 
 SECTOR = 512
 IN_MAGIC = b"WBXIN\0\0\1"
@@ -41,7 +47,10 @@ TREE_ENTRY = struct.Struct("<IIQ")  # flags, path_len, archive_len
 GRANTS_MAX, GRANT_PATH_MAX, GRANT_RW = 8, 255, 1
 
 OUT_RECORD = struct.Struct("<BBHI")  # type, flags, zero, length
-OUT_END, OUT_STDOUT, OUT_STDERR, OUT_STATUS = 0, 1, 2, 3
+OUT_END, OUT_STDOUT, OUT_STDERR, OUT_STATUS, OUT_TREE = 0, 1, 2, 3, 4
+TREE_SKIP = 0x80  # tree record flag: this grant isn't copied out; the payload is COPY_SKIP
+COPY_SKIP = struct.Struct("<IIQ")  # reason (1 over the budget, 2 error), errno, size
+COPY_OUT_CHUNK = 256 << 10  # the guest's tree records are at most this long
 STATUS_TRUNCATED = 1  # status record flag: output beyond the cap was dropped
 STATUS = struct.Struct("<II")  # code, kind
 MAX_STRINGS = 64 * 1024  # argv and env regions, each
@@ -87,13 +96,15 @@ def _raise(e):
     raise e
 
 
-def pack_dir(host_dir, limit, stats=None):
+def pack_dir(host_dir, limit, stats=None, one_fs=False):
     """A newc archive of host_dir: its directories and regular files, never following a symlink
     (os.fwalk with directory fds; each file opened O_NOFOLLOW and checked by fstat). Anything
     else (a symlink, device, socket, FIFO, a hard-linked file, a name that isn't UTF-8 or is
     TRAILER!!!, an unreadable directory) raises GrantError naming it. limit: the most bytes the
     archive may take. stats: a dict whose "entries", "data" (heap blocks for the files' contents,
-    see buddy), "largest" (the largest of them) and "names" counts this updates."""
+    see buddy), "largest" (the largest of them) and "names" counts this updates. one_fs: refuse
+    anything on another filesystem (a mount inside a read-write grant: copy-back would empty
+    it)."""
     stats = stats if stats is not None else {}
     out, size = [], 0
 
@@ -105,6 +116,7 @@ def pack_dir(host_dir, limit, stats=None):
         out.append(b)
 
     top = os.open(host_dir, os.O_RDONLY | os.O_DIRECTORY | getattr(os, "O_NOFOLLOW", 0))
+    dev = os.fstat(top).st_dev
     try:
         for dirpath, dirnames, filenames, dfd in os.fwalk(".", dir_fd=top, follow_symlinks=False,
                                                           onerror=_raise):
@@ -126,6 +138,9 @@ def pack_dir(host_dir, limit, stats=None):
                     raise GrantError("%s: more than %d files and directories in all grants"
                                      % (host_dir, MAX_GRANT_ENTRIES))
                 st = os.stat(name, dir_fd=dfd, follow_symlinks=False)
+                if one_fs and st.st_dev != dev:
+                    raise GrantError("%s/%s: another filesystem (a mount) in a read-write grant"
+                                     % (host_dir, path))
                 if stat.S_ISDIR(st.st_mode):
                     add(_cpio_entry(path, 0o40755))
                 elif stat.S_ISREG(st.st_mode):
@@ -181,8 +196,8 @@ def build_tree(grants, limit, stats=None):
     left = limit - (8 + TREE_ENTRY.size * len(grants) + _up8(sum(len(p) for p in paths)))
     if left < 0:
         raise GrantError("--dir-max is smaller than the grant table")
-    for host, _, _ in grants:
-        a = pack_dir(host, left, stats)
+    for host, _, rw in grants:
+        a = pack_dir(host, left, stats, one_fs=rw)
         blk = buddy(cpio_region(len(a)))
         stats["regions"] = stats.get("regions", 0) + blk
         stats["largest"] = max(stats.get("largest", 0), blk)
@@ -208,8 +223,6 @@ def check_tree(t):
     for i, (flags, plen, alen) in enumerate(ents):
         if flags & ~GRANT_RW:
             raise ValueError("grant %d: flags" % i)
-        if flags & GRANT_RW:
-            raise ValueError("grant %d: read-write grants come with ADR 0007 step 3" % i)
         if not 1 <= plen <= GRANT_PATH_MAX:
             raise ValueError("grant %d: path length" % i)
         if alen % 4 or alen > len(t):
@@ -460,13 +473,14 @@ class Output:
         self.truncated = False
         self.status = None  # (kind name, code)
         self.error = None
+        self.trees = {}  # grant index: {"spans": [(offset, length)], "skip": COPY_SKIP or None}
 
     def __repr__(self):
         return "Output(status=%r, stdout=%d B, stderr=%d B, truncated=%r, error=%r)" % (
             self.status, len(self.stdout), len(self.stderr), self.truncated, self.error)
 
 
-def parse_output(path, size):
+def parse_output(path, size, stream_cap=None):
     """Parse the output disk at `path`, of the size the host created (`size`, a multiple of
     512): bytes beyond it are ignored. Raises only for a bad `size` (a host bug), never for
     malformed content."""
@@ -474,9 +488,14 @@ def parse_output(path, size):
         raise ValueError("output disk size must be a positive multiple of %d" % SECTOR)
     res = Output()
     with open(path, "rb") as f:
-        data = f.read(size)
-    end = len(data)
-    cap = max(end - STATUS_RESERVE, 0)  # stdout/stderr records end at or before this
+        # Mapped, not read: the copy-out records may take up to --dir-out-max (#62).
+        data = mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) if os.fstat(
+            f.fileno()).st_size else b""
+    end = min(len(data), size)
+    cap = max(end - STATUS_RESERVE, 0)  # records end at or before this
+    # stdout/stderr records end at or before this: the guest's -o, when given (the disk is
+    # larger by the copy-out room).
+    scap = cap if stream_cap is None else min(cap, stream_cap)
     pos = 0
     while True:
         if end - pos < OUT_RECORD.size:
@@ -492,10 +511,29 @@ def parse_output(path, size):
             res.error = "malformed record header at %d" % at
             return res
         if typ in (OUT_STDOUT, OUT_STDERR):
-            if flags or length == 0 or length > MAX_RECORD or length > cap - min(pos, cap):
+            if flags or length == 0 or length > MAX_RECORD or length > scap - min(pos, scap):
                 res.error = "bad %s record at %d" % ("stdout" if typ == 1 else "stderr", at)
                 return res
             (res.stdout if typ == OUT_STDOUT else res.stderr).extend(data[pos:pos + length])
+            pos += length
+            continue
+        if typ == OUT_TREE:
+            g = flags & ~TREE_SKIP
+            if g >= GRANTS_MAX or length == 0 or length > MAX_RECORD or length > cap - min(
+                    pos, cap) or (flags & TREE_SKIP and length != COPY_SKIP.size):
+                res.error = "bad tree record at %d" % at
+                return res
+            t = res.trees.setdefault(g, {"spans": [], "skip": None})
+            if flags & TREE_SKIP:
+                t["skip"] = COPY_SKIP.unpack_from(data, pos)
+            else:
+                # The guest's records are whole chunks but a grant's last: no more after a
+                # short one (a compromised guest's 1-byte records would cost the host a span
+                # each).
+                if t["spans"] and t["spans"][-1][1] != COPY_OUT_CHUNK:
+                    res.error = "tree record after a grant's last at %d" % at
+                    return res
+                t["spans"].append((pos, length))
             pos += length
             continue
         if typ == OUT_STATUS:
@@ -511,3 +549,202 @@ def parse_output(path, size):
             return res
         res.error = "unexpected record type %d at %d" % (typ, at)
         return res
+
+
+class _Spans:
+    """The bytes of a grant's tree records, in order, read from the output disk."""
+
+    def __init__(self, f, spans):
+        self.f, self.spans, self.i, self.off = f, list(spans), 0, 0
+        self.left = sum(n for _, n in spans)
+
+    def read(self, n):
+        if n > self.left:
+            raise GrantError("the archive ends early")
+        out = bytearray()
+        while len(out) < n:
+            at, length = self.spans[self.i]
+            k = min(n - len(out), length - self.off)
+            self.f.seek(at + self.off)
+            b = self.f.read(k)
+            if len(b) != k:
+                raise GrantError("the output disk ends early")
+            out += b
+            self.off += k
+            if self.off == length:
+                self.i, self.off = self.i + 1, 0
+        self.left -= n
+        return bytes(out)
+
+
+_HEX8 = re.compile(rb"^[0-9A-Fa-f]{8}$")
+
+
+def _extract(rd, top, limit):
+    """Extract the newc archive `rd` reads into the empty directory fd `top`, refusing anything
+    a hostile guest could put there (ADR 0007 section 3): names other than relative paths of
+    plain components, entries other than files (0644 or 0755) and directories, hard links,
+    repeats, a parent that isn't an earlier directory, more than `limit` bytes of data or
+    MAX_GRANT_ENTRIES entries, anything after the trailer. Returns (entries, bytes)."""
+    dirs, seen, entries, total = {b""}, set(), 0, 0
+    while True:
+        h = rd.read(110)
+        if h[:6] != b"070701" or any(not _HEX8.match(h[6 + 8 * i:14 + 8 * i]) for i in range(13)):
+            raise GrantError("bad entry header")
+        f = [int(h[6 + 8 * i:14 + 8 * i], 16) for i in range(13)]
+        mode, nlink, size, namesize = f[1], f[4], f[6], f[11]
+        if not 2 <= namesize <= 4096:
+            raise GrantError("bad name size")
+        name = rd.read(namesize)
+        rd.read(-(110 + namesize) % 4)
+        if name[-1] != 0 or 0 in name[:-1]:
+            raise GrantError("bad name")
+        name = name[:-1]
+        if name == b"TRAILER!!!":
+            if mode:
+                raise GrantError("a file named TRAILER!!! (the archive format reserves it)")
+            if size or rd.left:
+                raise GrantError("data after the trailer")
+            return entries, total
+        parts = name.split(b"/")
+        if any(p in (b"", b".", b"..") or len(p) > 255 for p in parts):
+            raise GrantError("bad name %r" % name[:80])
+        if name in seen:
+            raise GrantError("%r twice" % name[:80])
+        if b"/".join(parts[:-1]) not in dirs:
+            raise GrantError("%r before its directory" % name[:80])
+        typ = mode & 0o170000
+        if typ not in (0o100000, 0o40000) or mode & ~(0o170000 | 0o777) or nlink != 1:
+            raise GrantError("%r: not a plain file or directory" % name[:80])
+        entries += 1
+        total += size
+        if entries > MAX_GRANT_ENTRIES:
+            raise GrantError("more than %d files and directories" % MAX_GRANT_ENTRIES)
+        if total > limit:
+            raise GrantError("more than --dir-out-max")
+        seen.add(name)
+        if typ == 0o40000:
+            if size:
+                raise GrantError("%r: a directory with data" % name[:80])
+            os.mkdir(name, 0o755, dir_fd=top)
+            dirs.add(name)
+            continue
+        fd = os.open(name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
+                     0o755 if mode & 0o111 else 0o644, dir_fd=top)
+        try:
+            left = size
+            while left:
+                b = memoryview(rd.read(min(left, 1 << 20)))
+                left -= len(b)
+                while b:
+                    b = b[os.write(fd, b):]
+        finally:
+            os.close(fd)
+        rd.read(-size % 4)
+
+
+def _rmtree(path):
+    """Remove a tree we moved aside, also where it has read-only directories (copy-in accepts
+    them; they are made writable through descriptors opened O_NOFOLLOW), and never across a
+    filesystem boundary: if anything under it is a mount, nothing is removed. Returns True if
+    it is gone."""
+    dev = os.lstat(path).st_dev
+    for dirpath, dirnames, _ in os.walk(path):
+        for n in dirnames:
+            try:
+                if os.lstat(os.path.join(dirpath, n)).st_dev != dev:
+                    return False
+            except OSError:
+                return False
+    try:
+        shutil.rmtree(path)
+    except OSError:
+        for dirpath, dirnames, _ in os.walk(path):
+            for d in [dirpath] + [os.path.join(dirpath, n) for n in dirnames]:
+                try:
+                    fd = os.open(d, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+                except OSError:
+                    continue
+                try:
+                    os.fchmod(fd, 0o700)
+                except OSError:
+                    pass
+                finally:
+                    os.close(fd)
+        shutil.rmtree(path, ignore_errors=True)
+    return not os.path.lexists(path)
+
+
+def swap_ok(host_dir):
+    """Why copy_back couldn't swap host_dir in, checked before the run (None if it can): its
+    parent must be writable, the same filesystem (a mount point can't be renamed), and the
+    staging names must fit."""
+    host_dir = os.path.abspath(host_dir)
+    parent, base = os.path.split(host_dir)
+    if not base:
+        return "/ can't be a read-write grant"
+    if len(os.fsencode(base)) > 200:
+        return "a name over 200 bytes (the staging names wouldn't fit)"
+    if not os.access(parent, os.W_OK | os.X_OK):
+        return "%s isn't writable (the grant is swapped in from beside it)" % parent
+    if os.stat(parent).st_dev != os.stat(host_dir).st_dev:
+        return "a mount point (it can't be swapped)"
+    return None
+
+
+def copy_back(disk, spans, host_dir, limit):
+    """Replace host_dir's contents with the grant's archive (its tree records' spans on the
+    output disk at `disk`): extracted and checked in a fresh sibling directory first; then two
+    renames put it in place, and the old tree goes. Raises GrantError, leaving host_dir as it
+    was, if anything is refused; if host_dir can't be put back after a failed swap, the error
+    names where it is. Returns (entries, bytes)."""
+    host_dir = os.path.abspath(host_dir)
+    st = os.lstat(host_dir)
+    if not stat.S_ISDIR(st.st_mode):
+        raise GrantError("%s is no longer a directory" % host_dir)
+    parent, base = os.path.split(host_dir)
+    try:
+        staging = tempfile.mkdtemp(prefix=".%s.wasmbox-new-" % base, dir=parent)
+    except OSError as e:
+        raise GrantError("cannot stage beside %s: %s" % (host_dir, e.strerror))
+    old = os.path.join(parent, ".%s.wasmbox-old-%s" % (base, secrets.token_hex(8)))
+    try:
+        top = os.open(staging, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        try:
+            with open(disk, "rb") as f:
+                got = _extract(_Spans(f, spans), top, limit)
+        except OSError as e:
+            raise GrantError("cannot extract: %s" % e)
+        finally:
+            os.close(top)
+        os.chmod(staging, stat.S_IMODE(st.st_mode))
+    except BaseException:  # refused, or Ctrl-C while extracting
+        _rmtree(staging)
+        raise
+    # The swap: two renames, not one atomic step (io-format.md). No signal may land between
+    # them and the bookkeeping, so they are blocked meanwhile.
+    sigs = {signal.SIGINT, signal.SIGTERM, signal.SIGHUP}
+    was = signal.pthread_sigmask(signal.SIG_BLOCK, sigs)
+    try:
+        try:
+            os.rename(host_dir, old)
+        except OSError as e:
+            _rmtree(staging)
+            raise GrantError("left as it was: %s" % e)
+        try:
+            os.rename(staging, host_dir)
+        except OSError as e:
+            try:
+                os.rename(old, host_dir)
+            except OSError as e2:
+                raise GrantError("the swap failed (%s) and %s couldn't be put back (%s): it is "
+                                 "at %s, as it was; the new tree is at %s"
+                                 % (e.strerror, host_dir, e2.strerror, old, staging))
+            _rmtree(staging)
+            raise GrantError("left as it was: %s" % e)
+    finally:
+        signal.pthread_sigmask(signal.SIG_SETMASK, was)
+    if not _rmtree(old):
+        sys.stderr.write("wasmbox: %s: the previous contents are left (in whole or part) at %s\n"
+                         % (host_dir, old))
+    return got

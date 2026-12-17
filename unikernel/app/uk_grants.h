@@ -8,7 +8,9 @@
 
 #define GRANTS_MAX 8
 #define GRANT_PATH_MAX 255
-#define GRANT_RW 1 /* entry flag: read-write (ADR 0007 step 3, refused) */
+#define GRANT_RW                                                               \
+	1 /* entry flag: read-write, copied out (ADR 0007 section 3)           \
+	   */
 #define GRANTS_ROOT "/grants"
 
 struct grant {
@@ -36,5 +38,20 @@ int grants_check(const uint8_t *tree, uint64_t len, struct grant *out,
  * the tree buffer is no longer needed.
  */
 int grants_mount(struct grant *g, uint32_t count, char *err, size_t errlen);
+
+/* Why a :rw grant wasn't copied out: the reason in its skip record. */
+#define COPY_OUT_OVER 1	 /* over the -T budget */
+#define COPY_OUT_ERROR 2 /* the walk failed: errno attached */
+
+/*
+ * After the module exited: write each :rw grant back as a newc archive in
+ * tree records (io-format.md), flags = the grant's index. A grant that
+ * doesn't fit in what is left of `budget` bytes, or whose walk fails, gets a
+ * skip record instead (flags = index | 0x80), which also voids any records
+ * of it before. Only regular files and directories go out; the host treats
+ * the archive as hostile all the same.
+ */
+void grants_copy_out(const struct grant *g, uint32_t count, uint64_t budget,
+		     const char *pfx);
 
 #endif

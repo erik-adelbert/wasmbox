@@ -83,8 +83,9 @@ The disk holds a sequence of records from offset 0. Each is an 8-byte header fol
 `length` bytes:
 
 ```
-type    u8    0 end (the disk is zeroed), 1 stdout, 2 stderr, 3 status
-flags   u8    0 for stdout and stderr; status: bit 0 = output was truncated
+type    u8    0 end (the disk is zeroed), 1 stdout, 2 stderr, 3 status, 4 tree
+flags   u8    0 for stdout and stderr; status: bit 0 = output was truncated;
+              tree: bits 0-6 the grant's index, bit 7 skip
 zero    u16   0
 length  u32   stdout and stderr: >= 1, and at most 2^30 (larger writes become several records)
 ```
@@ -103,6 +104,32 @@ length  u32   stdout and stderr: >= 1, and at most 2^30 (larger writes become se
 - **Torn writes:** the guest writes each record with its type byte 0, then rewrites the sector
   that holds the header with the real type. A record torn by a kill therefore reads as the end of
   the log.
+
+**Tree records** (`:rw` grants, ADR 0007 section 3, #62):
+- **When:** only after the module exited (status kind 1), between its last output record and the
+  status record. A run stopped any other way has none, and a guest killed while writing them
+  leaves no status record: the host then changes nothing.
+- **Content:** a grant's records, in order, hold one newc archive, written as io-format's tree
+  region archives are (relative names, files and directories, `nlink` 1, a directory before what
+  it holds), in records of exactly 256 KiB but a grant's last. The host refuses a record after a
+  grant's short one, and stdout and stderr records past `-o`: the disk's copy-out room is only
+  for tree records.
+- **Skip record:** flags = index | 0x80, length 16: `reason u32` (1 over the budget, 2 the guest
+  couldn't read the grant back), `errno u32`, `size u64` (the archive's bytes; for reason 1, what
+  it would have taken). It voids the grant's records before it.
+- **The budget:** `-T BYTES` on the kernel command line, `--dir-out-max` (default `--dir-max`),
+  shared by all `:rw` grants in order: a grant whose archive doesn't fit in what is left gets a
+  skip record. The guest also gives up (reason 2) past 16384 entries or 64 directory levels.
+- **Room:** tree records aren't bound by the output cap (`-o`): the host makes the disk larger by
+  the budget, plus a header per 256 KiB and two per grant, plus a skip record per grant.
+- **The host** treats the archive as hostile: it checks every entry while extracting into a
+  fresh directory beside the grant (`.NAME.wasmbox-new-*`): names (relative, plain components
+  of at most 255 bytes, none twice, each under an earlier directory), types (files and
+  directories only, modes within 0777, `nlink` 1), at most 16384 entries and `--dir-out-max`
+  bytes, nothing after the trailer. Then it renames the grant aside (`.NAME.wasmbox-old-*`),
+  renames the new tree into place, and removes the old one. The two renames aren't one atomic
+  step: if the host dies between them, the grant's path is missing and the `-old-` directory
+  holds it as it was.
 
 **The status record** comes last: type 3, length 8.
 - `code` and `kind` are u32:

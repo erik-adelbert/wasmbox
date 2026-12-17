@@ -7,8 +7,10 @@
  * them is trusted. Each grant gets its own ramfs at /grants/N; a read-only
  * grant's mount is then flagged MNT_RDONLY, as mount() would flag it.
  */
+#include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <limits.h>
 #include <stdarg.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -26,6 +28,7 @@
 #include <vfscore/vnode.h>
 
 #include "uk_grants.h"
+#include "uk_runio.h"
 
 #define ENTRY_BYTES 16
 #define HDR_BYTES 110 /* newc: "070701" and 13 eight-digit hex fields */
@@ -210,11 +213,6 @@ int grants_check(const uint8_t *t, uint64_t len, struct grant *out,
 		out[i].archive_len = le64(e + 8);
 		if (out[i].flags & ~GRANT_RW)
 			return fail(err, errlen, "grant %u: flags", i);
-		if (out[i].flags & GRANT_RW)
-			return fail(err, errlen,
-				    "grant %u: read-write grants come with "
-				    "ADR 0007 step 3",
-				    i);
 		if (out[i].path_len < 1 || out[i].path_len > GRANT_PATH_MAX)
 			return fail(err, errlen, "grant %u: path length", i);
 		if (out[i].archive_len % 4 || out[i].archive_len > len)
@@ -316,4 +314,228 @@ int grants_mount(struct grant *g, uint32_t count, char *err, size_t errlen)
 	for (i = 0; i < count; i++)
 		g[i].archive = NULL; /* the tree buffer may go */
 	return 0;
+}
+
+/*
+ * Copy-out (ADR 0007 section 3). Two passes over each :rw grant: the first
+ * counts the archive's bytes, the second writes them, through a static
+ * buffer: the module may have left the heap full. The module has ended, so
+ * nothing changes between the passes; the second checks anyway.
+ */
+#define CO_CHUNK (256 * 1024)
+#define CO_DEPTH 64	 /* directory levels below the grant */
+#define CO_ENTRIES 16384 /* as the host's MAX_GRANT_ENTRIES */
+#define CO_SKIP 0x80	 /* record flag: this grant isn't copied out */
+
+static uint8_t co_buf[CO_CHUNK];
+
+struct co {
+	int write;     /* second pass */
+	uint8_t idx;   /* the grant's index: the records' flags */
+	uint64_t size; /* archive bytes so far */
+	uint32_t entries;
+	size_t fill;	 /* co_buf bytes not yet written */
+	size_t root_len; /* "/grants/N" */
+	int err;	 /* first error, a positive errno */
+	char path[PATH_MAX];
+};
+
+static void co_flush(struct co *c)
+{
+	int rc;
+
+	if (c->write && c->fill && !c->err &&
+	    (rc = runio_tree(c->idx, co_buf, c->fill)))
+		c->err = -rc;
+	c->fill = 0;
+}
+
+static void co_put(struct co *c, const void *p, size_t n)
+{
+	const uint8_t *s = p;
+
+	c->size += n;
+	while (c->write && n && !c->err) {
+		size_t k = CO_CHUNK - c->fill < n ? CO_CHUNK - c->fill : n;
+
+		memcpy(co_buf + c->fill, s, k);
+		c->fill += k;
+		s += k;
+		n -= k;
+		if (c->fill == CO_CHUNK)
+			co_flush(c);
+	}
+}
+
+static void co_pad(struct co *c)
+{
+	static const uint8_t zero[4];
+
+	co_put(c, zero, (4 - c->size % 4) % 4);
+}
+
+static void co_header(struct co *c, const char *name, uint32_t mode,
+		      uint64_t filesize)
+{
+	char h[111];
+	size_t nl = strlen(name) + 1;
+
+	snprintf(h, sizeof(h),
+		 "070701%08X%08X%08X%08X%08X%08X%08X%08X%08X%08X%08X%08X%08X",
+		 0u, (unsigned)mode, 0u, 0u, 1u, 0u, (unsigned)filesize, 0u, 0u,
+		 0u, 0u, (unsigned)nl, 0u);
+	co_put(c, h, 110);
+	co_put(c, name, nl);
+	co_pad(c);
+}
+
+/* A regular file's data: st_size bytes, which the second pass checks. */
+static void co_file(struct co *c, uint64_t size)
+{
+	uint64_t got = 0;
+	int fd;
+
+	if (!c->write) {
+		c->size += size;
+		co_pad(c);
+		return;
+	}
+	if ((fd = open(c->path, O_RDONLY)) < 0) {
+		c->err = errno;
+		return;
+	}
+	while (!c->err) {
+		ssize_t k;
+
+		if (c->fill == CO_CHUNK)
+			co_flush(c);
+		k = read(fd, co_buf + c->fill, CO_CHUNK - c->fill);
+		if (k < 0) {
+			c->err = errno;
+			break;
+		}
+		if (!k)
+			break;
+		c->fill += (size_t)k;
+		c->size += (uint64_t)k;
+		got += (uint64_t)k;
+	}
+	close(fd);
+	if (!c->err && got != size)
+		c->err = EIO; /* changed between the passes */
+	co_pad(c);
+}
+
+static void co_walk(struct co *c, int depth)
+{
+	size_t len = strlen(c->path);
+	struct dirent *de;
+	DIR *d;
+
+	if (depth > CO_DEPTH) {
+		c->err = ELOOP;
+		return;
+	}
+	if (!(d = opendir(c->path))) {
+		c->err = errno;
+		return;
+	}
+	while (!c->err && (de = readdir(d))) {
+		struct stat st;
+
+		if (!strcmp(de->d_name, ".") || !strcmp(de->d_name, ".."))
+			continue;
+		if (len + 1 + strlen(de->d_name) >= sizeof(c->path)) {
+			c->err = ENAMETOOLONG;
+			break;
+		}
+		c->path[len] = '/';
+		strcpy(c->path + len + 1, de->d_name);
+		if (lstat(c->path, &st)) {
+			c->err = errno;
+		} else if (++c->entries > CO_ENTRIES) {
+			c->err = E2BIG;
+		} else if (S_ISDIR(st.st_mode)) {
+			co_header(c, c->path + c->root_len + 1, 040755, 0);
+			co_walk(c, depth + 1);
+		} else if (!S_ISREG(st.st_mode)) {
+			/* Symlinks, devices: the kernel has no symlinkat or
+			 * mknod (test_grants pins path_symlink's ENOSYS). */
+			c->err = EINVAL;
+		} else if ((uint64_t)st.st_size > 0xffffffffu) {
+			c->err = EFBIG; /* newc sizes are 32-bit */
+		} else {
+			co_header(c, c->path + c->root_len + 1,
+				  st.st_mode & 0111 ? 0100755 : 0100644,
+				  (uint64_t)st.st_size);
+			co_file(c, (uint64_t)st.st_size);
+		}
+		c->path[len] = '\0';
+	}
+	closedir(d);
+}
+
+static void co_pass(struct co *c)
+{
+	co_walk(c, 0);
+	co_header(c, "TRAILER!!!", 0, 0);
+	co_flush(c);
+}
+
+static void co_skip(uint32_t i, uint32_t reason, uint32_t e, uint64_t size,
+		    const char *pfx)
+{
+	uint8_t p[16];
+
+	for (int k = 0; k < 4; k++) {
+		p[k] = (uint8_t)(reason >> (8 * k));
+		p[4 + k] = (uint8_t)(e >> (8 * k));
+	}
+	for (int k = 0; k < 8; k++)
+		p[8 + k] = (uint8_t)(size >> (8 * k));
+	fprintf(stderr, "%s: --dir grant %u: not copied out: %s %u, %llu B\n",
+		pfx, i, reason == COPY_OUT_OVER ? "over the budget" : "errno",
+		reason == COPY_OUT_OVER ? 0 : e, (unsigned long long)size);
+	runio_tree((uint8_t)(i | CO_SKIP), p, sizeof(p));
+}
+
+void grants_copy_out(const struct grant *g, uint32_t count, uint64_t budget,
+		     const char *pfx)
+{
+	static struct co c;
+	uint32_t i;
+
+	for (i = 0; i < count; i++) {
+		uint64_t need;
+
+		if (!(g[i].flags & GRANT_RW))
+			continue;
+		memset(&c, 0, sizeof(c));
+		c.idx = (uint8_t)i;
+		c.root_len = strlen(g[i].mnt);
+		memcpy(c.path, g[i].mnt, c.root_len + 1);
+		co_pass(&c);
+		if (c.err) {
+			co_skip(i, COPY_OUT_ERROR, (uint32_t)c.err, 0, pfx);
+			continue;
+		}
+		if ((need = c.size) > budget) {
+			co_skip(i, COPY_OUT_OVER, 0, need, pfx);
+			continue;
+		}
+		memset(&c, 0, sizeof(c));
+		c.write = 1;
+		c.idx = (uint8_t)i;
+		c.root_len = strlen(g[i].mnt);
+		memcpy(c.path, g[i].mnt, c.root_len + 1);
+		co_pass(&c);
+		if (!c.err && c.size != need)
+			c.err = EIO;
+		/* What it wrote counts, even when it failed (the host sized
+		 * the disk for the budget). */
+		budget -= c.size < budget ? c.size : budget;
+		if (c.err)
+			co_skip(i, COPY_OUT_ERROR, (uint32_t)c.err, c.size,
+				pfx);
+	}
 }

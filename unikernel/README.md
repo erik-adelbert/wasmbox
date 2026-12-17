@@ -82,7 +82,13 @@ refused function.
   costs about 16 KiB more (measured). `--dir-max` (default 64M) bounds the bytes, and grants
   hold at most 16384 files and directories. Hard-linked files are refused: another name for
   one may lie outside the grant.
-- **Read-write grants (`:rw`) are refused until step 3.**
+- **Read-write grants (`:rw`, #62) are copied back** when the module exits, with any code: the
+  guest writes the grant back as an archive on the output disk, and the host checks it as
+  hostile in a fresh directory before swapping it in (`io-format.md`, tree records). After a
+  trap, a limit or a crash, the host directory is left as it was. Files come back 0644 or 0755,
+  directories 0755, and times aren't kept. `--dir-out-max` (default `--dir-max`) caps what all
+  `:rw` grants bring back; a grant over what is left isn't written back. Whenever a `:rw` grant
+  isn't written back after an exit, `wasmbox` exits 126 and the JSON's `grants` say why.
 - **Tests:** `tests/security/wasi/test_grants.py`: escapes, every write call, crafted trees.
 
 There is no network either way: the kernel has no network stack and no socket syscalls, and
