@@ -23,7 +23,11 @@ Three things constrain the choice:
   Unikraft's scheduler is cooperative, so a timer thread never runs while the interpreter spins.
 - **Instruction counts don't bound host time.** A loop that calls `random_get` on 64 KiB at a
   time runs a few instructions per iteration and spends almost all its time in WAMR's WASI layer
-  and the guest kernel. At 2^31-1 fuel it would run for hours.
+  and the guest kernel. At 2^31-1 fuel it would run for hours. Bulk memory operations are the
+  same: `memory.fill` over all of linear memory is one dispatch.
+- **Code can run at instantiation.** WAMR runs a start section, and an exported `_initialize`
+  or `__post_instantiate`, inside instantiation, on an exec env of its own, before a limit can
+  be set on the one that runs `_start`.
 
 ## Options
 
@@ -54,9 +58,17 @@ Option 4: both limits, with metering only in the `fuel` kernel.
   and `RLIMIT_CPU` serves as the kernel's backstop (whole seconds, and the only mechanism on
   macOS). In the build-image container it uses `ulimit -t`, also in whole seconds.
 - **`--fuel N` is the deterministic bound, for callers who need repeatable accounting.** It
-  takes 1 to 2^31-1 fast-interp instructions. The guest gets `-f N` and sets the instruction
+  takes 1 to 2^31-1 fast-interp dispatches. The guest gets `-f N` and sets the instruction
   limit on its exec env. Running out of fuel is status record kind 4 (`fuel`, `io-format.md`).
   `wasmbox run --fuel` picks the fuel kernel; the product kernel refuses `-f`.
+  - Fuel is not a CPU bound (host calls, bulk memory). The CLI says so, and callers pair it
+    with `--cpu-ms`.
+  - With `-f`, the guest refuses a module that runs code at instantiation: a start section,
+    `_initialize` or `__post_instantiate`. WASI commands don't, so this costs nothing in
+    practice.
+  - The guest recognises running out of fuel by WAMR's exact exception text. Other exception
+    texts can carry names the module chose (an unlinked import's), so a substring match would
+    let a module fake the status.
 - **`--timeout` stays the outer bound.**
 - **Exit status:** every limit exits with 124, and the JSON status tells `timeout`,
   `cpu-limit` and `fuel` apart.
@@ -68,10 +80,15 @@ Option 4: both limits, with metering only in the `fuel` kernel.
   ignores `--fuel`.
 - **WAMR's semantics come with fuel.** It counts fast-interp dispatches, not wasm instructions;
   fast-interp fuses some instructions, but the count is exact and repeatable for a given module
-  and input. The 2^31-1 ceiling means a few seconds of interpretation on the Pi, so longer runs
-  need `--cpu-ms`. Raising the ceiling would mean patching WAMR to use a 64-bit counter.
+  and input. The 2^31-1 ceiling is about 11 s of `cpu_work` on the Pi, so longer runs need
+  `--cpu-ms`. Raising the ceiling would mean patching WAMR to use a 64-bit counter.
 - **`--cpu-ms` counts boot** (tens of ms under KVM) and QEMU's own threads. It is a resource
   bound, not a measure of the module alone.
+- **Reporting `cpu-limit` needs proof.** A status record the guest already wrote wins over a
+  limit that fired during shutdown. A SIGKILL counts as `cpu-limit` only when QEMU's measured
+  CPU time reached the backstop, so the OOM killer or an outside `kill -9` isn't reported as
+  one. In the container, the soft limit is below the hard one, so the kill is SIGXCPU.
+  `RLIMIT_CORE` is 0, so no core dump holds guest RAM.
 - **The iwasm baseline (`bench/`) stays without metering**, like the product kernel, so the M1
   comparison is unchanged.
 

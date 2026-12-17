@@ -4,7 +4,10 @@
 - `--fuel`: an empty infinite loop (`loop br 0`) stops with status fuel.
 - `--cpu-ms`: the same loop stops with status cpu-limit; so does a loop of random_get calls,
   which spends its time in the host and barely uses fuel.
+- `--cpu-ms` also stops a `memory.fill` loop, which does 64 KiB of work per fuel unit.
 - The wall clock (`--timeout`) still stops a module when no other limit is set.
+- With `--fuel`, a module that runs code at instantiation (a start section) is refused, and a
+  trap whose text the module chose can't pass for running out of fuel.
 
 Modules are raw wasm built here. Needs the product and fuel kernels (unikernel/build.sh product
 fuel); QEMU as for unikernel/host/wasmbox. Usage: tests/security/limits/test_cpu.py
@@ -51,18 +54,29 @@ def name(t):
     return leb(len(t)) + t.encode()
 
 
-def module(path, body, imports=()):
-    """_start runs `body` (a function body without locals or end); imports are (name, type
-    bytes) from wasi_snapshot_preview1, called as functions 0, 1, ..."""
-    types = [b"\x60\x00\x00"] + [t for _, t in imports]
-    imps = [name("wasi_snapshot_preview1") + name(n) + b"\x00" + leb(i + 1)
-            for i, (n, _) in enumerate(imports)]
-    func = b"\x00" + body + b"\x0b"
-    mod = (b"\0asm\1\0\0\0" + sec(1, vec(types)) + (sec(2, vec(imps)) if imps else b"")
-           + sec(3, vec([b"\x00"])) + sec(5, vec([b"\x00\x01"]))
-           + sec(7, vec([name("_start") + b"\x00" + leb(len(imports)),
-                         name("memory") + b"\x02\x00"]))
-           + sec(10, vec([leb(len(func)) + func])))
+# Imports, as functions 0..3: fd_write, random_get, proc_exit, and an unlinked env function
+# whose name is the fuel exception's text (a module must not be able to fake that status).
+IMPORTS = [("wasi_snapshot_preview1", "fd_write", b"\x60\x04\x7f\x7f\x7f\x7f\x01\x7f"),
+           ("wasi_snapshot_preview1", "random_get", b"\x60\x02\x7f\x7f\x01\x7f"),
+           ("wasi_snapshot_preview1", "proc_exit", b"\x60\x01\x7f\x00"),
+           ("env", "instruction limit exceeded", b"\x60\x00\x00")]
+# fd_write(1, iov at 0 -> "go\n" at 16, 1 iovec, nwritten at 8); drop
+GO = b"\x41\x01\x41\x00\x41\x01\x41\x08\x10\x00\x1a"
+
+
+def module(path, body, start=False):
+    """_start writes "go\n", then runs `body` (no locals, no end). With start=True the same
+    code is also the module's start function (it runs at instantiation)."""
+    types = [b"\x60\x00\x00"] + [t for _, _, t in IMPORTS]
+    imps = [name(m) + name(n) + b"\x00" + leb(i + 1) for i, (m, n, _) in enumerate(IMPORTS)]
+    func = b"\x00" + GO + body + b"\x0b"
+    fidx = len(IMPORTS)
+    data = b"\x00\x41\x00\x0b" + leb(19) + bytes([16, 0, 0, 0, 3, 0, 0, 0]) + bytes(8) + b"go\n"
+    mod = (b"\0asm\1\0\0\0" + sec(1, vec(types)) + sec(2, vec(imps)) + sec(3, vec([b"\x00"]))
+           + sec(5, vec([b"\x00\x01"]))
+           + sec(7, vec([name("_start") + b"\x00" + leb(fidx), name("memory") + b"\x02\x00"]))
+           + (sec(8, leb(fidx)) if start else b"")
+           + sec(10, vec([leb(len(func)) + func])) + sec(11, vec([data])))
     with open(path, "wb") as f:
         f.write(mod)
     return path
@@ -80,21 +94,35 @@ LOOP = b"\x03\x40\x0c\x00\x0b"  # loop br 0 end
 spin = module(os.path.join(SCRATCH, "spin.wasm"), LOOP)
 # loop: random_get(0, 65536); drop; br 0
 rand = module(os.path.join(SCRATCH, "rand.wasm"),
-              b"\x03\x40\x41\x00\x41\x80\x80\x04\x10\x00\x1a\x0c\x00\x0b",
-              imports=[("random_get", b"\x60\x02\x7f\x7f\x01\x7f")])
+              b"\x03\x40\x41\x00\x41\x80\x80\x04\x10\x01\x1a\x0c\x00\x0b")
+# loop: memory.fill(0, 0, 65536); br 0: one dispatch, 64 KiB of work
+fill = module(os.path.join(SCRATCH, "fill.wasm"),
+              b"\x03\x40\x41\x00\x41\x00\x41\x80\x80\x04\xfc\x0b\x00\x0c\x00\x0b")
+fake = module(os.path.join(SCRATCH, "fake.wasm"), b"\x10\x03")  # call the unlinked import
+early = module(os.path.join(SCRATCH, "early.wasm"), LOOP, start=True)
+GO_OUT = b"go\n"
 
 p, r = run(spin, "--fuel", "1000000", "--timeout", "120")
 check("fuel: an empty infinite loop stops with status fuel", r["status"] == "fuel" and
-      p.returncode == 124, r)
-p, r = run(spin, "--cpu-ms", "1000", "--timeout", "120")
+      p.returncode == 124 and p.stdout == GO_OUT, (p.stdout, r))
+p, r = run(spin, "--cpu-ms", "1500", "--timeout", "120")
 check("cpu-ms: an empty infinite loop stops with status cpu-limit", r["status"] == "cpu-limit"
-      and p.returncode == 124, r)
-p, r = run(rand, "--fuel", str((1 << 31) - 1), "--cpu-ms", "1000", "--timeout", "120")
+      and p.returncode == 124 and p.stdout == GO_OUT, (p.stdout, r))
+p, r = run(rand, "--fuel", str((1 << 31) - 1), "--cpu-ms", "1500", "--timeout", "120")
 check("cpu-ms: a random_get loop (time in the host, little fuel) stops with status cpu-limit",
-      r["status"] == "cpu-limit", r)
+      r["status"] == "cpu-limit" and p.stdout == GO_OUT, (p.stdout, r))
+p, r = run(fill, "--fuel", str((1 << 31) - 1), "--cpu-ms", "1500", "--timeout", "120")
+check("cpu-ms: a memory.fill loop (64 KiB per dispatch) stops with status cpu-limit",
+      r["status"] == "cpu-limit" and p.stdout == GO_OUT, (p.stdout, r))
 p, r = run(spin, "--timeout", "5")
 check("timeout: with no other limit, the wall clock stops the loop", r["status"] == "timeout"
-      and p.returncode == 124, r)
+      and p.returncode == 124 and p.stdout == GO_OUT, (p.stdout, r))
+p, r = run(early, "--fuel", "1000000", "--timeout", "120")
+check("fuel: a module with a start section (runs before fuel applies) is refused",
+      r["status"] == "refused" and p.stdout == b"", (p.stdout, r))
+p, r = run(fake, "--fuel", "1000000", "--timeout", "120")
+check("fuel: a trap whose text the module chose (unlinked import named like the fuel "
+      "exception) stays a trap", r["status"] == "trap" and p.returncode == 125, r)
 
 print("test_cpu: %d/%d passed" % (count - len(failures), count))
 sys.exit(1 if failures else 0)

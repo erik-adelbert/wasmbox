@@ -12,11 +12,15 @@ Usage: wasmbox run [options] MODULE.wasm [ARG...]
                        the hard bound on everything else (tables, code, WASI buffers): those
                        fail cleanly when it runs out, and can make memory.grow fail early.
                        A run that needs more RAM than this machine has is a host-error.
-  --fuel N             instruction limit, 1..2^31-1 fast-interpreter instructions; running out
-                       is status fuel. Deterministic. Runs on the fuel kernel (the product
+  --fuel N             instruction limit, 1..2^31-1 fast-interpreter dispatches; running out
+                       is status fuel. Deterministic, but not a CPU bound: host calls and bulk
+                       memory operations take time without fuel. Pair it with --cpu-ms. A
+                       module that runs code at instantiation (start section, _initialize,
+                       __post_instantiate) is refused. Runs on the fuel kernel (the product
                        plus WAMR's metering, about 8% slower: ADR 0005).
   --cpu-ms N           QEMU's CPU time limit (all threads, boot included); status cpu-limit.
-                       Polled every 20 ms with the host's QEMU; whole seconds in the container.
+                       With the host's QEMU on Linux, polled every 20 ms; on macOS and in the
+                       build-image container, whole seconds (the kernel's RLIMIT_CPU).
   --max-output BYTES   cap on the guest's output log: stdout + stderr, plus 8 bytes of framing
                        per write (default 1 MiB); at most BYTES of output are returned
   --json FILE          write the result as JSON ('-' = stderr)
@@ -32,7 +36,7 @@ The module's stdout and stderr go to this process's stdout and stderr, as writte
   status (crash);
   126 WasmBox refused the module or the run failed on the host.
 The JSON result tells these apart exactly: status is one of exit, trap, refused, crash,
-timeout, host-error. Codes 124-126 from the module itself are only distinguishable there.
+timeout, cpu-limit, fuel, host-error. Codes 124-126 from the module itself are only distinguishable there.
 
 QEMU: qemu-system-aarch64 on the host if present, else the pinned build image (tcg only).
 Python standard library only.
@@ -185,8 +189,10 @@ def qemu_command(accel, kernel, rootfs, tmp, timeout, tag, ram_mib, memory, fuel
            "--user", "%d:%d" % (os.getuid(), os.getgid()),
            "-v", "%s:/k:ro" % kd, "-v", "%s:/r:ro" % rd, "-v", "%s:/d" % tmp, img,
            "timeout", "-s", "KILL", str(int(timeout) + 1)]
-    if cpu_limit:  # whole seconds in the container: ulimit -t (SIGXCPU, then SIGKILL)
-        cmd += ["bash", "-c", 'ulimit -t "$0" && exec "$@"', str(-(-cpu_limit // 1000))]
+    if cpu_limit:  # whole seconds in the container: soft < hard, so the kill is SIGXCPU (152)
+        secs = -(-cpu_limit // 1000)
+        cmd += ["bash", "-c", 'ulimit -c 0 && ulimit -S -t "$0" && ulimit -H -t "$(($0 + 1))" '
+                '&& exec "$@"', str(secs)]
     cmd += ["qemu-system-aarch64"]
     return cmd + args("/k/" + os.path.basename(kernel), "/r/" + os.path.basename(rootfs),
                       "/d"), name
@@ -295,8 +301,10 @@ def run(opts, module, argv):
         console = Console(opts.console, tag)
         start = time.monotonic()
         def limit_cpu():  # host QEMU: the kernel's backstop, whole seconds (SIGXCPU)
-            secs = -(-opts.cpu_ms // 1000) + 1
-            resource.setrlimit(resource.RLIMIT_CPU, (secs, secs + 1))
+            resource.setrlimit(resource.RLIMIT_CPU, (backstop_s, backstop_s + 1))
+            resource.setrlimit(resource.RLIMIT_CORE, (0, 0))  # no core of guest RAM
+
+        backstop_s = -(-opts.cpu_ms // 1000) + 1 if opts.cpu_ms else None
 
         proc = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                                 stderr=subprocess.STDOUT, start_new_session=True,
@@ -330,14 +338,20 @@ def run(opts, module, argv):
     result.update(stdout_bytes=len(stdout), stderr_bytes=len(stderr), truncated=truncated)
     # The kernel's CPU backstop: SIGXCPU (or the SIGKILL after it) on QEMU itself, or, in the
     # container, the same signal seen through timeout(1) as 128 + signal.
-    rlimit_hit = opts.cpu_ms and not out.status and stopped is None and proc.returncode in (
-        -signal.SIGXCPU, -signal.SIGKILL, 128 + signal.SIGXCPU, 128 + signal.SIGKILL)
-    if stopped == "timeout":
+    # A SIGKILL counts only if QEMU's measured CPU time reached the backstop (not the OOM
+    # killer, say); in the container only SIGXCPU (152) does.
+    rc = proc.returncode
+    rlimit_hit = bool(opts.cpu_ms) and stopped is None and (
+        (container and rc == 128 + signal.SIGXCPU) or
+        (not container and (rc == -signal.SIGXCPU or (
+            rc == -signal.SIGKILL and
+            result.get("qemu_cpu_ms", 0) >= backstop_s * 1000))))
+    if out.status:  # the module finished: a limit that fired during shutdown doesn't count
+        result.update(status=out.status[0], code=out.status[1])
+    elif stopped == "timeout":
         result.update(status="timeout", error="no result within %ss" % opts.timeout)
     elif stopped == "cpu-limit" or rlimit_hit:
         result.update(status="cpu-limit", error="QEMU used more than %d ms of CPU" % opts.cpu_ms)
-    elif out.status:
-        result.update(status=out.status[0], code=out.status[1])
     elif not console.booted:
         result.update(status="host-error", console_tail=console.text(),
                       error="the guest never started (QEMU exit %s)" % proc.returncode)

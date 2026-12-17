@@ -66,6 +66,56 @@ static long parse_fuel(const char *s)
 	return (long)v;
 }
 
+/* Reads an unsigned LEB128 u32 at *p (< end); 0 on success. */
+static int leb_u32(const uint8_t **p, const uint8_t *end, uint32_t *v)
+{
+	*v = 0;
+	for (int shift = 0; shift < 35; shift += 7) {
+		if (*p >= end)
+			return -1;
+		*v |= (uint32_t)(**p & 0x7f) << shift;
+		if (!(*(*p)++ & 0x80))
+			return 0;
+	}
+	return -1;
+}
+
+/*
+ * Does the module run code during instantiation? WAMR runs the start section,
+ * and an exported _initialize or __post_instantiate, inside instantiation on
+ * an exec env of its own, before the fuel limit can be set (ADR 0005). The
+ * module already passed WAMR's loader; a parse failure counts as yes.
+ */
+static int runs_at_instantiation(wasm_module_t module, const uint8_t *buf,
+				 uint32_t size)
+{
+	const uint8_t *p = buf + 8, *end = buf + size;
+	int32_t n = wasm_runtime_get_export_count(module);
+
+	for (int32_t i = 0; i < n; i++) {
+		wasm_export_t e;
+
+		wasm_runtime_get_export_type(module, i, &e);
+		if (e.kind == WASM_IMPORT_EXPORT_KIND_FUNC && e.name &&
+		    (!strcmp(e.name, "_initialize") ||
+		     !strcmp(e.name, "__post_instantiate")))
+			return 1;
+	}
+	if (size < 8)
+		return 1;
+	while (p < end) {
+		uint8_t id = *p++;
+		uint32_t len;
+
+		if (leb_u32(&p, end, &len) || len > (size_t)(end - p))
+			return 1;
+		if (id == 8) /* start */
+			return 1;
+		p += len;
+	}
+	return 0;
+}
+
 int main(int argc, char *argv[])
 {
 	const char *tag = NULL;
@@ -136,8 +186,13 @@ int main(int argc, char *argv[])
 		runio_status(RUNIO_KIND_REFUSED, 0);
 		return 1;
 	}
-	if (mem_bad || !fuel ||
-	    (disks == 0 && !mem_pages)) { /* disk runs need -m */
+	if (!fuel) {
+		fprintf(stderr, "%s: bad -f: 1..%d instructions\n", pfx,
+			INT_MAX);
+		runio_status(RUNIO_KIND_REFUSED, 0);
+		return 1;
+	}
+	if (mem_bad || (disks == 0 && !mem_pages)) { /* disk runs need -m */
 		fprintf(stderr,
 			"%s: bad -m: a multiple of 64 KiB, 64 KiB..4 GiB\n",
 			pfx);
@@ -172,6 +227,15 @@ int main(int argc, char *argv[])
 		fprintf(stderr, "%s: load: %s\n", pfx, err);
 		runio_status(RUNIO_KIND_REFUSED, 0);
 		goto out_buf;
+	}
+	if (fuel > 0 && runs_at_instantiation(module, buf, size)) {
+		fprintf(stderr,
+			"%s: -f: the module runs code at instantiation (a "
+			"start section, _initialize or __post_instantiate), "
+			"before fuel applies\n",
+			pfx);
+		runio_status(RUNIO_KIND_REFUSED, 0);
+		goto out_module;
 	}
 	if (disks == 0)
 		wasm_runtime_set_wasi_args_ex(
@@ -241,7 +305,10 @@ int main(int argc, char *argv[])
 		const char *exc = wasm_runtime_get_exception(inst);
 
 		fprintf(stderr, "%s: %s\n", pfx, exc);
-		runio_status(exc && strstr(exc, "instruction limit exceeded")
+		/* Exact: other exception texts can carry module-chosen
+		 * names (an unlinked import's, say). */
+		runio_status(exc && !strcmp(exc, "Exception: instruction "
+						 "limit exceeded")
 				 ? RUNIO_KIND_FUEL
 				 : RUNIO_KIND_TRAP,
 			     0);

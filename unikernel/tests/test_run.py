@@ -304,7 +304,7 @@ def fuel_ok(f):
     raise AssertionError(r)
 
 
-lo, hi = 1, 1 << 30  # fuel lo runs out, hi is enough
+lo, hi = 1, 1 << 21  # fuel lo runs out, hi is enough (about 1.33 M needed)
 if fuel_ok(hi):
     while hi - lo > 1:
         mid = (lo + hi) // 2
@@ -316,7 +316,7 @@ if fuel_ok(hi):
     check("fuel: a loop that ends just under the limit exits; one less runs out (and again: "
           "deterministic)", fuel_ok(hi) and not fuel_ok(hi - 1) and fuel_ok(hi), hi)
 else:
-    check("fuel: cpu_work.wasm 3 within 2^30 fuel", False)
+    check("fuel: cpu_work.wasm 3 within 2^21 fuel", False)
 
 p, r = run("loop.wasm", flags=["--cpu-ms", "1000"])
 check("cpu-ms: an infinite loop hits the CPU limit (status cpu-limit, 124)",
