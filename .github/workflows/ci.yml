@@ -76,3 +76,9 @@ jobs:
           persist-credentials: false
       - name: KVM smoke test
         run: make -C tests/kvm run
+      # The runner's isolation, re-verified on every run (#11): privileges, the systemd sandbox
+      # (no_new_privs, read-only /usr and /etc, hidden homes, memory cap), network, kernel.
+      # pi-check prints check names only, never site addresses (#3).
+      - name: Runner isolation (pi-check)
+        if: ${{ !cancelled() }}
+        run: bash infra/pi/pi-check.sh
