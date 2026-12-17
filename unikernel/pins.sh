@@ -12,3 +12,14 @@ https://snapshot.debian.org/archive/debian/20220501T000000Z/pool/main/m/musl/mus
 UK_REPO=https://github.com/unikraft/unikraft.git
 MUSL_REPO=https://github.com/unikraft/lib-musl.git
 WAMR_REPO=https://github.com/wasm-micro-runtime/wasm-micro-runtime.git
+# WAMR's configuration (gen-wamr-sources.sh; bench/build-iwasm.sh builds the Linux baseline with
+# it): fast interpreter (ADR 0003), WASI, no threads, no SIMD, software bounds checks.
+WAMR_CMAKE_FLAGS='-DCMAKE_BUILD_TYPE=MinSizeRel -DWAMR_BUILD_INTERP=1 -DWAMR_BUILD_FAST_INTERP=1
+-DWAMR_BUILD_AOT=0 -DWAMR_BUILD_JIT=0 -DWAMR_BUILD_FAST_JIT=0 -DWAMR_BUILD_LIBC_WASI=1
+-DWAMR_BUILD_LIBC_BUILTIN=0 -DWAMR_BUILD_LIB_PTHREAD=0 -DWAMR_BUILD_THREAD_MGR=0
+-DWAMR_BUILD_SHARED_MEMORY=0 -DWAMR_DISABLE_HW_BOUND_CHECK=1 -DWAMR_BUILD_SIMD=0'
+# The wasmtime baseline (bench/, #17): the aarch64-linux release.
+WASMTIME_VERSION=v51.0.1
+WASMTIME_TAR=wasmtime-v51.0.1-aarch64-linux.tar.xz
+WASMTIME_SHA256=84646ecd42823fb3cbec4479d0c0c629f0e99bf441a73e3bbee0366658ca729a
+WASMTIME_URL=https://github.com/bytecodealliance/wasmtime/releases/download/$WASMTIME_VERSION/$WASMTIME_TAR

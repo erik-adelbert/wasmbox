@@ -6,6 +6,7 @@ on:
   pull_request:
     paths:
       - unikernel/**
+      - bench/**
       - tests/security/**
       - Makefile
       - .github/workflows/unikernel.yml
@@ -13,6 +14,7 @@ on:
     branches: [main]
     paths:
       - unikernel/**
+      - bench/**
       - tests/security/**
       - Makefile
       - .github/workflows/unikernel.yml
@@ -43,6 +45,15 @@ jobs:
         run: make m1-test
       - name: make m1-run (TCG)
         run: make m1-run
+      # The bench baselines (#17), built here: this runner has the Pi's Ubuntu 24.04 libc.
+      - name: Build iwasm and the RSS helper
+        run: bench/build-iwasm.sh
+      - name: Fetch wasmtime (pinned)
+        run: |
+          # shellcheck source=/dev/null
+          . unikernel/pins.sh
+          curl -fsSL --retry 3 -o "$WASMBOX_WORK/out/bench/$WASMTIME_TAR" "$WASMTIME_URL"
+          echo "$WASMTIME_SHA256  $WASMBOX_WORK/out/bench/$WASMTIME_TAR" | sha256sum -c -
       - name: Upload kernels and modules
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -56,6 +67,8 @@ jobs:
             ${{ runner.temp }}/uk/out/hello.cpio
             ${{ runner.temp }}/uk/out/tests/tests.cpio
             ${{ runner.temp }}/uk/out/versions.txt
+            ${{ runner.temp }}/uk/out/hello.wasm
+            ${{ runner.temp }}/uk/out/bench/
 
   # The same image and modules under KVM on the Pi 4 (no Docker there: run.sh uses the host QEMU).
   # Only trusted code, as for kvm-smoke: pushes, manual runs, same-repo PRs.
@@ -101,3 +114,39 @@ jobs:
           name: unikernel-kvm-logs
           retention-days: 14
           path: ${{ runner.temp }}/uk/out/tests/*.log
+
+  # The M1 measurements (#16, #17): hello.wasm under the unikernel (QEMU + KVM), iwasm and
+  # wasmtime, on the Pi, after the tests. The JSON goes to an artifact; numbers are committed to
+  # bench/results/ from a run on main.
+  bench:
+    needs: [build, kvm]
+    if: >-
+      vars.KVM_RUNNER == 'true' &&
+      (github.event_name != 'pull_request' ||
+       github.event.pull_request.head.repo.full_name == github.repository)
+    runs-on: [self-hosted, linux, arm64, kvm]
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Work dir
+        run: echo "WASMBOX_WORK=$RUNNER_TEMP/uk" >> "$GITHUB_ENV"
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: unikernel
+          path: ${{ runner.temp }}/uk/out
+      - name: Run the bench (KVM)
+        run: |
+          # shellcheck source=/dev/null
+          . unikernel/pins.sh
+          chmod 755 "$WASMBOX_WORK/out/bench/iwasm" "$WASMBOX_WORK/out/bench/rusage"
+          bench/m1.py --iwasm "$WASMBOX_WORK/out/bench/iwasm" \
+            --wasmtime-tar "$WASMBOX_WORK/out/bench/$WASMTIME_TAR" --out "$RUNNER_TEMP/m1.json"
+      - name: Upload the results
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: m1-bench
+          retention-days: 90
+          if-no-files-found: error
+          path: ${{ runner.temp }}/m1.json
