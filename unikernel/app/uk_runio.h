@@ -34,6 +34,6 @@ int runio_init(struct runio *r, char *err, size_t errlen);
  * Append the final status record (io-format.md) and make it durable. Safe to
  * call once; does nothing when no output disk was found.
  */
-void runio_status(int kind, int32_t code);
+void runio_status(int kind, uint32_t code);
 
 #endif /* WASMBOX_UK_RUNIO_H */

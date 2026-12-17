@@ -8,6 +8,7 @@ status" with the output found up to that point.
 
 Python standard library only (it runs as is on the Pi and on macOS).
 """
+import os
 import struct
 
 SECTOR = 512
@@ -21,7 +22,10 @@ ARGV, ENV, STDIN, MODULE = 1, 2, 3, 4
 OUT_RECORD = struct.Struct("<BBHI")  # type, flags, zero, length
 OUT_END, OUT_STDOUT, OUT_STDERR, OUT_STATUS = 0, 1, 2, 3
 STATUS_TRUNCATED = 1  # status record flag: output beyond the cap was dropped
-STATUS = struct.Struct("<iI")  # code, kind
+STATUS = struct.Struct("<II")  # code, kind
+MAX_STRINGS = 64 * 1024  # argv and env regions, each
+MAX_MODULE = (1 << 32) - 1
+MAX_RECORD = 1 << 30
 STATUS_RESERVE = OUT_RECORD.size + STATUS.size  # 16: the end of the disk, kept for the status
 KIND_EXIT, KIND_TRAP, KIND_REFUSED = 1, 2, 3
 KINDS = {KIND_EXIT: "exit", KIND_TRAP: "trap", KIND_REFUSED: "refused"}
@@ -53,6 +57,10 @@ def build_input(path, module, argv, env=(), stdin=None):
     for e in env:
         if e.find(b"=") < 1:
             raise ValueError("env entry is not NAME=value: %r" % (e,))
+    if len(_strings(argv)) > MAX_STRINGS or len(_strings(env)) > MAX_STRINGS:
+        raise ValueError("argv or env larger than %d bytes" % MAX_STRINGS)
+    if os.path.getsize(module) > MAX_MODULE:
+        raise ValueError("module of 4 GiB or more")
     with open(path, "wb") as f:
         f.truncate(0)
         off = SECTOR
@@ -122,6 +130,10 @@ def check_input(data):
     for typ in (MODULE, ARGV):
         if typ not in regions:
             raise ValueError("required region type %d missing" % typ)
+    if regions[ARGV][1] > MAX_STRINGS or regions.get(ENV, (0, 0))[1] > MAX_STRINGS:
+        raise ValueError("argv or env region too large")
+    if regions[MODULE][1] > MAX_MODULE:
+        raise ValueError("module too large")
     off, length = regions[ARGV]
     if not length or data[off + length - 1] != 0:
         raise ValueError("argv empty or not NUL-terminated")
@@ -224,7 +236,7 @@ def parse_output(path, size):
             res.error = "malformed record header at %d" % at
             return res
         if typ in (OUT_STDOUT, OUT_STDERR):
-            if flags or length == 0 or length > cap - min(pos, cap):
+            if flags or length == 0 or length > MAX_RECORD or length > cap - min(pos, cap):
                 res.error = "bad %s record at %d" % ("stdout" if typ == 1 else "stderr", at)
                 return res
             (res.stdout if typ == OUT_STDOUT else res.stderr).extend(data[pos:pos + length])

@@ -35,6 +35,7 @@
 #define MAX_REGIONS 8
 #define MAX_STRINGS_BYTES (64 * 1024) /* argv and env regions, each */
 #define REC_HDR 8
+#define MAX_RECORD (1u << 30) /* io-format.md: larger writes are short */
 #define STATUS_RESERVE 16
 #define REC_STDOUT 1
 #define REC_STDERR 2
@@ -128,7 +129,9 @@ static int disk_read_bytes(uint64_t off, uint64_t len, uint8_t *dst)
 	while (len) {
 		__sector s = off / SECTOR;
 		size_t skip = off % SECTOR;
-		size_t avail = CHUNK_SECTORS * SECTOR - skip;
+		__sector most =
+		    din.max_req < CHUNK_SECTORS ? din.max_req : CHUNK_SECTORS;
+		size_t avail = most * SECTOR - skip;
 		size_t k = len < avail ? len : avail;
 		__sector n = (skip + k + SECTOR - 1) / SECTOR;
 		int rc = blk_io(&din, UK_BLKREQ_READ, s, n, bounce);
@@ -367,7 +370,7 @@ static __sector rec_hs; /* the current record's header sector */
 
 static int out_flush(__sector s, const uint8_t *src)
 {
-	if (s == rec_hs)
+	if (s == rec_hs && src != hsec)
 		memcpy(hsec, src, SECTOR);
 	memcpy(bounce, src, SECTOR);
 	return blk_io(&dout, UK_BLKREQ_WRITE, s, 1, bounce);
@@ -416,10 +419,34 @@ static int out_emit(const uint8_t *p, size_t n)
 }
 
 /* Append one record of len bytes (taken from iov) with the given type. */
+static int out_record_raw(uint64_t start, uint8_t type, uint8_t flags,
+			  const struct iovec *iov, size_t iovcnt, size_t len);
+
+/*
+ * Append one record. On an I/O error, roll back to the record's start (its
+ * type byte was never written, so the log still ends there), and drop all
+ * further stream output: the status record can still follow.
+ */
 static int out_record(uint8_t type, uint8_t flags, const struct iovec *iov,
 		      size_t iovcnt, size_t len)
 {
 	uint64_t start = out_pos;
+	int rc = out_record_raw(start, type, flags, iov, iovcnt, len);
+
+	if (rc) {
+		out_dropped = 1;
+		out_pos = start;
+		memset(tail, 0, SECTOR);
+		if (start % SECTOR && blk_io(&dout, UK_BLKREQ_READ,
+					     start / SECTOR, 1, bounce) == 0)
+			memcpy(tail, bounce, start % SECTOR);
+	}
+	return rc;
+}
+
+static int out_record_raw(uint64_t start, uint8_t type, uint8_t flags,
+			  const struct iovec *iov, size_t iovcnt, size_t len)
+{
 	uint8_t hdr[REC_HDR] = {0, flags, 0, 0};
 	int rc;
 
@@ -455,10 +482,14 @@ static ssize_t out_write(const struct uk_file *f, const struct iovec *iov,
 
 	if (off)
 		return -ESPIPE;
-	for (size_t i = 0; i < iovcnt; i++) {
+	/* At most MAX_RECORD per call: the record length is a u32 (a write of
+	 * more is short, and the caller writes the rest). */
+	for (size_t i = 0; i < iovcnt && total < MAX_RECORD; i++) {
 		if (!iov[i].iov_base && iov[i].iov_len)
 			return -EFAULT;
-		total += iov[i].iov_len;
+		total += iov[i].iov_len < MAX_RECORD - total
+			     ? iov[i].iov_len
+			     : MAX_RECORD - total;
 	}
 	if (!total || out_dropped || status_done)
 		return total;
@@ -597,7 +628,7 @@ int runio_init(struct runio *r, char *err, size_t errlen)
 	return 0;
 }
 
-void runio_status(int kind, int32_t code)
+void runio_status(int kind, uint32_t code)
 {
 	uint8_t payload[8];
 	struct iovec iov = {payload, sizeof(payload)};
@@ -605,7 +636,7 @@ void runio_status(int kind, int32_t code)
 	if (!out_found || status_done)
 		return;
 	status_done = 1;
-	put32(payload, (uint32_t)code);
+	put32(payload, code);
 	put32(payload + 4, (uint32_t)kind);
 	/* The reserve guarantees room: out_pos <= cap = size - 16. */
 	out_record(REC_STATUS, out_dropped ? STATUS_TRUNCATED : 0, &iov, 1,

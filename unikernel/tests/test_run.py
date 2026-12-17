@@ -48,11 +48,18 @@ def check(name, cond, detail=""):
         failures.append(name)
 
 
+SCRATCH = tempfile.mkdtemp(prefix="wasmbox-test.")
+
+
 def stdin_flag(data):
-    f = tempfile.NamedTemporaryFile(delete=False)
-    f.write(data)
-    f.close()
-    return ["--stdin", f.name]
+    path = os.path.join(SCRATCH, "stdin-%d" % count)
+    with open(path, "wb") as f:
+        f.write(data)
+    return ["--stdin", path]
+
+
+def letters(start, n):
+    return bytes(ord("a") + (start + i) % 26 for i in range(n))
 
 
 p, r = run("io_args.wasm", "a b", "", "é", flags=["--env", "A=1", "--env", "EMPTY="])
@@ -102,8 +109,49 @@ check("output cap: stdout trimmed, truncated", len(p.stdout) <= 1000 and r["trun
       r["status"] == "exit" and set(p.stdout) <= {ord("A")}, (len(p.stdout), r))
 
 p, r = run("io_flood.wasm", "3000", "both", flags=["--max-output", "4096"])
-check("output cap: shared by stdout and stderr", len(p.stdout) + len(p.stderr) <= 4096 and
-      r["truncated"] and len(p.stdout) > 0, (len(p.stdout), len(p.stderr), r))
+check("output cap: shared by stdout and stderr", len(p.stdout) + len(p.stderr) == 4096 and
+      r["truncated"] and len(p.stdout) == 3000 and set(p.stderr) == {ord("B")},
+      (len(p.stdout), len(p.stderr), r))
+
+# Small writes across sector boundaries, both streams: every byte in order.
+sizes = [1, 7, 504, 505, 1, 511, 512, 513, 3, 1500, 2, 2000]
+args = ["%d:%d" % (1 + i % 2, n) for i, n in enumerate(sizes)]
+p, r = run("io_writes.wasm", *args)
+want, k = {1: b"", 2: b""}, 0
+for i, n in enumerate(sizes):
+    want[1 + i % 2] += letters(k, n)
+    k += n
+check("small writes across sectors, both streams", p.stdout == want[1] and p.stderr == want[2]
+      and r["status"] == "exit" and not r["truncated"], (len(p.stdout), len(p.stderr), r))
+
+# The disk for --max-output 1008 is 1024 bytes, its log cap 1008: after a 995-byte write
+# (a 1003-byte record) 5 bytes remain, too few for any record: the next write is dropped.
+p, r = run("io_writes.wasm", "1:995", "1:3", flags=["--max-output", "1008"])
+check("under 9 bytes left: next write dropped, truncated", p.stdout == letters(0, 995) and
+      r["truncated"] and r["status"] == "exit", (len(p.stdout), r))
+
+p, r = run("io_spin.wasm", flags=["--timeout", "8"])
+check("timeout keeps the output written before it", p.returncode == 124 and
+      p.stdout == b"started\n" and r["stderr_bytes"] == 9 and
+      p.stderr.startswith(b"spinning\nwasmbox: timeout"), (p.stdout, p.stderr, r))
+
+p, r = run("io_reactor.wasm")
+check("no _start: refused", p.returncode == 126 and r["status"] == "refused", r)
+
+work = os.environ.get("WASMBOX_WORK") or os.path.join(
+    os.environ.get("XDG_CACHE_HOME") or os.path.expanduser("~/.cache"), "wasmbox", "unikernel")
+wx = os.path.join(work, "out", "wxprobe", "wasmbox_qemu-arm64")
+if os.path.isfile(wx):
+    # The W^X probe kernel ignores the disks: the guest boots and stops with no status record.
+    p, r = run("exit3.wasm", flags=["--kernel", wx])
+    check("no status record: crash, 125", p.returncode == 125 and r["status"] == "crash", r)
+else:
+    print("  skip  crash test: no wxprobe kernel at %s" % wx)
+
+p = subprocess.run([sys.executable, WASMBOX, "run", "--json", "-",
+                    os.path.join(SCRATCH, "missing.wasm")], capture_output=True)
+check("missing module: host-error, 126", p.returncode == 126 and b'"host-error"' in p.stderr,
+      p.stderr[-300:])
 
 p, r = run("io_flood.wasm", "1000", flags=["--max-output", "1008"])
 check("output just under the cap: not truncated", len(p.stdout) == 1000 and

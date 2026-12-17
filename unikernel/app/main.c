@@ -136,6 +136,11 @@ int main(int argc, char *argv[])
 		runio_status(RUNIO_KIND_REFUSED, 0);
 		goto out_module;
 	}
+	if (!wasm_runtime_lookup_function(inst, "_start")) {
+		fprintf(stderr, "%s: the module has no _start\n", pfx);
+		runio_status(RUNIO_KIND_REFUSED, 0);
+		goto out_inst;
+	}
 	if (!wasm_application_execute_main(inst, 0, NULL)) {
 		fprintf(stderr, "%s: %s\n", pfx,
 			wasm_runtime_get_exception(inst));
@@ -145,7 +150,7 @@ int main(int argc, char *argv[])
 	{
 		uint32_t code = wasm_runtime_get_wasi_exit_code(inst);
 
-		runio_status(RUNIO_KIND_EXIT, (int32_t)code);
+		runio_status(RUNIO_KIND_EXIT, code);
 
 		/*
 		 * The module's output may not end with a newline: start ours
