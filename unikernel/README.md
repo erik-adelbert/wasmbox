@@ -7,7 +7,7 @@ WAMR's fast interpreter (ADR 0003). The target is QEMU `virt` on arm64, built fo
 unikernel/build.sh                 # make m1-build: kernel + hello module
 unikernel/run.sh                   # make m1-run: boots hello, exits 0 only on "hello from wasm"
 unikernel/build.sh product tight wxprobe   # also the test-only kernels
-unikernel/tests/run-tests.sh               # 15 behaviour tests, each booted through run.sh
+unikernel/tests/run-tests.sh               # 16 behaviour tests, each booted through run.sh
 tests/security/wx/test_wx.sh               # W^X: 5 blocked attacks, 2 refusals, 1 control
 make m1-test                               # all of the above
 ```
@@ -22,7 +22,7 @@ the repo so that `make check` doesn't lint the fetched sources.
 | `build.sh` | Fetches the pinned sources, applies `patches/`, builds `product` (and the test-only `tight` and `wxprobe`), checks for LSE atomics |
 | `run.sh` | Boots one module under QEMU: KVM if `/dev/kvm` is usable, else TCG (or `WASMBOX_ACCEL`); host QEMU if present, else the build image |
 | `defconfig` | Unikraft configuration |
-| `app/` | `main.c` (loads and runs the module), `uk_platform.c` (stack bound), `uk_memmap.c` (populated, never-executable mappings), build glue, the WAMR source list |
+| `app/` | `main.c` (loads and runs the module), `uk_platform.c` (stack bound), `uk_memmap.c` (populated, never-executable mappings), `uk_malloc.c` (bounded host allocations), build glue, the WAMR source list |
 | `gen-wamr-sources.sh` | Regenerates `app/wamr-sources.uk` from WAMR's CMake; `--check` compares |
 | `tests/` | Behaviour tests (WASM sources and `run-tests.sh`) |
 
@@ -44,7 +44,8 @@ Nothing inside the guest bounds CPU time, so the timeout is the only CPU limit (
 - **out-of-bounds stores:** `oob`, `oob_edge`, `oob_wrap` (far, at the memory end, and a 32-bit wrap;
   the script checks clang kept the dynamic base);
 - **runaway recursion:** `recurse`;
-- **memory growth until a clean refusal:** `grow`;
+- **memory growth until a clean refusal:** `grow`, and `heapoom`: right after the refusal, a 2 MiB host
+  allocation must still work, and 192 MiB and 256 MiB ones must be refused cleanly (#28);
 - **WASI `random_get`:** `random`;
 - **no file access, through wasi-libc and through raw WASI calls:** `escape`, `wasi_escape`;
 - **a module that never ends:** `loop`, which the timeout must stop;
@@ -69,9 +70,11 @@ executable memory. Without paging, all 5 attacks go through and the test fails.
 - **Memory is committed up front.** `app/uk_memmap.c` populates every mapping, so a module's linear
   memory costs its full size in RAM at once, and `memory.grow` copies it (Unikraft has no real
   `mremap`): a grow needs the old size plus the new size at its peak.
-- **Only linear memory fails cleanly when RAM runs out.** Unikraft's heap (WAMR's `malloc`) is still
-  demand-paged: once linear memory has taken the free frames, a heap allocation can crash the
-  guest (#28).
+- **16 MiB of RAM is held back from linear memory** for Unikraft's heap, which is demand-paged
+  over the same frames (#28, `app/uk_memmap.c`), and **every WAMR host allocation is checked
+  against the free RAM** (`app/uk_malloc.c`, 4 MiB margin): a module can make WAMR allocate a
+  size it chooses (`sock_recv`, `fd_write`), and an oversized request is refused, not crashed on.
+  Allocations made outside WAMR (libc, Unikraft) are not checked; they are small.
 - **Packages pinned to exact versions, not to a snapshot.** The sandbox's build containers can't
   reach snapshot.debian.org. When Debian drops a version, the image build fails and the pin must be
   bumped.

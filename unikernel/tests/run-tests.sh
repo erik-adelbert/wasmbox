@@ -25,7 +25,7 @@ if [[ "${SKIP_MODULE_BUILD:-0}" != 1 ]]; then
     set -euo pipefail
     rm -rf /t/rootfs && mkdir -p /t/rootfs/dev /t/rootfs/tmp
     "$WASI_SDK/bin/clang" --target=wasm32-wasip1 -O2 -o /t/rootfs/hello.wasm /u/examples/hello.c
-    for m in exit3 exit256 nonl forge oob oob_edge oob_wrap recurse grow random escape wasi_escape loop; do
+    for m in exit3 exit256 nonl forge oob oob_edge oob_wrap recurse grow heapoom random escape wasi_escape loop; do
       "$WASI_SDK/bin/clang" --target=wasm32-wasip1 -O1 -o "/t/rootfs/$m.wasm" "/u/tests/$m.c"
     done
     "$WASI_SDK/bin/llvm-objdump" -d /t/rootfs/oob_wrap.wasm > /t/oob_wrap.dis
@@ -81,6 +81,11 @@ expect product oob_wrap 125 '^@: Exception: out of bounds memory access$'
 expect product recurse 125 '^@: Exception: wasm operand stack overflow$'
 expect product grow 0 'grow: first grow\(1\) ok' 'grow: refused after [1-9][0-9]* more pages' \
   '^@: /grow.wasm exited with 0$'
+# Linear memory at the refusal point, then host allocations of 2 MiB (granted), 192 MiB and
+# 256 MiB (refused, ENOMEM = 48): none may crash the guest (#28).
+# (WAMR's fd_write reports a failed allocation as errno 65535.)
+expect product heapoom 0 '^heapoom: fd_write small: errno 0$' '^heapoom: fd_write big: errno [1-9]' \
+  '^heapoom: sock_recv big: errno 48$' '^heapoom: survived$' '^@: /heapoom.wasm exited with 0$'
 expect product random 0 '^random: ok$'
 expect product escape 0 'open /hello.wasm: No such file' 'open /: No such file' \
   'open /dev/null: No such file' 'open \.\./hello.wasm: No such file'

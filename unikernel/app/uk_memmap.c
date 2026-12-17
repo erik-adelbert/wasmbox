@@ -10,10 +10,10 @@
  * (MAP_POPULATE): Unikraft then fails mmap() cleanly when RAM is short, and
  * WAMR reports a refused memory.grow instead.
  *
- * This covers wasm linear memory only. WAMR's other allocations come from
- * Unikraft's heap, which is still demand-paged: if linear memory has taken
- * the free frames, a malloc() that touches a fresh heap page still crashes
- * the guest (issue #28).
+ * WAMR's other allocations come from Unikraft's heap, which is demand-paged
+ * over the same free frames: if linear memory took them all, a malloc() that
+ * touches a fresh heap page would crash the guest (#28). So a mapping that
+ * would leave less than WASMBOX_HEAP_RESERVE of free RAM is refused.
  *
  * The interpreter never runs native code it generated, so no mapping here is
  * ever executable: a request for PROT_EXEC fails.
@@ -21,9 +21,41 @@
 #include <stddef.h> /* before WAMR's headers: musl then defines offsetof first */
 #include <string.h>
 #include <sys/mman.h>
+#include <sys/sysinfo.h>
 #include <unistd.h>
 
 #include "platform_api_vmcore.h"
+#include "uk_mem.h"
+
+/*
+ * Free RAM kept back for the heap and page tables. WAMR's own heap use is
+ * small and mostly made at load time; the largest single host allocation a
+ * module can trigger is a WASI iovec copy (16 bytes per entry, the iovecs
+ * living in linear memory).
+ */
+#define WASMBOX_HEAP_RESERVE (16UL * 1024 * 1024)
+
+/* Free RAM, in bytes: frames neither mapped nor holding touched heap pages. */
+unsigned long long wasmbox_free_ram(void)
+{
+	struct sysinfo si;
+
+	if (sysinfo(&si))
+		return 0;
+	return (unsigned long long)si.freeram * si.mem_unit;
+}
+
+/*
+ * Would populating len bytes leave the heap its reserve? (The new mapping's
+ * page tables, about 0.2% of len, also come out of the reserve.)
+ */
+static int leaves_reserve(size_t len)
+{
+	unsigned long long free = wasmbox_free_ram();
+
+	return free >= WASMBOX_HEAP_RESERVE &&
+	       len <= free - WASMBOX_HEAP_RESERVE;
+}
 
 static size_t page_round(size_t size)
 {
@@ -46,7 +78,8 @@ void *os_mmap(void *hint, size_t size, int prot, int flags, os_file_handle file)
 	size_t len = page_round(size);
 	void *addr;
 
-	if (!len || (prot & MMAP_PROT_EXEC) || file != os_get_invalid_handle())
+	if (!len || (prot & MMAP_PROT_EXEC) ||
+	    file != os_get_invalid_handle() || !leaves_reserve(len))
 		return NULL;
 	if (flags & MMAP_MAP_FIXED)
 		mflags |= MAP_FIXED;
