@@ -20,7 +20,7 @@ the repo so that `make check` doesn't lint the fetched sources.
 | `build.sh` | Fetches the pinned sources, applies `patches/`, builds `product` (and `tight`), checks for LSE atomics |
 | `run.sh` | Boots one module under QEMU: KVM if `/dev/kvm` is usable, else TCG (or `WASMBOX_ACCEL`); host QEMU if present, else the build image |
 | `defconfig` | Unikraft configuration |
-| `app/` | `main.c` (loads and runs the module), `uk_platform.c` (stack bound), build glue, the WAMR source list |
+| `app/` | `main.c` (loads and runs the module), `uk_platform.c` (stack bound), `uk_memmap.c` (populated, never-executable mappings), build glue, the WAMR source list |
 | `gen-wamr-sources.sh` | Regenerates `app/wamr-sources.uk` from WAMR's CMake; `--check` compares |
 | `tests/` | Behaviour tests (WASM sources and `run-tests.sh`) |
 
@@ -54,7 +54,16 @@ host without Docker (the Pi) can run it. The findings behind each test are in
 
 ## Known gaps
 
-- **No W^X in the guest** without paging; turning it on breaks `grow` (#24, ADR 0003).
+- **W^X relies on a Unikraft assertion for heap and mmap memory.** Paging and W^X are on (#24),
+  but `ukvmem` misclassifies an exec fault on a present heap page as a read, and only the assertion
+  at `vma_anon.c:39` stops it, so `CONFIG_LIBUKDEBUG_ENABLE_ASSERT` must stay on. Writes to `.text`
+  and `.rodata` fault directly.
+- **Memory is committed up front.** `app/uk_memmap.c` populates every mapping, so a module's linear
+  memory costs its full size in RAM at once, and `memory.grow` copies it (Unikraft has no real
+  `mremap`): a grow needs the old size plus the new size at its peak.
+- **Only linear memory fails cleanly when RAM runs out.** Unikraft's heap (WAMR's `malloc`) is still
+  demand-paged: once linear memory has taken the free frames, a heap allocation can crash the
+  guest (#28).
 - **Packages pinned to exact versions, not to a snapshot.** The sandbox's build containers can't
   reach snapshot.debian.org. When Debian drops a version, the image build fails and the pin must be
   bumped.
