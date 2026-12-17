@@ -1,6 +1,6 @@
 # ADR 0002: Embed WAMR as a native Unikraft application
 
-- Status: proposed
+- Status: accepted
 - Date: 2026-12-17
 - Deciders: Erika
 - Evidence: `design/research/m1-spike/` (#13)

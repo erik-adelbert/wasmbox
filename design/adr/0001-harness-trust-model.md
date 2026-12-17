@@ -1,6 +1,6 @@
 # ADR 0001: Harness trust model for autonomous development
 
-- Status: proposed
+- Status: accepted
 - Date: 2026-12-15
 - Deciders: Erika
 
