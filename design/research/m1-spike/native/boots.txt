@@ -1,0 +1,52 @@
+# native.sh boot outputs, full except the Unikraft banner. Rerun from an empty dir on 2026-12-17:
+# exit 0, "native.sh: all tests passed". QEMU TCG, -cpu cortex-a72, -m 256M. Toolchain (enforced):
+#   binutils 2.44-3
+#   gcc-14 14.2.0-19
+#   qemu-system-arm 1:10.0.13+ds-0+deb13u1
+--- build-hello
+wamr: native stack 959 KiB below sp
+hello from wasm
+wamr: /hello.wasm exited with 0
+--- build-exit3
+wamr: native stack 959 KiB below sp
+wamr: /exit3.wasm exited with 3
+--- build-oob
+wamr: native stack 959 KiB below sp
+oob: writing outside linear memory
+wamr: Exception: out of bounds memory access
+--- build-oob_edge
+wamr: native stack 959 KiB below sp
+oob_edge: storing at 0x20000 (memory end)
+wamr: Exception: out of bounds memory access
+--- build-oob_wrap
+wamr: native stack 959 KiB below sp
+oob_wrap: storing at 0xfffffff0 + offset 0x20
+wamr: Exception: out of bounds memory access
+--- build-recurse
+wamr: native stack 959 KiB below sp
+recurse: start
+wamr: Exception: wasm operand stack overflow
+--- build-grow
+wamr: native stack 959 KiB below sp
+grow: first grow(1) ok
+mmap failed with errno: 12, hint: 0, size: 69402624, prot: 3, flags: 34
+grow: refused after 768 more pages (48 MiB)
+wamr: /grow.wasm exited with 0
+--- build-random
+wamr: native stack 959 KiB below sp
+random: ok
+wamr: /random.wasm exited with 0
+--- build-escape
+wamr: native stack 959 KiB below sp
+escape: open /hello.wasm: No such file or directory
+escape: open /: No such file or directory
+escape: open /dev/null: No such file or directory
+escape: open ../hello.wasm: No such file or directory
+wamr: /escape.wasm exited with 0
+--- build-wasi_escape
+wamr: native stack 959 KiB below sp
+wasi_escape: no preopen, every path_open refused
+wamr: /wasi_escape.wasm exited with 0
+--- build-tight-hello
+wamr: native stack 2 KiB below sp
+wamr: Exception: native stack overflow
