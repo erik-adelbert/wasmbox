@@ -46,11 +46,13 @@ In version 1 these bytes are zero, and the kernel command line gives the paramet
 
 In version 2 the header gives them, and the command line's values are ceilings (ADR 0006: a
 pooled QEMU is started before its run is known):
-- memory, the output cap and the tree cap may not exceed the command line's (an absent `-T` is 0,
-  an absent `-o` or `-m` no ceiling);
+- memory, the output cap and the tree cap may not exceed the command line's. A disk run needs
+  `-m` in both versions. An absent `-T` is 0, and an absent `-o` sets no ceiling: the output
+  disk's size bounds the output anyway;
 - with `-f`, the header's fuel must be 1..`-f` (0, no limit, exceeds every limit);
-- the header's tag replaces the command line's for every line the guest prints after the
-  header is read.
+- once the parameters are accepted, the header's tag replaces the command line's for every line
+  the guest prints. A refusal before that (the header, a ceiling, a bad `-f` or `-m`) carries
+  the command line's tag.
 
 `wasmbox run` writes version 2 with the same values on both. A fuel limit still needs the fuel
 kernel.

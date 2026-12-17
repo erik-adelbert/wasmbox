@@ -341,14 +341,27 @@ int main(int argc, char *argv[])
 		runio_status(RUNIO_KIND_REFUSED, 0);
 		return 1;
 	}
-	if (disks == 0 && rio.has_params && fuel && !mem_bad) {
+	if (!fuel) {
+		fprintf(stderr, "%s: bad -f: 1..%d instructions\n", pfx,
+			INT_MAX);
+		runio_status(RUNIO_KIND_REFUSED, 0);
+		return 1;
+	}
+	if (mem_bad || (disks == 0 && !mem_pages)) { /* disk runs need -m */
+		fprintf(stderr,
+			"%s: bad -m: a multiple of 64 KiB, 64 KiB..4 GiB\n",
+			pfx);
+		runio_status(RUNIO_KIND_REFUSED, 0);
+		return 1;
+	}
+	if (disks == 0 && rio.has_params) {
 		/* ADR 0006: the header carries the run's parameters, and the
 		 * command line's are ceilings (a pooled slot's limits). Fuel 0
-		 * means no limit, so it passes only without a ceiling. A bad
-		 * -f or -m is reported below, as on a version 1 header. */
+		 * means no limit, so it passes only without a ceiling. -f and
+		 * -m were checked above, so a disk run always has -m. */
 		const char *over = NULL;
 
-		if (mem_pages && rio.memory / 65536 > mem_pages)
+		if (rio.memory / 65536 > mem_pages)
 			over = "memory";
 		else if (rio.out_cap > out_cap)
 			over = "output cap";
@@ -372,19 +385,6 @@ int main(int argc, char *argv[])
 			fuel = rio.fuel ? (long)rio.fuel : -1;
 	}
 	runio_set_out_cap(out_cap);
-	if (!fuel) {
-		fprintf(stderr, "%s: bad -f: 1..%d instructions\n", pfx,
-			INT_MAX);
-		runio_status(RUNIO_KIND_REFUSED, 0);
-		return 1;
-	}
-	if (mem_bad || (disks == 0 && !mem_pages)) { /* disk runs need -m */
-		fprintf(stderr,
-			"%s: bad -m: a multiple of 64 KiB, 64 KiB..4 GiB\n",
-			pfx);
-		runio_status(RUNIO_KIND_REFUSED, 0);
-		return 1;
-	}
 	if (disks == 0) {
 		path = rio.argv[0];
 		run_argv = rio.argv;
