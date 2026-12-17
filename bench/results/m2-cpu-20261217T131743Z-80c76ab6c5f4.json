@@ -1,0 +1,202 @@
+{
+  "benchmark": "m2-cpu-metering",
+  "date": "2026-12-17T13:17:43+00:00",
+  "commit": "80c76ab6c5f47a983665f7b08a23488d6b965bba",
+  "kvm": true,
+  "machine": {
+    "model": "Raspberry Pi 4 Model B Rev 1.5",
+    "cpu": "0xd08",
+    "lscpu_model": "Cortex-A72",
+    "cpus": 4,
+    "ram": "7989308 kB",
+    "arch": "aarch64"
+  },
+  "kernel": "6.8.0-1068-raspi",
+  "toolchain": {
+    "qemu": "QEMU emulator version 8.2.2 (Debian 1:8.2.2+ds-0ubuntu1.20)",
+    "unikernel": "binutils 2.44-3\ngcc-14 14.2.0-19\nqemu-system-arm 1:10.0.13+ds-0+deb13u1",
+    "python": "3.12.3"
+  },
+  "cpufreq": {
+    "governor": "ondemand",
+    "cur_khz": "1800000",
+    "max_khz": "1800000"
+  },
+  "module": {
+    "path": "cpu_work.wasm",
+    "size_bytes": 170157,
+    "sha256": "2688679dfec1cb219a96d7390e66eb20351009cdc353920a92be54092943755c",
+    "rounds": 2000,
+    "output": "cpu_work: 2000 rounds, checksum dd665b3b"
+  },
+  "method": {
+    "module": "unikernel/tests/cpu_work.c: per round, a sieve, an insertion sort of 256 words and a 16x16 i32 matrix product (about 443k fast-interp instructions a round).",
+    "time": "wasmbox run --json seconds (wall clock, QEMU start to exit) and qemu_cpu_ms; work = median(rounds) - median(0 rounds) for the same kernel and flags.",
+    "overhead": "work(fuel kernel) / work(product) - 1, without and with --fuel (the check runs on every instruction either way)."
+  },
+  "results": {
+    "product": {
+      "kernel": "$WASMBOX_WORK/out/product/wasmbox_qemu-arm64",
+      "fuel": null,
+      "samples": {
+        "0": [
+          {
+            "seconds": 0.427,
+            "qemu_cpu_ms": 408
+          },
+          {
+            "seconds": 0.419,
+            "qemu_cpu_ms": 404
+          },
+          {
+            "seconds": 0.426,
+            "qemu_cpu_ms": 400
+          },
+          {
+            "seconds": 0.427,
+            "qemu_cpu_ms": 403
+          },
+          {
+            "seconds": 0.415,
+            "qemu_cpu_ms": 399
+          }
+        ],
+        "2000": [
+          {
+            "seconds": 4.631,
+            "qemu_cpu_ms": 4603
+          },
+          {
+            "seconds": 4.613,
+            "qemu_cpu_ms": 4590
+          },
+          {
+            "seconds": 4.437,
+            "qemu_cpu_ms": 4409
+          },
+          {
+            "seconds": 4.487,
+            "qemu_cpu_ms": 4466
+          },
+          {
+            "seconds": 4.503,
+            "qemu_cpu_ms": 4472
+          }
+        ]
+      },
+      "boot_s_median": 0.426,
+      "total_s_median": 4.503,
+      "work_s": 4.077
+    },
+    "fuel_kernel": {
+      "kernel": "$WASMBOX_WORK/out/fuel/wasmbox_qemu-arm64",
+      "fuel": null,
+      "samples": {
+        "0": [
+          {
+            "seconds": 0.415,
+            "qemu_cpu_ms": 398
+          },
+          {
+            "seconds": 0.417,
+            "qemu_cpu_ms": 400
+          },
+          {
+            "seconds": 0.42,
+            "qemu_cpu_ms": 400
+          },
+          {
+            "seconds": 0.424,
+            "qemu_cpu_ms": 400
+          },
+          {
+            "seconds": 0.416,
+            "qemu_cpu_ms": 398
+          }
+        ],
+        "2000": [
+          {
+            "seconds": 5.157,
+            "qemu_cpu_ms": 5128
+          },
+          {
+            "seconds": 4.872,
+            "qemu_cpu_ms": 4847
+          },
+          {
+            "seconds": 5.128,
+            "qemu_cpu_ms": 5100
+          },
+          {
+            "seconds": 5.029,
+            "qemu_cpu_ms": 5003
+          },
+          {
+            "seconds": 5.122,
+            "qemu_cpu_ms": 5100
+          }
+        ]
+      },
+      "boot_s_median": 0.417,
+      "total_s_median": 5.122,
+      "work_s": 4.705
+    },
+    "fuel_kernel_limit": {
+      "kernel": "$WASMBOX_WORK/out/fuel/wasmbox_qemu-arm64",
+      "fuel": 2147483647,
+      "samples": {
+        "0": [
+          {
+            "seconds": 0.411,
+            "qemu_cpu_ms": 396
+          },
+          {
+            "seconds": 0.413,
+            "qemu_cpu_ms": 396
+          },
+          {
+            "seconds": 0.415,
+            "qemu_cpu_ms": 399
+          },
+          {
+            "seconds": 0.416,
+            "qemu_cpu_ms": 401
+          },
+          {
+            "seconds": 0.437,
+            "qemu_cpu_ms": 402
+          }
+        ],
+        "2000": [
+          {
+            "seconds": 5.138,
+            "qemu_cpu_ms": 5110
+          },
+          {
+            "seconds": 4.794,
+            "qemu_cpu_ms": 4767
+          },
+          {
+            "seconds": 5.108,
+            "qemu_cpu_ms": 5082
+          },
+          {
+            "seconds": 5.185,
+            "qemu_cpu_ms": 5169
+          },
+          {
+            "seconds": 4.838,
+            "qemu_cpu_ms": 4810
+          }
+        ]
+      },
+      "boot_s_median": 0.415,
+      "total_s_median": 5.108,
+      "work_s": 4.693
+    }
+  },
+  "overhead": {
+    "fuel_kernel": 0.154,
+    "fuel_kernel_limit": 0.1511
+  }
+}
