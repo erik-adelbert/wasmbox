@@ -12,8 +12,8 @@ work="${WASMBOX_WORK:-${XDG_CACHE_HOME:-$HOME/.cache}/wasmbox/unikernel}"
 out="$work/out"
 t="$out/tests"
 # Host side first: the run I/O disk format (unikernel/io-format.md), no QEMU needed.
-python3 "$here/host/test_wbio.py" 2>&1 | tail -1 | grep -qx OK ||
-  { python3 "$here/host/test_wbio.py"; echo "host/test_wbio.py failed" >&2; exit 1; }
+PYTHONDONTWRITEBYTECODE=1 python3 "$here/host/test_wbio.py" 2>&1 | tail -1 | grep -qx OK ||
+  { PYTHONDONTWRITEBYTECODE=1 python3 "$here/host/test_wbio.py"; echo "host/test_wbio.py failed" >&2; exit 1; }
 echo "  host/test_wbio.py OK"
 
 for v in product tight; do

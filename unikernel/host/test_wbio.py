@@ -41,7 +41,7 @@ class Tmp(unittest.TestCase):
 
     def disk(self, data, size=None):
         p = self.path("out.img")
-        size = wbio._up(len(data) + 1) if size is None else size
+        size = wbio._up(len(data) + wbio.STATUS_RESERVE + 1) if size is None else size
         with open(p, "wb") as f:
             f.write(data)
             f.truncate(size)
@@ -88,19 +88,23 @@ class InputDisk(Tmp):
         for off, _ in r.values():
             self.assertEqual(off % wbio.SECTOR, 0)
 
-    def test_refuses_nul_and_bad_env(self):
-        with self.assertRaises(ValueError):
-            self.build(argv=["a\0b"])
-        with self.assertRaises(ValueError):
-            self.build(env=["NOEQUALS"])
+    def test_refuses_bad_argv_and_env(self):
+        for argv, env in ((["a\0b"], ()), ([], ()), (["m"], ["NOEQUALS"]), (["m"], ["=v"])):
+            with self.subTest(argv=argv, env=env), self.assertRaises(ValueError):
+                self.build(argv=argv, env=env)
 
-    def test_validator_rejects_each_broken_rule(self):
+    def test_iterators_are_not_consumed_twice(self):
+        data, r = self.build(argv=(a for a in ["m.wasm", "x"]), env=(e for e in ["A=1"]))
+        self.assertEqual(self.region(data, r, wbio.ENV), b"A=1\0")
+        self.assertEqual(self.region(data, r, wbio.ARGV), b"m.wasm\0x\0")
+
+    def test_validator_rejects_each_broken_rule(self):  # each case names the rule it breaks
         good, _ = self.build(stdin=io.BytesIO(b"z" * 600))
 
-        def broken(mutate):
+        def broken(mutate, rule):
             b = bytearray(good)
             mutate(b)
-            with self.assertRaises(ValueError):
+            with self.assertRaisesRegex(ValueError, rule):
                 wbio.check_input(bytes(b))
 
         def region(b, i, **kw):
@@ -109,29 +113,33 @@ class InputDisk(Tmp):
             v.update(kw)
             wbio.IN_REGION.pack_into(b, 64 + 24 * i, v["typ"], v["flags"], v["off"], v["n"])
 
-        broken(lambda b: b.__setitem__(slice(0, 1), b"X"))                  # magic
-        broken(lambda b: struct.pack_into("<I", b, 8, 2))                   # version
-        broken(lambda b: struct.pack_into("<I", b, 12, 0))                  # count 0
-        broken(lambda b: struct.pack_into("<I", b, 12, 9))                  # count > 8
-        broken(lambda b: struct.pack_into("<Q", b, 16, len(good) + 512))    # disk_size
-        broken(lambda b: b.__setitem__(30, 1))                              # reserved
-        broken(lambda b: region(b, 0, typ=9))                               # unknown type
-        broken(lambda b: region(b, 1, typ=wbio.ARGV))                       # repeated type
-        broken(lambda b: region(b, 0, flags=1))                             # flags
-        broken(lambda b: region(b, 0, off=513))                             # misaligned
-        broken(lambda b: region(b, 0, off=0))                               # inside the header
-        broken(lambda b: region(b, 3, off=512))                             # out of order
-        broken(lambda b: region(b, 3, n=len(good)))                         # past the end
-        broken(lambda b: region(b, 3, n=2**64 - 1))                         # overflow
-        broken(lambda b: region(b, 3, off=2**64 - 512, n=1024))             # overflow
-        broken(lambda b: struct.pack_into("<I", b, 12, 3))                  # no module (last)
-        broken(lambda b: b.__setitem__(slice(512 + 6, 512 + 7), b"x"))      # argv not NUL-ended
-        broken(lambda b: b.__setitem__(slice(0, len(b)), b[:-512]) or None)  # size mismatch
+        broken(lambda b: b.__setitem__(slice(0, 1), b"X"), 'bad magic')                  # magic
+        broken(lambda b: struct.pack_into("<I", b, 8, 2), 'unsupported version')                   # version
+        broken(lambda b: struct.pack_into("<I", b, 12, 0), 'region count')                  # count 0
+        broken(lambda b: struct.pack_into("<I", b, 12, 9), 'region count')                  # count > 8
+        broken(lambda b: struct.pack_into("<Q", b, 16, len(good) + 512), 'disk_size')    # disk_size
+        broken(lambda b: b.__setitem__(30, 1), 'reserved header')                              # reserved
+        broken(lambda b: region(b, 0, typ=9), 'bad or repeated type')                               # unknown type
+        broken(lambda b: region(b, 1, typ=wbio.ARGV), 'bad or repeated type')                       # repeated type
+        broken(lambda b: region(b, 0, flags=1), 'flags not zero')                             # flags
+        broken(lambda b: region(b, 0, off=513), 'misaligned')                             # misaligned
+        broken(lambda b: region(b, 0, off=0), 'misaligned')                               # inside the header
+        broken(lambda b: region(b, 3, off=512), 'misaligned or out of order')                             # out of order
+        broken(lambda b: region(b, 3, n=len(good)), 'past the end')                         # past the end
+        broken(lambda b: region(b, 3, n=2**64 - 1), 'past the end')                         # overflow
+        broken(lambda b: region(b, 3, off=2**64 - 512, n=1024), 'past the end')             # overflow
+        broken(lambda b: struct.pack_into("<I", b, 12, 3)
+               or b.__setitem__(slice(64 + 72, 64 + 96), bytes(24)),
+               'required region type 4')                  # no module (last)
+        broken(lambda b: b.__setitem__(slice(512 + 6, 512 + 7), b"x"), 'argv empty or not NUL')
+        broken(lambda b: b.__setitem__(slice(200, 201), b"x"), 'reserved header')  # table padding
+        broken(lambda b: region(b, 0, n=0), 'argv empty')                   # empty argv      # argv not NUL-ended
+        broken(lambda b: b.__setitem__(slice(0, len(b)), b[:-512]) or None, 'disk_size')  # size mismatch
 
 
 class OutputDisk(Tmp):
     def parse(self, data, size=None):
-        p, size = self.disk(data, size)
+        p, size = self.disk(data, size)  # noqa
         return wbio.parse_output(p, size)
 
     def test_make_output_reserves_status(self):
@@ -145,7 +153,6 @@ class OutputDisk(Tmp):
         r = self.parse(rec(1, b"out1 ") + rec(2, b"err") + rec(1, b"out2") + status(3))
         self.assertEqual(r.stdout, b"out1 out2")
         self.assertEqual(r.stderr, b"err")
-        self.assertEqual(r.records, [(1, b"out1 "), (2, b"err"), (1, b"out2")])
         self.assertEqual(r.status, ("exit", 3))
         self.assertFalse(r.truncated)
         self.assertIsNone(r.error)
@@ -156,13 +163,41 @@ class OutputDisk(Tmp):
         self.assertEqual(r.stdout, blob)
 
     def test_kinds(self):
-        self.assertEqual(self.parse(status(-1, wbio.KIND_TRAP)).status, ("trap", -1))
+        self.assertEqual(self.parse(status(0, wbio.KIND_TRAP)).status, ("trap", 0))
+        self.assertEqual(self.parse(status(-1)).status, ("exit", -1))
         self.assertEqual(self.parse(status(0, wbio.KIND_REFUSED)).status, ("refused", 0))
 
-    def test_truncated(self):
-        r = self.parse(rec(1, b"abc", flags=wbio.OUT_TRUNCATED) + status(0))
+    def test_truncated_flag_on_status(self):
+        r = self.parse(rec(1, b"abc") + rec(wbio.OUT_STATUS, wbio.STATUS.pack(0, 1),
+                                            flags=wbio.STATUS_TRUNCATED))
         self.assertTrue(r.truncated)
-        self.assertEqual(r.status, ("exit", 0))
+        self.assertEqual((r.status, r.stdout), (("exit", 0), b"abc"))
+
+    def test_output_at_the_cap_then_status(self):
+        size = 512
+        payload = b"x" * (size - wbio.STATUS_RESERVE - REC.size)  # ends exactly at the cap
+        r = self.parse(rec(1, payload) + status(7), size)
+        self.assertEqual((r.status, len(r.stdout)), (("exit", 7), len(payload)))
+
+    def test_output_into_the_reserve_is_refused(self):
+        size = 512
+        payload = b"x" * (size - wbio.STATUS_RESERVE - REC.size + 1)
+        r = self.parse(rec(1, payload), size)
+        self.assertIsNone(r.status)
+        self.assertEqual(r.stdout, b"")
+
+    def test_bad_size_argument(self):
+        p, _ = self.disk(status(0))
+        for size in (-1, 0, None, 100, 512.0):
+            with self.subTest(size=size), self.assertRaises(ValueError):
+                wbio.parse_output(p, size)
+
+    def test_memory_bounded_by_disk(self):
+        # 1-byte records alternating streams: output kept is the payload only.
+        size = 64 * 1024
+        data = b"".join(rec(1 + i % 2, b"z") for i in range((size - 16) // 9)) + status(0)
+        r = self.parse(data[:size], size)
+        self.assertLessEqual(len(r.stdout) + len(r.stderr), size // 9 + 1)
 
     def test_zeroed_disk_is_no_status(self):
         r = self.parse(b"")
@@ -178,11 +213,14 @@ class OutputDisk(Tmp):
             "overrun": rec(1, length=10**6),
             "max length": rec(1, length=2**32 - 1),
             "unknown type": rec(7, b"x") + status(0),
-            "bad flags": rec(1, b"x", flags=2) + status(0),
+            "stream flags": rec(1, b"x", flags=1) + status(0),
+            "empty stream record": rec(1) + status(0),
+            "status bad flags": rec(3, wbio.STATUS.pack(0, 1), flags=2),
+            "trap with code": status(5, kind=wbio.KIND_TRAP),
+            "refused with code": status(-1, kind=wbio.KIND_REFUSED),
             "nonzero pad": rec(1, b"x", zero=1) + status(0),
             "status too short": rec(3, b"\0\0\0\0"),
             "status too long": rec(3, b"\0" * 12),
-            "status flagged": rec(3, wbio.STATUS.pack(0, 1), flags=1),
             "unknown kind": status(0, kind=9),
             "type 0 with length": rec(0, length=5),
         }
@@ -192,18 +230,13 @@ class OutputDisk(Tmp):
                 self.assertIsNone(r.status, name)
                 self.assertIsNotNone(r.error, name)
 
-    def test_record_up_to_the_last_byte(self):
-        size = 512
-        payload = b"x" * (size - REC.size)
-        r = self.parse(rec(1, payload), size)
-        self.assertEqual(r.stdout, payload)
-        self.assertIsNone(r.status)
 
     def test_header_split_by_end_of_disk(self):
         size = 512
-        data = rec(1, b"x" * (size - 2 * REC.size - 4)) + b"\1\0\0\0"
-        r = self.parse(data, size)
-        self.assertIn("no status", r.error)
+        data = rec(1, b"x" * (size - wbio.STATUS_RESERVE - REC.size)) + b"\3\0\0\0"
+        r = self.parse(data, size)  # a status header cut short: no status, output kept
+        self.assertIsNone(r.status)
+        self.assertEqual(len(r.stdout), size - wbio.STATUS_RESERVE - REC.size)
 
     def test_bytes_past_size_ignored(self):
         p = self.path("big.img")
@@ -211,7 +244,7 @@ class OutputDisk(Tmp):
             f.write(rec(1, b"x" * 600))  # the record runs past the 512 bytes we created
         r = wbio.parse_output(p, 512)
         self.assertIsNone(r.status)
-        self.assertIn("overruns", r.error)
+        self.assertIn("bad stdout record", r.error)
 
     def test_random_disks_never_raise(self):
         rnd = random.Random(0x37)
@@ -220,7 +253,7 @@ class OutputDisk(Tmp):
             data = bytes(rnd.getrandbits(8) for _ in range(n))
             if i % 3 == 0:  # plausible prefixes reach deeper
                 data = rec(rnd.choice([1, 2]), data[:rnd.randrange(n + 1)]) + data
-            r = self.parse(data, wbio._up(len(data) + 1))
+            r = self.parse(data)
             self.assertLessEqual(len(r.stdout) + len(r.stderr), len(data))
             self.assertTrue(r.status is None or r.status[0] in wbio.KINDS.values())
 

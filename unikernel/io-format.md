@@ -6,8 +6,9 @@ A run uses two raw disks, attached as virtio-blk devices:
 
 All integers are little-endian. Sectors are 512 bytes. Both disk sizes are multiples of 512.
 
-The guest finds the input disk by its magic and the output disk as the other, writable one. It
-never relies on device order: QEMU's `virt` machine enumerates them in reverse.
+The guest finds the input disk by its magic and the read-only flag, and the output disk as the
+one writable disk. It never relies on device order: QEMU's `virt` machine enumerates them in
+reverse. Any other combination is refused.
 
 ## Input disk
 
@@ -15,55 +16,82 @@ never relies on device order: QEMU's `virt` machine enumerates them in reverse.
 offset 0   magic       8 bytes  "WBXIN\0\0\1"
        8   version     u32      1
       12   count       u32      number of regions, 1..8
-      16   disk_size   u64      size of the disk in bytes (multiple of 512)
+      16   disk_size   u64      the device's size in bytes; must equal it
       24   reserved    40 bytes zero
       64   regions     count × 24 bytes:
                          type    u32   1 argv, 2 env, 3 stdin, 4 module
                          flags   u32   0
                          offset  u64   multiple of 512, >= 512
-                         length  u64   offset + length <= disk_size
+                         length  u64
+           (then zero up to byte 512)
 ```
 
-- Each type appears at most once, and `module` is required.
-- Regions start on a sector boundary after the header sector, in table order, each at or after
-  the end of the previous one (an empty region may share its offset with the next).
-- **argv** and **env** are sequences of NUL-terminated strings: `argv[0]` first, `NAME=value`
-  for env. The guest copies them into RAM.
-- **stdin** is read from the disk as the module reads it, never copied whole into RAM.
-- **module** is the `.wasm` binary, copied into RAM.
-- The guest refuses any header that breaks a rule above, and its status record then says so
-  (kind 3).
+The guest refuses a disk that breaks any of these rules, and its status record then says so
+(kind 3).
+
+**Regions:**
+- **Bounds:** each region lies inside the disk, checked without overflow as
+  `length <= disk_size && offset <= disk_size - length`.
+- **Uniqueness:** each type appears at most once; `module` and `argv` are required.
+- **Placement:** regions start on a sector boundary after the header sector, in table order, each
+  at or after the end of the previous one. An empty region may share its offset with the next.
+
+**Contents:**
+- **argv:** non-empty, a sequence of NUL-terminated strings, `argv[0]` first. The guest copies it
+  into RAM.
+- **env:** NUL-terminated `NAME=value` strings, where `NAME` is non-empty. The guest copies it into
+  RAM.
+- **stdin:** read from the disk as the module reads it, never copied whole into RAM.
+- **module:** the `.wasm` binary, copied into RAM.
 
 ## Output disk
 
-A sequence of records from offset 0, each an 8-byte header followed by `length` bytes:
+The **cap** on output is the disk size minus 16. The last 16 bytes are reserved for the status
+record. `make_output` creates the smallest disk whose cap is at least the requested number of
+bytes, so the cap can exceed the request by up to 511 bytes. The host trims what it returns to
+the requested cap.
+
+The disk holds a sequence of records from offset 0. Each is an 8-byte header followed by
+`length` bytes:
 
 ```
 type    u8    0 end (the disk is zeroed), 1 stdout, 2 stderr, 3 status
-flags   u8    bit 0: truncated (output beyond the cap was dropped after this record)
+flags   u8    0 for stdout and stderr; status: bit 0 = output was truncated
 zero    u16   0
-length  u32
+length  u32   stdout and stderr: >= 1
 ```
 
-- Records appear in the order the module wrote, so stdout and stderr interleave as they happened.
-- The guest writes each record as the module writes, so output written before a timeout kill
-  survives up to the last whole record.
-- **The cap:** the last 16 bytes of the disk are reserved for the status record. stdout and
-  stderr share the rest.
-  - When a write doesn't fit, the guest writes what fits as a record flagged truncated, then
-    drops all further output.
-- **The status record** (type 3, length 8) is last:
-  - `code` is an i32: the module's exit code (kind 1);
-  - `kind` is a u32: 1 the module exited, 2 it trapped, 3 WasmBox refused or failed to load it.
+**stdout and stderr records:**
+- **Order:** they appear in the order the module wrote, so the two streams interleave as they
+  happened.
+- **The cap:** they end at or before the cap. When a write doesn't fit, the guest writes what fits
+  (if a record with at least one byte fits), drops all further output, and sets the truncated flag
+  in the status record. Writing as much as fits stops at the cap, and the 16 reserved bytes always
+  hold the status record.
+- **Durability:** the guest writes each record as the module writes, so output from before a
+  timeout kill survives. virtio-blk writes whole sectors, so the guest keeps the last partial
+  sector in RAM and rewrites it with each record: every module write costs at least one virtio
+  request.
+- **Torn writes:** the guest writes each record with its type byte 0, then rewrites the sector
+  that holds the header with the real type. A record torn by a kill therefore reads as the end of
+  the log.
+
+**The status record** comes last: type 3, length 8.
+- `code` is an i32 and `kind` a u32:
+  - kind 1: the module exited, and `code` is its exit code;
+  - kind 2: it trapped, and `code` is 0;
+  - kind 3: WasmBox refused or failed to load it, and `code` is 0.
+- The host ignores anything after it.
 
 ## Trust
 
 - **The output disk is written by the guest, which may be compromised.** The host parser
   (`host/wbio.py`, `parse_output`) treats it as hostile:
   - it reads at most the disk size it created;
-  - it checks every length against what remains;
-  - it never allocates a size taken from the disk;
-  - it reports a missing or malformed status record as "no status" (a crash or timeout), with the
-    output found up to that point.
+  - it checks every length against what remains before the reserve;
+  - its memory stays within a small constant of the disk size;
+  - it reports anything malformed, and a missing status record, as "no status" (a crash or
+    timeout), with the output found up to that point.
 - **The input disk is written by the host,** but it carries the attacker's module, and the guest
-  parses it with the same strictness.
+  parses it with the same strictness. `host/wbio.py`'s `check_input` is the reference for the
+  rules above.

@@ -11,3 +11,6 @@ tests/kvm/kvm_smoke
 
 # Pi runner: site-specific network details (public repo)
 infra/pi/site.env
+
+# Python bytecode
+__pycache__/
