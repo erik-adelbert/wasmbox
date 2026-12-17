@@ -34,6 +34,12 @@ if [[ "${SKIP_MODULE_BUILD:-0}" != 1 ]]; then
         io_args io_echo io_binary io_interleave io_flood io_spin io_writes; do
       "$WASI_SDK/bin/clang" --target=wasm32-wasip1 -O1 -o "/t/rootfs/$m.wasm" "/u/tests/$m.c"
     done
+    # #39: mem_limit as is, with an 8 MiB initial memory, and with a 2 MiB maximum.
+    "$WASI_SDK/bin/clang" --target=wasm32-wasip1 -O1 -o /t/rootfs/mem_limit.wasm /u/tests/mem_limit.c
+    "$WASI_SDK/bin/clang" --target=wasm32-wasip1 -O1 -Wl,--initial-memory=8388608 \
+      -o /t/rootfs/mem_init8m.wasm /u/tests/mem_limit.c
+    "$WASI_SDK/bin/clang" --target=wasm32-wasip1 -O1 -Wl,--max-memory=2097152 \
+      -o /t/rootfs/mem_max2m.wasm /u/tests/mem_limit.c
     "$WASI_SDK/bin/clang" --target=wasm32-wasip1 -O1 -mexec-model=reactor \
       -o /t/rootfs/io_reactor.wasm /u/tests/io_reactor.c
     "$WASI_SDK/bin/llvm-objdump" -d /t/rootfs/oob_wrap.wasm > /t/oob_wrap.dis

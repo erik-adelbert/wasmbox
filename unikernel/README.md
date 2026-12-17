@@ -37,7 +37,11 @@ Runs use two virtio-blk disks (ADR 0004), specified in `io-format.md`:
 - Guest side: `app/uk_runio.c` (disks by flag and magic, polled virtio-blk I/O, the module's
   stdio as ukfile objects). With no block device the guest keeps the M1 initrd path, which
   `run.sh` and the M1 tests use.
-- Tests: `host/test_wbio.py` (format, 24 unit tests) and `tests/test_run.py` (16 end-to-end
+- Memory (#39): `--memory SIZE` (default 64M) caps the module's linear memory; the guest gets
+  `-m BYTES` on its command line and passes it to WAMR, and refuses a module whose initial
+  memory is over it. Guest RAM is 2 x limit + 1.5 x module + 32 MiB: measured, a grow
+  reallocates, so the old and new memory coexist (see `host/wasmbox`).
+- Tests: `host/test_wbio.py` (format, 24 unit tests) and `tests/test_run.py` (end-to-end
   runs), both from `run-tests.sh`.
 
 ## `run.sh` exit status

@@ -41,7 +41,8 @@ TCG, `-cpu cortex-a72`:
    and a trigger; probes in `design/research/m2-io/`). #38 done: `unikernel/host/wasmbox run
    MODULE [ARGS]` boots one fresh guest per run from the two disks (format `unikernel/io-format.md`,
    host `wbio.py`, guest `app/uk_runio.c`); the image no longer depends on the module; 22
-   end-to-end runs in `tests/test_run.py`. Next, in issue order: per-run memory limit (#39), CPU
+   end-to-end runs in `tests/test_run.py`. #39: `--memory` (linear memory limit; guest RAM
+   2 x limit + 1.5 x module + 32 MiB, measured). Next, in issue order: CPU
    (#40), wall clock and output (#41; the CLI has `--timeout` and `--max-output` already), WASI
    grants (#42), cold start (#43), pooling ADR (#44), baselines (#45).
    Follow-ups: guest-side input-disk checks belong in `tests/security/` (harness PR: crafted

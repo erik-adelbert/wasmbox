@@ -35,9 +35,28 @@
 #endif
 #define WASM_HEAP 0
 
+/*
+ * Linear memory limit, in 64 KiB pages: 0 keeps the module's own maximum (M1
+ * runs). The host sets it with -m BYTES and sizes the guest's RAM to match
+ * (#39); a module whose initial memory is over it is refused.
+ */
+static uint32_t parse_mem_limit(const char *s)
+{
+	char *end;
+	unsigned long long v = strtoull(s, &end, 10);
+
+	if (*end || !*s || v < 65536 || v > (1ULL << 32) || v % 65536)
+		return 0;
+	return (uint32_t)(v / 65536);
+}
+
 int main(int argc, char *argv[])
 {
 	const char *tag = NULL;
+	uint32_t mem_pages = 0;
+	int mem_bad = 0;
+	InstantiationArgs iargs;
+	wasm_memory_inst_t mem;
 	const char *path = "/hello.wasm";
 	char pfx[80] = "wamr";
 	char *wasi_argv[1];
@@ -54,8 +73,14 @@ int main(int argc, char *argv[])
 	uint8_t *buf;
 	int ret = 1;
 
-	if (argc > 2 && !strcmp(argv[1], "-t")) {
-		tag = argv[2];
+	while (argc > 2 && argv[1][0] == '-') {
+		if (!strcmp(argv[1], "-t"))
+			tag = argv[2];
+		else if (!strcmp(argv[1], "-m") &&
+			 !(mem_pages = parse_mem_limit(argv[2])))
+			mem_bad = 1;
+		else
+			break;
 		argc -= 2;
 		argv += 2;
 	}
@@ -90,6 +115,13 @@ int main(int argc, char *argv[])
 	disks = runio_init(&rio, rerr, sizeof(rerr));
 	if (disks < 0) {
 		fprintf(stderr, "%s: run disks refused: %s\n", pfx, rerr);
+		runio_status(RUNIO_KIND_REFUSED, 0);
+		return 1;
+	}
+	if (mem_bad) {
+		fprintf(stderr,
+			"%s: bad -m: a multiple of 64 KiB, 64 KiB..4 GiB\n",
+			pfx);
 		runio_status(RUNIO_KIND_REFUSED, 0);
 		return 1;
 	}
@@ -129,12 +161,30 @@ int main(int argc, char *argv[])
 	else
 		wasm_runtime_set_wasi_args(module, NULL, 0, NULL, 0, NULL, 0,
 					   run_argv, run_argc);
-	inst = wasm_runtime_instantiate(module, WASM_STACK, WASM_HEAP, err,
-					sizeof(err));
+	memset(&iargs, 0, sizeof(iargs));
+	iargs.default_stack_size = WASM_STACK;
+	iargs.host_managed_heap_size = WASM_HEAP;
+	iargs.max_memory_pages = mem_pages;
+	inst = wasm_runtime_instantiate_ex(module, &iargs, err, sizeof(err));
 	if (!inst) {
 		fprintf(stderr, "%s: instantiate: %s\n", pfx, err);
 		runio_status(RUNIO_KIND_REFUSED, 0);
 		goto out_module;
+	}
+	/*
+	 * WAMR keeps the module's initial size when it is over the limit (with
+	 * a warning): refuse such a module. Multi-memory is off: one memory.
+	 */
+	mem = wasm_runtime_get_default_memory(inst);
+	if (mem_pages && mem &&
+	    (wasm_memory_get_cur_page_count(mem) > mem_pages ||
+	     wasm_memory_get_max_page_count(mem) > mem_pages)) {
+		fprintf(stderr, "%s: memory: %llu pages initial, limit %u\n",
+			pfx,
+			(unsigned long long)wasm_memory_get_cur_page_count(mem),
+			(unsigned)mem_pages);
+		runio_status(RUNIO_KIND_REFUSED, 0);
+		goto out_inst;
 	}
 	if (!wasm_runtime_lookup_function(inst, "_start")) {
 		fprintf(stderr, "%s: the module has no _start\n", pfx);
