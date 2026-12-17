@@ -1,0 +1,113 @@
+#!/usr/bin/env bash
+# Builds the WasmBox unikernel (Unikraft + musl + WAMR fast interpreter) for QEMU arm64 virt,
+# Cortex-A72, plus the hello module. This is `make m1-build`.
+#
+# Usage: unikernel/build.sh [product|tight]...     (default: product)
+#   product  the image (ADRs 0002, 0003)
+#   tight    test-only variant: WAMR's native stack bound is set 2 KiB below the caller
+# Work dir: $WASMBOX_WORK (default ~/.cache/wasmbox/unikernel, outside the repo so make check
+#   doesn't lint the fetched sources): sources, builds, and out/ with
+#   out/<variant>/wasmbox_qemu-arm64, out/hello.wasm and out/hello.cpio.
+# Needs Docker and an arm64 host. Network: Docker Hub (base image), deb.debian.org, github.com,
+#   www.musl-libc.org (or snapshot.debian.org).
+set -euo pipefail
+
+here="$(cd "$(dirname "$0")" && pwd)"
+# shellcheck source=unikernel/pins.sh
+. "$here/pins.sh"
+
+if [[ "${1:-}" != --inside ]]; then
+  case "$(uname -m)" in arm64 | aarch64) ;; *) echo "arm64 hosts only" >&2; exit 1 ;; esac
+  variants="${*:-product}"
+  for v in $variants; do
+    case "$v" in product | tight) ;; *) echo "unknown variant: $v" >&2; exit 2 ;; esac
+  done
+  work="${WASMBOX_WORK:-${XDG_CACHE_HOME:-$HOME/.cache}/wasmbox/unikernel}"
+  mkdir -p "$work/dl"
+  work="$(cd "$work" && pwd)"
+
+  # The musl tarball comes from the host: the sandbox's build containers can't reach
+  # www.musl-libc.org, and lib-musl doesn't check what it downloads. Checked here.
+  if command -v sha256sum >/dev/null; then sum=(sha256sum); else sum=(shasum -a 256); fi
+  tgz="$work/dl/$MUSL_TGZ"
+  if [[ ! -f "$tgz" ]]; then
+    for url in $MUSL_URLS; do
+      echo "fetching $url"
+      if curl -fsSL --connect-timeout 20 --max-time 300 -o "$tgz.part" "$url"; then
+        mv "$tgz.part" "$tgz"
+        break
+      fi
+      rm -f "$tgz.part"
+    done
+    [[ -f "$tgz" ]] || { echo "could not fetch $MUSL_TGZ" >&2; exit 1; }
+  fi
+  echo "$MUSL_SHA256  $tgz" | "${sum[@]}" -c - >/dev/null ||
+    { echo "$tgz: checksum mismatch, deleted" >&2; rm -f "$tgz"; exit 1; }
+
+  image="wasmbox-unikernel:$(git -C "$here" hash-object Dockerfile | cut -c1-12)"
+  docker image inspect "$image" >/dev/null 2>&1 || docker build -q -t "$image" "$here" >/dev/null
+  # As the calling user: nothing root-owned is left in the work dir.
+  # shellcheck disable=SC2086 # variants are single words, checked above
+  exec docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp \
+    -v "$here":/u:ro -v "$work":/w "$image" bash /u/build.sh --inside $variants
+fi
+
+# ---------------------------------------------------------------- inside the build image
+[[ -f /.dockerenv ]] || { echo "--inside runs only in the build container" >&2; exit 1; }
+shift
+W=/w
+unset MAKEFLAGS MFLAGS WASMBOX_TEST_CFLAGS   # only build() decides what reaches make
+
+fetch() { # fetch <dir> <repo> <commit>: clean checkout of exactly <commit>
+  local d="$W/src/$1"
+  [[ -d "$d/.git" ]] || git clone -q "$2" "$d"
+  git -C "$d" cat-file -e "$3^{commit}" 2>/dev/null || git -C "$d" fetch -q origin
+  git -C "$d" checkout -q --force "$3"
+  git -C "$d" clean -q -fdx
+  [[ "$(git -C "$d" rev-parse HEAD)" == "$3" ]] || { echo "$1: not at $3" >&2; exit 1; }
+}
+fetch unikraft "$UK_REPO" "$UK_COMMIT"
+fetch libs/musl "$MUSL_REPO" "$MUSL_COMMIT"
+fetch wamr "$WAMR_REPO" "$WAMR_COMMIT"
+git -C "$W/src/unikraft" apply /u/patches/unikraft-arm64-syscall-handler-include.patch ||
+  { echo "unikraft patch does not apply" >&2; exit 1; }
+
+build() { # build <variant>
+  local v="$1" app="$W/app-$1" out="$W/build/$1" k lse
+  local -a extra=()
+  [[ "$v" != tight ]] || extra=(WASMBOX_TEST_CFLAGS=-DWASMBOX_TEST_TIGHT_STACK_BOUND)
+  rm -rf "$app" "$out"
+  mkdir -p "$app" "$out/libmusl" "$W/out/$v"
+  cp /u/app/* "$app/"
+  cp /u/defconfig "$app/.config"
+  cp "$W/dl/$MUSL_TGZ" "$out/libmusl/"   # checked on the host; lib-musl skips its download
+  uk() {
+    make -C "$W/src/unikraft" A="$app" L="$W/src/libs/musl" O="$out" APPWAMR_WAMR="$W/src/wamr" \
+      "${extra[@]}" "$@"
+  }
+  uk olddefconfig > "$out.config.log" 2>&1 || { echo "olddefconfig failed, see $out.config.log" >&2; exit 1; }
+  uk -j"$(nproc)" > "$out.log" 2>&1 || {
+    echo "$v: build failed, see $out.log" >&2
+    grep -E ' error:|\*\*\*|undefined reference' "$out.log" | head -20 || true
+    exit 1
+  }
+  k="$out/wasmbox_qemu-arm64"
+  [[ -f "$k" && -f "$k.dbg" ]] || { echo "$v: no kernel image in $out" >&2; exit 1; }
+  # The Pi 4's Cortex-A72 is ARMv8.0: an LSE atomic would hang it silently.
+  objdump -d "$k.dbg" > "$out.dis"
+  lse=$(grep -cE '\s(cas|swp|ld(add|clr|eor|set|smax|smin|umax|umin)|st(add|clr|eor|set|smax|smin|umax|umin))[a-z]*\s' "$out.dis" || true)
+  [[ "$lse" == 0 ]] || { echo "$v: kernel uses $lse LSE atomics, it won't run on a Cortex-A72" >&2; exit 1; }
+  cp "$k" "$k.dbg" "$W/out/$v/"
+  echo "$v: $W/out/$v/wasmbox_qemu-arm64 ($(stat -c %s "$k") bytes)"
+}
+for v in "$@"; do build "$v"; done
+
+# The hello module, and an initrd holding only it.
+# /dev is where the guest mounts devfs (WASI random_get reads /dev/urandom); /tmp is spare.
+rm -rf "$W/out/hello"
+mkdir -p "$W/out/hello/dev" "$W/out/hello/tmp"
+"$WASI_SDK/bin/clang" --target=wasm32-wasip1 -O2 -o "$W/out/hello.wasm" /u/examples/hello.c
+cp "$W/out/hello.wasm" "$W/out/hello/"
+(cd "$W/out/hello" && find . -mindepth 1 | sort | cpio -o -H newc --quiet) > "$W/out/hello.cpio"
+dpkg-query -W -f='${Package} ${Version}\n' binutils gcc-14 qemu-system-arm > "$W/out/versions.txt"
+echo "hello: $W/out/hello.wasm"

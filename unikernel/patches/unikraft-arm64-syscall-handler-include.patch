@@ -1,0 +1,12 @@
+diff --git a/lib/syscall_shim/arch/arm64/syscall_handler.c b/lib/syscall_shim/arch/arm64/syscall_handler.c
+index 1cf98884..38ad9a23 100644
+--- a/lib/syscall_shim/arch/arm64/syscall_handler.c
++++ b/lib/syscall_shim/arch/arm64/syscall_handler.c
+@@ -4,6 +4,7 @@
+  * You may not use this file except in compliance with the License.
+  */
+ 
++#include <uk/arch/ctx.h>
+ #include <uk/arch/types.h>
+ #include <uk/event.h>
+ #include <uk/lcpu.h>

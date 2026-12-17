@@ -1,0 +1,94 @@
+#!/usr/bin/env bash
+# Behaviour tests for the WasmBox unikernel: builds the test modules, then boots each one
+# through run.sh (the `make m1-run` path) and checks its output and exit status.
+#
+# Usage: unikernel/tests/run-tests.sh      (after: unikernel/build.sh product tight)
+#   Accel and timeouts as for run.sh (kvm when /dev/kvm is usable, else tcg).
+# Exit 0 only if every test passes. Logs: $WASMBOX_WORK/out/tests/*.log
+set -euo pipefail
+
+here="$(cd "$(dirname "$0")/.." && pwd)"
+work="${WASMBOX_WORK:-${XDG_CACHE_HOME:-$HOME/.cache}/wasmbox/unikernel}"
+out="$work/out"
+t="$out/tests"
+for v in product tight; do
+  [[ -f "$out/$v/wasmbox_qemu-arm64" ]] || { echo "missing $v kernel: run unikernel/build.sh product tight" >&2; exit 2; }
+done
+
+if [[ "${SKIP_MODULE_BUILD:-0}" != 1 ]]; then
+  # Test modules, built in the build image. oob_wrap must keep its dynamic base: if clang
+  # folded the address, the test would no longer test the 32-bit wrap.
+  image="wasmbox-unikernel:$(git -C "$here" hash-object Dockerfile | cut -c1-12)"
+  docker image inspect "$image" >/dev/null 2>&1 || docker build -q -t "$image" "$here" >/dev/null
+  mkdir -p "$t"
+  docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp -v "$here":/u:ro -v "$t":/t "$image" bash -c '
+    set -euo pipefail
+    rm -rf /t/rootfs && mkdir -p /t/rootfs/dev /t/rootfs/tmp
+    "$WASI_SDK/bin/clang" --target=wasm32-wasip1 -O2 -o /t/rootfs/hello.wasm /u/examples/hello.c
+    for m in exit3 exit256 nonl forge oob oob_edge oob_wrap recurse grow random escape wasi_escape loop; do
+      "$WASI_SDK/bin/clang" --target=wasm32-wasip1 -O1 -o "/t/rootfs/$m.wasm" "/u/tests/$m.c"
+    done
+    "$WASI_SDK/bin/llvm-objdump" -d /t/rootfs/oob_wrap.wasm > /t/oob_wrap.dis
+    awk "/^[0-9a-f]+ <__original_main>:/ { inmain = 1; next } /^[0-9a-f]+ </ { inmain = 0 }
+      inmain && /i32\\.store8[[:space:]]+32\$/ && prev ~ /i32\\.const[[:space:]]+1\$/ && prev2 ~ /local\\.get/ { found = 1 }
+      inmain { prev2 = prev; prev = \$0 } END { exit !found }" /t/oob_wrap.dis ||
+      { echo "oob_wrap.wasm: expected i32.store8 32 on a dynamic base (did clang fold it?)" >&2; exit 1; }
+    (cd /t/rootfs && find . -mindepth 1 | sort | cpio -o -H newc --quiet) > /t/tests.cpio
+  '
+fi
+[[ -f "$t/tests.cpio" ]] || { echo "missing $t/tests.cpio (built unless SKIP_MODULE_BUILD=1)" >&2; exit 2; }
+
+fail=0
+limit=() # extra run.sh options for the next expect
+# expect <variant> <module> <exit status> <regex that must appear>...
+#   "@" in a regex stands for "wamr[TAG]", this run's random tag: only main.c knows it, so the
+#   module can't print a matching line itself.
+expect() {
+  local v="$1" m="$2" want="$3" rc=0 got re ok=1 tag pfx
+  shift 3
+  tag="$(od -An -N8 -tx1 /dev/urandom | tr -d ' \n')"
+  pfx='wamr\['"$tag"'\]' # a variable: bash would drop backslashes typed in the replacement
+  got="$(WASMBOX_TAG="$tag" "$here/run.sh" ${limit[@]+"${limit[@]}"} -k "$out/$v/wasmbox_qemu-arm64" \
+    -i "$t/tests.cpio" -l "$t/$v-$m.log" "/$m.wasm" 2>&1)" || rc=$?
+  limit=()
+  if [[ "$rc" != "$want" ]]; then echo "  exit status $rc, expected $want"; ok=0; fi
+  for re in "$@" '^@: native stack [0-9]+ KiB below sp$'; do
+    re="${re//@/$pfx}"
+    grep -qE "$re" <<<"$got" || { echo "  missing: $re"; ok=0; }
+  done
+  if grep -qE 'CRIT|OPENED|PREOPEN|NOT TRAPPED|FAILED' <<<"$got"; then
+    echo "  forbidden output found"
+    ok=0
+  fi
+  if ((ok)); then
+    echo "PASS $v $m"
+  else
+    echo "FAIL $v $m"
+    fail=1
+    tail -12 <<<"$got" | sed 's/^/  | /'
+  fi
+}
+# run.sh exits with the module's status, or 125 when WAMR reports an exception.
+expect product hello 0 '^hello from wasm$' '^@: /hello.wasm exited with 0$'
+expect product exit3 3 '^@: /exit3.wasm exited with 3$'
+expect product exit256 125 '^@: /exit256.wasm exited with 256$'
+expect product nonl 3 '^@: /nonl.wasm exited with 3$'
+# A module printing fake result lines, then trapping: the trap wins.
+expect product forge 125 '^@: Exception: unreachable$'
+expect product oob 125 '^@: Exception: out of bounds memory access$'
+expect product oob_edge 125 '^@: Exception: out of bounds memory access$'
+expect product oob_wrap 125 '^@: Exception: out of bounds memory access$'
+expect product recurse 125 '^@: Exception: wasm operand stack overflow$'
+expect product grow 0 'grow: first grow\(1\) ok' 'grow: refused after [1-9][0-9]* more pages' \
+  '^@: /grow.wasm exited with 0$'
+expect product random 0 '^random: ok$'
+expect product escape 0 'open /hello.wasm: No such file' 'open /: No such file' \
+  'open /dev/null: No such file' 'open \.\./hello.wasm: No such file'
+expect product wasi_escape 0 'no preopen, every path_open refused'
+# No CPU bound inside the guest: run.sh's timeout must stop the module (124).
+limit=(-t 20)
+expect product loop 124 '^loop: start$'
+# Mutation build: WAMR is told the native stack ends 2 KiB below; its check must fire.
+expect tight hello 125 '^@: Exception: native stack overflow$'
+if ((fail)); then echo "run-tests: FAILED" >&2; else echo "run-tests: all passed"; fi
+exit "$fail"
