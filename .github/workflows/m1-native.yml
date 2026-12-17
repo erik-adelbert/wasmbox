@@ -1,0 +1,82 @@
+name: m1-native
+
+# M1 spike (#13): build the native WAMR unikernel and boot its test modules, first under
+# QEMU TCG on a GitHub arm64 runner, then under KVM on the Pi. Research code: not a required
+# check. Moves to `make m1-build`/`m1-run` with #15.
+on:
+  pull_request:
+    paths:
+      - design/research/m1-spike/native/**
+      - design/research/m1-spike/*.patch
+      - .github/workflows/m1-native.yml
+  push:
+    branches: [main]
+    paths:
+      - design/research/m1-spike/native/**
+      - design/research/m1-spike/*.patch
+      - .github/workflows/m1-native.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: m1-native-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  # Builds both kernels and runs the 11 boot tests under TCG (native.sh exits 0 only if all pass).
+  build:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build and boot under TCG
+        run: design/research/m1-spike/native/native.sh "$RUNNER_TEMP/m1"
+      - name: Upload kernels and test modules
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: m1-native
+          retention-days: 14
+          if-no-files-found: error
+          path: |
+            ${{ runner.temp }}/m1/rootfs.cpio
+            ${{ runner.temp }}/m1/versions.txt
+            ${{ runner.temp }}/m1/build/wasmbox_qemu-arm64
+            ${{ runner.temp }}/m1/build-tight/wasmbox_qemu-arm64
+            ${{ runner.temp }}/m1/boot-*.log.txt
+
+  # Same image, same expectations, under real KVM on the Pi 4 (GICv2, Cortex-A72).
+  # Only trusted code, as for kvm-smoke: pushes, manual runs, same-repo PRs.
+  kvm:
+    needs: build
+    if: >-
+      vars.KVM_RUNNER == 'true' &&
+      (github.event_name != 'pull_request' ||
+       github.event.pull_request.head.repo.full_name == github.repository)
+    runs-on: [self-hosted, linux, arm64, kvm]
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check QEMU on the runner
+        run: |
+          command -v qemu-system-aarch64 >/dev/null ||
+            { echo "::error::qemu-system-aarch64 missing on the runner (design/erika.md)"; exit 1; }
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: m1-native
+          path: ${{ runner.temp }}/m1
+      - name: Boot under KVM
+        run: design/research/m1-spike/native/boot-tests.sh "$RUNNER_TEMP/m1" kvm
+      - name: Upload KVM boot logs
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: m1-native-kvm-logs
+          retention-days: 14
+          path: ${{ runner.temp }}/m1/boot-*.log.txt

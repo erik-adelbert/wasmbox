@@ -41,8 +41,8 @@ TCG, `-cpu cortex-a72`:
    - #9 the bash guard blocks commands that only *mention* protected actions;
    - #10 move off the deprecated `vulnerability_alerts` argument;
    - #11 run `pi-check` inside `kvm-smoke`.
-2. M1: boot the native image on the Pi under KVM (needs a CI job: `.github/` is a `harness`
-   change), the execution-mode ADR (#14), then `make m1-build`/`m1-run` (#15) and the
+2. M1: boot the native image on the Pi under KVM: workflow `m1-native` (harness PR, waiting for
+   Erika's signature and QEMU on the Pi), the execution-mode ADR (#14), then `make m1-build`/`m1-run` (#15) and the
    measurements (#16, #17). ADR 0002 (approach) is proposed.
 
 ## Known facts / gotchas

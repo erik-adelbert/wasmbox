@@ -7,7 +7,7 @@
 # The musl source is fetched on the host (www.musl-libc.org, approved for this sandbox) and
 # checked against its sha256; everything else runs in the pinned Debian image.
 # Network: www.musl-libc.org, Docker Hub (image pull, unless cached), deb.debian.org, github.com.
-# Exit 0 only if every test module behaves as expected (see the table at the end).
+# Exit 0 only if every test module behaves as expected (boot-tests.sh).
 # arm64 hosts only (the WASI SDK and the QEMU invocation assume it).
 set -euo pipefail
 
@@ -131,35 +131,4 @@ awk '/^[0-9a-f]+ <__original_main>:/ { inmain = 1; next } /^[0-9a-f]+ </ { inmai
 (cd rootfs && find . -mindepth 1 | sort | cpio -o -H newc --quiet) > rootfs.cpio
 
 log "boot each module under QEMU TCG, -cpu cortex-a72"
-fail=0
-expect() { # expect <kernel build> <module> <regex that must appear>...
-  local kb="$1" k="$W/$1/wasmbox_qemu-arm64" m="$2" log="$W/boot-$1-$2.log" rc=0; shift 2
-  # The first word of the command line is argv[0] and is never parsed as a parameter.
-  timeout 300 qemu-system-aarch64 -machine virt -cpu cortex-a72 -m 256M -nographic -no-reboot \
-    -nic none -kernel "$k" -initrd "$W/rootfs.cpio" \
-    -append "wasmbox vfs.fstab=[ \"none:/:ramfs\" \"initrd0:/:extract\" \"none:/dev:devfs\" ] -- /$m.wasm" \
-    > "$log" 2>&1 || rc=$?
-  tr -d '\000\r' < "$log" > "$log.txt"
-  local ok=1 re
-  # The guest must shut QEMU down itself: a hang (124) or a QEMU error fails the test.
-  if ((rc != 0)); then echo "  qemu exit status $rc"; ok=0; fi
-  for re in "$@" 'wamr: native stack [0-9]+ KiB below sp'; do
-    grep -qE "$re" "$log.txt" || { echo "  missing: $re"; ok=0; }
-  done
-  if grep -qE 'CRIT|OPENED|NOT TRAPPED' "$log.txt"; then echo "  forbidden output found"; ok=0; fi
-  if ((ok)); then echo "PASS $kb $m"; else echo "FAIL $kb $m"; fail=1; sed 's/^/  | /' "$log.txt" | tail -12; fi
-}
-expect build hello '^hello from wasm$' 'exited with 0$'
-expect build exit3 'exited with 3$'
-expect build oob 'Exception: out of bounds memory access'
-expect build oob_edge 'Exception: out of bounds memory access'
-expect build oob_wrap 'Exception: out of bounds memory access'
-expect build recurse 'Exception: wasm operand stack overflow'
-expect build grow 'grow: first grow\(1\) ok' 'grow: refused after [1-9][0-9]* more pages' 'exited with 0$'
-expect build random '^random: ok$' 'exited with 0$'
-expect build escape 'open /hello.wasm: No such file' 'open /: No such file' 'open /dev/null: No such file' \
-  'open \.\./hello.wasm: No such file'
-expect build wasi_escape 'no preopen, every path_open refused' 'exited with 0$'
-expect build-tight hello 'Exception: native stack overflow'
-if ((fail)); then echo "native.sh: FAILED" >&2; else echo "native.sh: all tests passed"; fi
-exit "$fail"
+exec /n/boot-tests.sh "$W" tcg
