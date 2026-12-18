@@ -554,8 +554,8 @@ class Pool:
             self.tick()
 
     def tick_interval(self):
-        # Spawning slots, and killed ones not yet reaped: their end is seen at once.
-        if any(s.state == "spawned" or (s.killed and s.state != "dead") for s in self.slots):
+        # Spawning slots, and the slots refill() holds for: their end is seen at once.
+        if any(s.state == "spawned" for s in self.slots) or self.holding(time.monotonic()):
             return 0.005
         if any(s.state == "running" for s in self.slots):
             return 0.02
@@ -576,6 +576,17 @@ class Pool:
             if s.state in ("spawned", "paused") and s.kernel_sha256 != self.kernel_sha256:
                 self.kill_proc(s)
 
+    def holding(self, now):
+        """Spawning a slot holds this loop (tens of ms on the Pi). Not while a slot just handed
+        out waits for its client's go (TAKEN_HOLD at most), nor before a killed slot is reaped
+        and gone (KILLED_HOLD at most): the go, and the end of a slot, come first. Never with
+        no paused slot left: then the next take needs one."""
+        if not any(s.state == "paused" and not s.killed for s in self.slots):
+            return False
+        return any((s.state == "taken" and not s.killed and now - s.taken_at < TAKEN_HOLD) or
+                   (s.killed and s.state != "dead" and now - s.killed_at < KILLED_HOLD)
+                   for s in self.slots)
+
     def refill(self):
         now = time.monotonic()
         if now >= self.next_kernel_check:
@@ -585,12 +596,7 @@ class Pool:
             except OSError as e:
                 self.log("kernel: %s" % e)
                 self.next_spawn = now + SPAWN_BACKOFF
-        # Spawning a slot holds this loop (tens of ms on the Pi). Not while a slot just handed
-        # out waits for its client's go (TAKEN_HOLD at most), nor before a killed slot is
-        # reaped and gone (KILLED_HOLD at most): the go, and the end of a slot, come first.
-        if any((s.state == "taken" and not s.killed and now - s.taken_at < TAKEN_HOLD) or
-               (s.killed and s.state != "dead" and now - s.killed_at < KILLED_HOLD)
-               for s in self.slots):
+        if self.holding(now):
             return
         live = [s for s in self.slots if s.state != "dead" and not s.killed]
         while sum(s.state in ("spawned", "paused") for s in live) < self.size and \
