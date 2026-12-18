@@ -202,6 +202,33 @@ Full instructions: [`design/pi-setup.md`](pi-setup.md) (Ubuntu Server 24.04, KVM
   doesn't boot, or runs only through a path we can't confirm, the PR says so with the evidence,
   and the comparison is reported without it.
 
+## 6d. Pi runner: a delegated cgroup for the guest pool (#44)
+
+The pool puts each slot's QEMU in its own cgroup: a memory limit, so a guest that blows up
+takes down only its slot, never the pool or the other slots (ADR 0006). An unprivileged pool
+needs a cgroup delegated to it. The runner's service sandbox had `ProtectControlGroups=yes`
+(cgroupfs read-only) and no delegation. The `harness` PR for this changes `harden.sh`:
+- **`Delegate=cpu memory pids`, `DelegateSubgroup=runner`:** systemd gives the runner its own
+  service cgroup; the runner starts in its `runner` leaf, and a job makes the pool's cgroup
+  beside it. The service's caps (6G, 3.5 cores, 1024 tasks) stay above everything.
+- **`ProtectControlGroups=no`:** needed to write to the delegated cgroup. The runner still
+  can't write any cgroup it doesn't own; `pi-check` now checks both.
+
+Tested before asking: Ubuntu 24.04's systemd 255 in a container, the same drop-in, and
+`test_pool` run as that service with QEMU 8.2: 33/33, cgroup checks required.
+
+- [ ] **Before** that PR merges (or the `kvm` job goes red), on the Pi as your admin user, with
+  the PR's `harden.sh` and `pi-check.sh` (from the Mac, `git show` them from its branch):
+  ```bash
+  sudo ./harden.sh <ADMIN_IP> <ROUTER_IP>       # values from infra/pi/site.env
+  sudo install -m 0755 pi-check.sh /usr/local/bin/pi-check
+  sudo pi-check admin | tail -1                 # expect 0 failed
+  systemctl show 'actions.runner.*' -p Delegate -p DelegateSubgroup -p ProtectControlGroups
+  ```
+  Expected: `Delegate=yes`, `DelegateSubgroup=runner`, `ProtectControlGroups=no`. No reboot
+  needed: `harden.sh` restarts the runner. Then re-run the PR's checks; `ci`'s pi-check job
+  checks the delegation from inside a job.
+
 ## 7. Your recurring role
 
 - Sign PRs labeled `harness`. Claude pushes them with a stale `harness.lock` (the hooks only warn),

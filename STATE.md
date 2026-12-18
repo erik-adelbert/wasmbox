@@ -77,8 +77,11 @@ TCG, `-cpu cortex-a72`:
    the whole slot; pids.max; the pool's leaf outweighs the slots for CPU; cgroup.kill), in a
    cgroup v2 delegated to the pool (`--cgroup DIR`; `--cgroup none` opts out). The limits hold
    against the guest, not against an escaped QEMU (same uid). The Pi's runner unit has
-   ProtectControlGroups=yes and no delegation: a `harness` PR (harden.sh, pi-check.sh, the kvm
-   job) delegates the service cgroup, and the kvm job then requires the cgroup checks. Then
+   ProtectControlGroups=yes and no delegation: the `harness` PR ci/44-pi-pool-cgroup (harden.sh:
+   Delegate=cpu memory pids, DelegateSubgroup=runner, ProtectControlGroups=no; pi-check checks
+   the delegation and that the rest of the tree stays read-only; the kvm job makes the pool's
+   cgroup and requires the cgroup checks) waits for Erika (erika.md 6d: re-run harden.sh first).
+   Tested on systemd 255 with the same drop-in, test_pool as the service: 33/33. Then
    the `harness` PR with tests/security/pool
    (isolation across slots, `random_get` per run), then pooled against cold on the Pi.
    #45 (baselines) is unblocked: rootless Podman works for the Pi's runner (2026-12-18:

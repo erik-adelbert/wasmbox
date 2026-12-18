@@ -160,13 +160,19 @@ DeviceAllow=/dev/kvm rw
 ProtectKernelTunables=yes
 ProtectKernelModules=yes
 ProtectKernelLogs=yes
-ProtectControlGroups=yes
 ProtectClock=yes
 ProtectHostname=yes
 # Resources: a runaway job can't take the Pi down (8 GB / 4 cores)
 MemoryMax=6G
 CPUQuota=350%
 TasksMax=1024
+# cgroups: the service's own cgroup is delegated to the runner, which then starts in its
+# "runner" leaf; jobs make sibling cgroups (the guest pool's slots, ADR 0006) under the caps
+# above. cgroupfs must be writable for that (ProtectControlGroups=no); the runner can still
+# write only the cgroups systemd gave it (pi-check: "the rest of the cgroup tree").
+ProtectControlGroups=no
+Delegate=cpu memory pids
+DelegateSubgroup=runner
 EOF
   systemctl daemon-reload
   systemctl restart "$unit"

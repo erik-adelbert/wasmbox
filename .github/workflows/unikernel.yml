@@ -106,6 +106,22 @@ jobs:
         run: |
           make m1-run | tee "$RUNNER_TEMP/m1-run.txt"
           grep -qx 'run.sh: ok (kvm)' "$RUNNER_TEMP/m1-run.txt"
+      # The guest pool's slots each get a cgroup (ADR 0006), in a sibling of the job's own
+      # cgroup under the runner's delegated service cgroup (infra/pi/harden.sh): its caps still
+      # apply. test_pool then fails rather than skip its cgroup checks.
+      - name: A delegated cgroup for the guest pool
+        run: |
+          own="$(sed -n 's/^0:://p' /proc/self/cgroup)"
+          svc="/sys/fs/cgroup${own%/*}"
+          if [[ "${own##*/}" != runner || ! -w "$svc/cgroup.subtree_control" ]]; then
+            echo "::error::the runner's service cgroup is not delegated to it (design/erika.md 6d)"
+            exit 1
+          fi
+          grep -qw memory "$svc/cgroup.subtree_control" ||
+            echo "+cpu +memory +pids" > "$svc/cgroup.subtree_control"
+          mkdir -p "$svc/wasmbox-pool"
+          echo "WASMBOX_POOL_CGROUP=$svc/wasmbox-pool" >> "$GITHUB_ENV"
+          echo "WASMBOX_POOL_REQUIRE_CGROUP=1" >> "$GITHUB_ENV"
       - name: Behaviour tests (KVM)
         run: SKIP_MODULE_BUILD=1 unikernel/tests/run-tests.sh
       - name: W^X security tests (KVM)

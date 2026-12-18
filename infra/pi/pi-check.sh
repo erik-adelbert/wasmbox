@@ -23,7 +23,15 @@ refuse() { # refuse "description" command...  (passes if the command FAILS)
   else printf '  ok    %s\n' "$1"; pass=$((pass+1)); fi
 }
 tcp() { timeout 3 bash -c "</dev/tcp/$1/$2"; }
-mem_capped() { ! grep -qx max "/sys/fs/cgroup$(cut -d: -f3 /proc/self/cgroup)/memory.max"; }
+# The runner's service cgroup: the job runs in its "runner" leaf (harden.sh: DelegateSubgroup).
+svc_cg() { local own; own="$(sed -n 's/^0:://p' /proc/self/cgroup)"
+  [[ "${own##*/}" == runner ]] && echo "/sys/fs/cgroup${own%/*}"; }
+mem_capped() { local d; d="$(svc_cg)" || d="/sys/fs/cgroup$(sed -n 's/^0:://p' /proc/self/cgroup)"
+  ! grep -qx max "$d/memory.max"; }
+cg_delegated() { local d; d="$(svc_cg)" && [[ -w "$d/cgroup.subtree_control" ]] &&
+  for c in cpu memory pids; do grep -qw "$c" "$d/cgroup.controllers" || return 1; done; }
+cg_rest_writable() { local d; d="$(svc_cg)" && d="${d%/*}" &&
+  { [[ -w "$d/cgroup.procs" ]] || [[ -w /sys/fs/cgroup/cgroup.procs ]] || [[ -w "$d/cgroup.subtree_control" ]]; }; }
 bpf_off() { [[ "$(cat /proc/sys/kernel/unprivileged_bpf_disabled)" != 0 ]]; }
 sysctl_is() { [[ "$(cat "/proc/sys/${1//.//}" 2>/dev/null)" == "$2" ]]; }
 ipv6_off_everywhere() { # every interface and the default for new ones, not only "all"
@@ -51,6 +59,8 @@ if [[ "${1:-}" != admin ]]; then
   refuse "/etc is not writable"                        touch /etc/.wasmbox-probe
   refuse "other home directories are invisible"        bash -c 'ls /home | grep -vxq runner'
   check  "memory is capped by the service cgroup"      mem_capped
+  check  "the service cgroup is delegated (cpu memory pids)" cg_delegated
+  refuse "the rest of the cgroup tree is not writable" cg_rest_writable
   fi
 fi
 
