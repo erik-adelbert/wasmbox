@@ -9,6 +9,10 @@ clock): the first console byte, the guest's "main at" line (and the guest's own 
 -B 1), the module's exit line, and QEMU's exit. "qemu-alone" times QEMU itself: the same
 machine with no guest running (-S), to its reply to qmp_capabilities, then quit.
 
+"cli" is the whole product path, run by run: `wasmbox run hello.wasm` cold, and the same through
+a `wasmbox pool` (ADR 0006), taking turns; with what a paused slot holds in memory and how fast
+the pool refills.
+
 Needs qemu-system-aarch64 on the host and KVM for numbers worth publishing (CLAUDE.md);
 --allow-tcg is for checking the script, and its numbers are not to be committed.
 Usage: bench/m2_coldstart.py [--runs 15] [--warmup 2] [--out FILE] [--allow-tcg]
@@ -75,6 +79,19 @@ METHOD = {
               "long (colder caches). Guest RAM is sized for hello, as base's; a real slot is "
               "sized before it knows the module, usually larger (see ram-1G). The console is "
               "read from after cont's reply, so first and main can lag by under 1 ms.",
+    "cli": "The product path end to end. A `wasmbox pool --size 2` runs beside the bench, in its "
+           "own cgroup when the runner delegates one (pool_cgroup). Each round, in a shuffled "
+           "order: `wasmbox run --json hello.wasm` (cold) and the same with --pool (pooled); "
+           "t_cli_ms is the CLI process from spawn to exit, so it includes Python's start "
+           "(both alike), and seconds is the run as the JSON reports it (cold: QEMU's spawn "
+           "to its exit; pooled: from go). Before each run the bench waits until the pool is "
+           "full. refill_ms: once per round, every paused slot is taken at once (then "
+           "dropped), and the time until the pool reports --size paused slots again: the "
+           "replacements' spawn to their QMP-ready pause, side by side. A pooled "
+           "run that went cold anyway counts in pooled_fallbacks and fails the bench. "
+           "paused_rss_kib: each paused QEMU's VmRSS, sampled once the pool is full; "
+           "paused_cgroup_kib: each slot cgroup's memory.current (page cache it touched "
+           "included). slot_age_ms: how long the slot a pooled run got had waited paused.",
     "qemu-alone": "The base machine and devices with -S (no guest code runs) and -qmp stdio. "
                   "t_first_ms is the QMP greeting, which QEMU sends before it builds the board; "
                   "t_main_ms is the reply to qmp_capabilities, which comes from the main loop, "
@@ -322,6 +339,172 @@ def run_once(cmd, tmp, out_size, qmp=False, timeout=60, paused=None):
             "t_ready_ms": t_ready}
 
 
+def bench_cgroup():
+    """A cgroup for the pool beside the job's, as the kvm job makes one (design/erika.md 6d):
+    when this process runs in a delegated service cgroup's "runner" leaf. Else None."""
+    try:
+        with open("/proc/self/cgroup") as f:
+            own = next(line[3:].strip() for line in f if line.startswith("0::"))
+    except (OSError, StopIteration):
+        return None
+    svc = "/sys/fs/cgroup" + os.path.dirname(own)
+    if os.path.basename(own) != "runner" or not os.access(
+            os.path.join(svc, "cgroup.subtree_control"), os.W_OK):
+        return None
+    try:
+        with open(os.path.join(svc, "cgroup.subtree_control"), "w") as f:
+            f.write("+cpu +memory +pids")
+        d = os.path.join(svc, "wasmbox-bench-%d" % os.getpid())
+        os.mkdir(d)  # the runner's job-cleanup.sh removes it
+        return d
+    except OSError:
+        return None
+
+
+def cli_bench(accel, runs, warmup, rng, tmp):
+    """The "cli" section: `wasmbox run` cold against pooled, end to end (METHOD["cli"])."""
+    cli = os.path.join(ROOT, "unikernel", "host", "wasmbox")
+    hello_ = os.path.join(os.environ.get("WASMBOX_WORK") or os.path.join(
+        os.environ.get("XDG_CACHE_HOME") or os.path.expanduser("~/.cache"), "wasmbox",
+        "unikernel"), "out", "hello.wasm")
+    pdir = os.path.join(tmp, "pool")
+    sock = os.path.join(pdir, "pool.sock")
+    cg = bench_cgroup()
+    size = 2
+    log = open(os.path.join(tmp, "pool.log"), "wb")
+    pool = subprocess.Popen([sys.executable, cli, "pool", "--dir", pdir, "--size", str(size),
+                             "--accel", accel, "--cgroup", cg or "none"],
+                            stdout=subprocess.DEVNULL, stderr=log)
+
+    def status():
+        c = wasmbox.wbpool.PoolClient(sock)
+        try:
+            return c.status()
+        finally:
+            c.close()
+
+    def full(timeout=120):
+        end = time.monotonic() + timeout
+        while time.monotonic() < end:
+            try:
+                if status().get("paused", 0) >= size:
+                    return True
+            except OSError:
+                pass
+            if pool.poll() is not None:
+                break
+            time.sleep(0.005)
+        log.flush()
+        with open(os.path.join(tmp, "pool.log"), "rb") as f:
+            m1.die("the pool never filled: %s" % f.read()[-1500:].decode("utf-8", "replace"))
+
+    def paused_memory():
+        rss, cgm = [], []
+        for n in os.listdir(pdir):
+            if not n.startswith("slot-"):
+                continue
+            for p in os.listdir("/proc"):
+                if not p.isdigit():
+                    continue
+                try:
+                    with open("/proc/%s/cmdline" % p, "rb") as f:
+                        if os.path.join(pdir, n).encode() not in f.read():
+                            continue
+                    with open("/proc/%s/status" % p) as f:
+                        rss += [int(line.split()[1]) for line in f if line.startswith("VmRSS:")]
+                except OSError:
+                    pass
+            if cg:
+                try:
+                    with open(os.path.join(cg, n, "memory.current")) as f:
+                        cgm.append(int(f.read()) >> 10)
+                except OSError:
+                    pass
+        return rss, cgm
+
+    def one(pooled):
+        j = os.path.join(tmp, "cli.json")
+        if os.path.exists(j):
+            os.remove(j)
+        cmd = [sys.executable, cli, "run", "--json", j, "--accel", accel]
+        if pooled:
+            cmd += ["--pool", sock]
+        t0 = time.monotonic()
+        p = subprocess.run(cmd + [hello_], capture_output=True, timeout=120)
+        t_cli = (time.monotonic() - t0) * 1000
+        with open(j) as f:
+            res = json.load(f)
+        if res.get("status") != "exit" or res.get("code") != 0 or \
+                p.stdout != b"hello from wasm\n":
+            m1.die("cli run failed: %s %s" % (res, p.stderr[-500:]))
+        return t_cli, res
+
+    samples = {"cold": [], "pooled": []}
+    refill, ages, rss, cgm, fallbacks = [], [], [], [], 0
+    try:
+        full()
+        for rnd in range(warmup + runs):
+            order = ["cold", "pooled"]
+            rng.shuffle(order)
+            for n in order:
+                full()
+                if rnd >= warmup and n == "pooled":
+                    a, b = paused_memory()
+                    rss += a
+                    cgm += b
+                t_cli, res = one(n == "pooled")
+                if n == "pooled":
+                    if res.get("path") != "pooled":
+                        fallbacks += 1
+                    elif rnd >= warmup:
+                        ages.append(res["slot_age_ms"])
+                if rnd >= warmup:
+                    samples[n].append({"t_cli_ms": round(t_cli, 2),
+                                       "seconds": res.get("seconds"), "path": res.get("path")})
+            # Refill: every paused slot taken at once (and dropped: the pool kills them); the
+            # time until the pool is full again is its replacements' spawn to paused.
+            full()
+            takers = [wasmbox.wbpool.PoolClient(sock) for _ in range(size)]
+            t0 = time.monotonic()
+            for c in takers:
+                got, why = c.take({"memory": 1 << 16})
+                if got is None:
+                    m1.die("refill: take failed: %s" % why)
+                os.close(got[1])
+                os.close(got[2])
+            full()
+            if rnd >= warmup:
+                refill.append((time.monotonic() - t0) * 1000)
+            for c in takers:
+                c.close()
+    finally:
+        pool.send_signal(2)
+        try:
+            pool.wait(60)
+        except subprocess.TimeoutExpired:
+            pool.kill()
+        log.close()
+    if fallbacks:
+        m1.die("%d pooled runs went cold: the comparison would be wrong" % fallbacks)
+    out = {"pool_size": size, "pool_cgroup": cg is not None, "pooled_fallbacks": fallbacks}
+    for n, xs in samples.items():
+        out[n] = {"runs": xs, "t_cli_ms": m1.stats([x["t_cli_ms"] for x in xs]),
+                  "seconds_ms": m1.stats([x["seconds"] * 1000 for x in xs])}
+    out["refill_ms"] = m1.stats(refill)
+    out["slot_age_ms"] = m1.stats(ages)
+    out["paused_rss_kib"] = m1.stats(rss)
+    if cgm:
+        out["paused_cgroup_kib"] = m1.stats(cgm)
+    print("bench: cli  cold %7.1f ms  pooled %7.1f ms (CLI, medians); runs %.1f / %.1f ms; "
+          "refill %.1f ms; paused RSS %d KiB%s" % (
+              out["cold"]["t_cli_ms"]["median"], out["pooled"]["t_cli_ms"]["median"],
+              out["cold"]["seconds_ms"]["median"], out["pooled"]["seconds_ms"]["median"],
+              out["refill_ms"]["median"], out["paused_rss_kib"]["median"],
+              ", cgroup %d KiB" % out["paused_cgroup_kib"]["median"] if cgm else ""),
+          file=sys.stderr)
+    return out
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--runs", type=int, default=15)
@@ -439,6 +622,7 @@ def main():
                 if "t_ready_ms" in res else ""), file=sys.stderr)
         sizes = {"product": os.path.getsize(product),
                  "image-16M": os.path.getsize(padded)}
+        cli_result = cli_bench(accel, a.runs, a.warmup, rng, tmp)
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
 
@@ -465,6 +649,7 @@ def main():
         "seed": seed,
         "method": METHOD,
         "variants": results,
+        "cli": cli_result,
     })
     path = a.out or os.path.join(
         ROOT, "bench", "results",
