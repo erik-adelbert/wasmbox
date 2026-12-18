@@ -33,7 +33,7 @@ METHOD = {
     "module": "tests/mem_limit.c: grows linear memory to exactly the limit, checks one more page "
               "is refused, then makes WAMR attempt host allocations larger than guest RAM "
               "(they fail cleanly).",
-    "rss": "QEMU's peak resident set (getrusage RUSAGE_CHILDREN, KiB), from wasmbox run --json "
+    "rss": "QEMU's peak resident set (its own rusage from wait4, KiB), from wasmbox run --json "
            "qemu_peak_rss_kib: guest RAM the guest touched, plus QEMU itself.",
     "guest_ram": "wasmbox sizes guest RAM as 32 MiB + 2 x limit + 1.5 x module + 17 x code "
                  "section (unikernel/host/wasmbox GUEST_RAM_*).",

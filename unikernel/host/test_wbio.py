@@ -504,5 +504,44 @@ class Tree(unittest.TestCase):
             wbio.check_tree(bytes(t) + b"\0\0\0\0")
 
 
+class Reap(unittest.TestCase):
+    """wasmbox's reap(): each QEMU's own rusage (wait4), not the sum of every child reaped so
+    far, which a long-lived pool would report for every run (ADR 0006)."""
+
+    @classmethod
+    def setUpClass(cls):
+        import importlib.machinery
+        import importlib.util
+        path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "wasmbox")
+        loader = importlib.machinery.SourceFileLoader("wasmbox_cli", path)
+        spec = importlib.util.spec_from_loader("wasmbox_cli", loader)
+        cls.wb = importlib.util.module_from_spec(spec)
+        loader.exec_module(cls.wb)
+
+    def child(self, code):
+        import subprocess
+        return subprocess.Popen([sys.executable, "-c", code])
+
+    def test_each_child_its_own_cpu_time(self):
+        burn = "import time\nt = time.process_time()\nwhile time.process_time() - t < 0.4: pass"
+        big = self.child(burn)
+        self.wb.reap(big, True)
+        small = self.child("pass")
+        ru = self.wb.reap(small, True)
+        self.assertEqual(small.returncode, 0)
+        self.assertLess(ru.ru_utime + ru.ru_stime, 0.3, "the earlier child's CPU time leaked")
+        self.assertGreaterEqual(big.rusage.ru_utime + big.rusage.ru_stime, 0.3)
+
+    def test_not_blocking_and_signals(self):
+        import signal
+        p = self.child("import time; time.sleep(30)")
+        self.assertIsNone(self.wb.reap(p, False))
+        self.assertIsNone(p.returncode)
+        os.kill(p.pid, signal.SIGKILL)
+        self.assertIsNotNone(self.wb.reap(p, True))
+        self.assertEqual(p.returncode, -signal.SIGKILL)
+        self.assertIs(self.wb.reap(p, True), p.rusage)  # reaped once; asking again is safe
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=1)
