@@ -34,9 +34,25 @@ cmake --build "$bld" -j "$(nproc)" > "$work/bench/iwasm-build.log" 2>&1 ||
   { echo "build failed, see $work/bench/iwasm-build.log" >&2; exit 1; }
 mkdir -p "$out"
 cp "$bld/iwasm" "$out/iwasm"
+# #94: the same iwasm at the unikernel's -O2, then also tuned for the Pi's core as the unikernel
+# is (CONFIG_MCPU_ARM64_CORTEX_A72): bench/m2_cpu.py runs cpu_work under each, to tell which of
+# the builds' differences makes WasmBox's WAMR faster than iwasm.
+variants=("O2:-O2 -DNDEBUG" "O2-a72:-O2 -mcpu=cortex-a72 -DNDEBUG")
+for v in "${variants[@]}"; do
+  name="${v%%:*}"
+  rm -rf "$bld-$name"
+  # shellcheck disable=SC2086 # word splitting of the flag list is intended
+  cmake -S "$src/product-mini/platforms/linux" -B "$bld-$name" $WAMR_CMAKE_FLAGS \
+    "-DCMAKE_C_FLAGS_MINSIZEREL=${v#*:}" >> "$work/bench/iwasm-cmake.log" 2>&1 ||
+    { echo "cmake ($name) failed, see $work/bench/iwasm-cmake.log" >&2; exit 1; }
+  cmake --build "$bld-$name" -j "$(nproc)" >> "$work/bench/iwasm-build.log" 2>&1 ||
+    { echo "build ($name) failed, see $work/bench/iwasm-build.log" >&2; exit 1; }
+  cp "$bld-$name/iwasm" "$out/iwasm-$name"
+done
 {
   echo "wamr: $WAMR_COMMIT"
   echo "cmake flags: $(tr '\n' ' ' <<<"$WAMR_CMAKE_FLAGS")"
+  for v in "${variants[@]}"; do echo "iwasm-${v%%:*}: the same, C flags ${v#*:}"; done
   echo "cc: $(cc --version | head -1)"
   echo "cmake: $(cmake --version | head -1)"
   echo "libc: $(ldd --version 2>&1 | head -1)"
