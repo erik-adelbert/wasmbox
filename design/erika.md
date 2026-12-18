@@ -175,7 +175,7 @@ Full instructions: [`design/pi-setup.md`](pi-setup.md) (Ubuntu Server 24.04, KVM
   ```bash
   sudo apt-get update && sudo apt-get install -y podman uidmap
   grep '^runner:' /etc/subuid /etc/subgid    # both must print a range
-  sudo loginctl enable-linger runner          # gives the runner /run/user/<uid> without a login
+  sudo loginctl enable-linger runner          # undone by 6d: harden.sh turns linger off
   sudo -iu runner env XDG_RUNTIME_DIR=/run/user/$(id -u runner) podman info --format 'rootless={{.Host.Security.Rootless}}'
   sudo -iu runner env XDG_RUNTIME_DIR=/run/user/$(id -u runner) podman unshare true && echo userns-ok
   ```
@@ -201,6 +201,55 @@ Full instructions: [`design/pi-setup.md`](pi-setup.md) (Ubuntu Server 24.04, KVM
 - **So:** the baseline records which GIC Firecracker created, as our bench does for QEMU. If it
   doesn't boot, or runs only through a path we can't confirm, the PR says so with the evidence,
   and the comparison is reported without it.
+
+## 6d. Pi runner: a delegated cgroup for the guest pool (#44); linger off
+
+The pool puts each slot's QEMU in its own cgroup: a memory limit, so a guest that blows up
+takes down only its slot, never the pool or the other slots (ADR 0006). An unprivileged pool
+needs a cgroup delegated to it; the runner's service had none, and cgroupfs read-only. The
+`harness` PR for this changes `harden.sh`:
+- **`Delegate=cpu memory pids`, `DelegateSubgroup=runner`:** systemd gives the runner its own
+  service cgroup; the runner starts in its `runner` leaf, and a job makes the pool's cgroup
+  beside it. The service's caps (6G, 3.5 cores, 1024 tasks) stay above everything, and a job
+  can make at most 256 cgroups.
+- **`ReadWritePaths=` that cgroup only:** `ProtectControlGroups=yes` stays, so the rest of
+  cgroupfs is read-only to the runner.
+- **Linger off, again** (it was turned on in 6c). A lingering user manager runs as the runner
+  but outside the service's sandbox and caps: it starts the units a job writes in
+  `~/.config/systemd/user` at every boot, and its bus starts any command
+  (`systemd-run --user`). Podman doesn't need it (below). `/run/user` is hidden from the
+  service too, and `pi-check` looks for a reachable bus, `/proc/PID/root` included.
+- **The runner restart kills what's left in its cgroup first** (`KillMode=process` leaves a
+  job's processes behind, and they would block the delegation). It ends a running job.
+- **`job-cleanup.sh`** removes the cgroups a job made, after killing what's in them.
+
+Tested before asking, in a container with Ubuntu 24.04's systemd 255 and the drop-in
+`harden.sh` writes: `pi-check`'s new checks pass (and the delegation ones fail on the old
+drop-in); as the service, the `kvm` job's new step and `test_pool` with QEMU 8.2: 33/33,
+cgroup checks required; `job-cleanup.sh` killed and removed the job's cgroup; the restart
+cleared processes the old layout left. Only the Pi itself is the real evidence: the PR's `ci`
+pi-check job.
+
+**Rootless Podman (#45), found on the way:** your 6c check passed outside the runner's
+sandbox. Inside it (same rig), `newuidmap` can't work (`NoNewPrivileges`, no capabilities), so
+there's no subuid range; with a single-uid mapping Podman builds an image, but can't run a
+container: it can't mount `/proc`, which `ProtectKernelTunables` covers with read-only mounts.
+#45 needs another way to run the container baseline; Claude will propose it there.
+
+- [ ] **Before** that PR merges (or the `kvm` job goes red), while the runner is idle (the
+  restart ends a running job), on the Pi as your admin user, with the PR's `harden.sh` and
+  `pi-check.sh` (from the Mac, `git show` them from its branch):
+  ```bash
+  sudo ./harden.sh <ADMIN_IP> <ROUTER_IP>       # values from infra/pi/site.env
+  sudo install -m 0755 pi-check.sh /usr/local/bin/pi-check
+  sudo pi-check admin | tail -1                 # expect 0 failed (checks linger is off)
+  systemctl show 'actions.runner.*' -p Delegate -p DelegateSubgroup -p DelegateControllers -p ProtectControlGroups
+  ```
+  Expected: no `WARNING: processes left` from `harden.sh`, then `Delegate=yes`,
+  `DelegateControllers=cpu memory pids`, `DelegateSubgroup=runner`, `ProtectControlGroups=yes`.
+  No reboot needed. Then re-run the PR's checks (`ci`'s pi-check job checks the delegation
+  from inside a job; `pi-check admin` can't) and merge it soon: once its `kvm` job has run,
+  main's older pi-check reads the memory cap from the job's own leaf and fails until it merges.
 
 ## 7. Your recurring role
 

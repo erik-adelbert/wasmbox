@@ -132,6 +132,21 @@ Unattended-Upgrade::Automatic-Reboot "true";
 Unattended-Upgrade::Automatic-Reboot-Time "04:00";
 EOF
 
+# The runner unit has KillMode=process: a restart can leave a job's processes in the service
+# cgroup, where they would keep jobs from enabling controllers for their own cgroups.
+# Kill everything in it first (this ends a running job: run harden.sh while the runner idles).
+restart_runner() {
+  systemctl kill -s KILL "$1" 2>/dev/null || true
+  systemctl restart "$1"
+  local procs="/sys/fs/cgroup/system.slice/$1/cgroup.procs" left="" _
+  for _ in 1 2 3 4 5; do # cgroupfs files have size 0: read them; a SIGKILL takes a moment
+    left="$(tr '\n' ' ' < "$procs" 2>/dev/null)"
+    [[ -z "$left" ]] && return 0
+    sleep 1
+  done
+  echo "WARNING: processes left in $1's own cgroup: $left"
+}
+
 say "6. Runner service sandbox (systemd)"
 unit="$(systemctl list-unit-files 'actions.runner.*' --no-legend | awk '{print $1}' | head -n1)"
 if [[ -z "$unit" ]]; then
@@ -167,9 +182,24 @@ ProtectHostname=yes
 MemoryMax=6G
 CPUQuota=350%
 TasksMax=1024
+# cgroups: the service's own cgroup is delegated to the runner, which starts in its "runner"
+# leaf; jobs make sibling cgroups (the guest pool's slots, ADR 0006) under the caps above.
+# Only that cgroup is writable: the rest of cgroupfs stays read-only (ProtectControlGroups).
+Delegate=cpu memory pids
+DelegateSubgroup=runner
+ReadWritePaths=/sys/fs/cgroup/system.slice/%n
+# A bound on the cgroups a job can make (each costs kernel memory); the limit file is root's.
+ExecStartPre=+/bin/sh -c 'echo 256 > /sys/fs/cgroup/system.slice/%n/cgroup.max.descendants'
+# No user manager for the runner (linger off, below): through its bus a job could start
+# processes outside the caps above. /run/user is hidden too; pi-check also looks for a bus
+# through /proc/PID/root.
+InaccessiblePaths=-/run/user
 EOF
+  # A lingering user manager runs as the runner, outside this sandbox: it starts the units a
+  # job writes in ~/.config/systemd/user at every boot, and its bus starts any command.
+  loginctl disable-linger "$RUNNER_USER" 2>/dev/null || true
   systemctl daemon-reload
-  systemctl restart "$unit"
+  restart_runner "$unit"
 fi
 
 say "7. Clean workspace after every job"
@@ -179,13 +209,30 @@ install -o "$RUNNER_USER" -g "$RUNNER_USER" -m 0755 /dev/stdin "/home/${RUNNER_U
 set -u
 [[ -n "${RUNNER_WORKSPACE:-}" && -d "$RUNNER_WORKSPACE" ]] && find "$RUNNER_WORKSPACE" -mindepth 1 -delete 2>/dev/null
 find /tmp /var/tmp -mindepth 1 -user "$(id -un)" -delete 2>/dev/null
+# Cgroups a job made beside the runner's own (harden.sh 6: Delegate): killed, then removed.
+own="$(sed -n 's/^0:://p' /proc/self/cgroup)"
+svc="/sys/fs/cgroup${own%/*}"
+if [[ "${own##*/}" == runner && -w "$svc/cgroup.procs" ]]; then
+  shopt -s dotglob nullglob
+  for d in "$svc"/*/; do
+    d="${d%/}"
+    [[ "$d" == "$svc/runner" ]] && continue
+    { echo 1 > "$d/cgroup.kill"; } 2>/dev/null
+    for _ in 1 2 3 4 5 6 7 8 9 10; do
+      find "$d" -depth -type d -exec rmdir {} \; 2>/dev/null
+      [[ -d "$d" ]] || break
+      sleep 0.5
+    done
+    [[ -d "$d" ]] && echo "job-cleanup: cgroup ${d##*/} still holds processes"
+  done
+fi
 exit 0
 EOF
 envf="/home/${RUNNER_USER}/actions-runner/.env"
 if [[ -f "$envf" ]]; then
   grep -q '^ACTIONS_RUNNER_HOOK_JOB_COMPLETED=' "$envf" \
     || echo "ACTIONS_RUNNER_HOOK_JOB_COMPLETED=/home/${RUNNER_USER}/job-cleanup.sh" >> "$envf"
-  [[ -n "$unit" ]] && systemctl restart "$unit"
+  [[ -n "$unit" ]] && restart_runner "$unit"
 fi
 
 say "Done. Reboot once to apply the Wi-Fi/BT overlays, then run: ./pi-check.sh"
