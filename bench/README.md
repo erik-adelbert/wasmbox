@@ -126,4 +126,17 @@ QEMU alone (`qemu-alone`) takes 182 ms to ready: spawn to the reply to `qmp_capa
 
 The split between the first two rows of the phase table assumes that the virtual counter starts when KVM creates the VM. That is about 29 ms before QEMU is ready (153 against 182 ms), so the second row also holds QEMU's last setup: device reset and copying the kernel and initrd into guest RAM. A cross-variant estimate puts the guest's own early boot at roughly 15 ms: 217.6 ms to `main`, minus QEMU's 182.5, minus the 21.4 after time init.
 
-**The product path (`cli`, #44):** the same bench runs `wasmbox run hello.wasm` cold and through a `wasmbox pool --size 2`, taking turns, timed from the CLI's spawn to its exit (Python's start included, both alike). It also records each paused slot's memory (QEMU's RSS and, when the runner delegates a cgroup, the slot cgroup's `memory.current`) and the refill time: every paused slot taken at once, until the pool is full again. A pooled run that falls back cold fails the bench. Results: from the next run on `main`.
+**The product path (`cli`, #44):** the same bench runs `wasmbox run hello.wasm` cold and through a `wasmbox pool --size 2`, taking turns, timed from the CLI's spawn to its exit (Python's start included, both alike). It also records each paused slot's memory and the refill time: every paused slot taken at once, until the pool is full again. A pooled run that falls back cold fails the bench.
+
+`m2-coldstart-20261218T125830Z-4ddffad54e4a.json` (medians of 15 interleaved rounds, middle half in brackets; pool of 2 in its own cgroup):
+
+| `wasmbox run hello.wasm` | CLI, spawn to exit | The run (JSON `seconds`) | Guest RAM |
+|---|---|---|---|
+| cold | 576.8 ms [571.9–582.2] | 260 ms [256–266] | 161 MiB, sized for the module |
+| pooled | **455.1 ms** [451.2–462.7] | **94 ms** [89.5–100.5] | 256 MiB, the pool's `--guest-ram` |
+
+- **#44's target is met where M1 measured it.** M1's 277 ms is QEMU spawned directly, to hello. At that level the pooled path (`paused`) takes 63.3 ms to the module's exit in this run, against 238.1 ms for `base`.
+- **Through the CLI, `wasmbox run` itself is now the larger cost.** The pool cuts the run by 166 ms but the whole command by 122 ms: the CLI's own work is about 317 ms cold and 361 ms pooled (Python's start, the input, the pool handoff, the output). #83 breaks it down.
+- **A paused slot holds 27.2 MiB of its own memory** (RssAnon, and the slot cgroup's `anon` alike), 35.4 MiB PSS, 48.1 MiB RSS with QEMU's shared pages; the cgroup's file pages are 32 KiB. Of 256 MiB of guest RAM, a slot that ran no guest code has touched about 27 MiB. A pool of N slots costs about 35 MiB × N.
+- **Refill:** 2 slots taken at once are replaced in 264.6 ms [261.8–268.5]. A slot is ready about 182 ms after its spawn; the pool sets slots up one after another.
+- **No pooled run fell back cold** (0 of 15); the slots had waited 0.4–1 s paused.
