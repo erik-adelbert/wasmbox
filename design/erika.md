@@ -137,7 +137,7 @@ Full instructions: [`design/pi-setup.md`](pi-setup.md) (Ubuntu Server 24.04, KVM
   sbx policy ls claude-wasmbox --wide | grep musl-libc
   sbx policy rm network --sandbox claude-wasmbox --resource www.musl-libc.org
   ```
-- [ ] M2, 2026-12-17: deny the pending request for `cdn.kernel.org`. It was Claude's probe for
+- [x] M2, 2026-12-17: deny the pending request for `cdn.kernel.org`. It was Claude's probe for
   #45's baselines, and isn't needed: Firecracker's guest kernel comes from Firecracker's own
   artifacts (pinned by sha256).
   ```bash
@@ -176,18 +176,31 @@ Full instructions: [`design/pi-setup.md`](pi-setup.md) (Ubuntu Server 24.04, KVM
   sudo apt-get update && sudo apt-get install -y podman uidmap
   grep '^runner:' /etc/subuid /etc/subgid    # both must print a range
   sudo loginctl enable-linger runner          # gives the runner /run/user/<uid> without a login
-  sudo -iu runner bash -c 'export XDG_RUNTIME_DIR=/run/user/$(id -u); \
-    podman info --format "rootless={{.Host.Security.Rootless}}"; \
-    podman unshare true && echo userns-ok'
+  sudo -iu runner env XDG_RUNTIME_DIR=/run/user/$(id -u runner) podman info --format 'rootless={{.Host.Security.Rootless}}'
+  sudo -iu runner env XDG_RUNTIME_DIR=/run/user/$(id -u runner) podman unshare true && echo userns-ok
   ```
+  Expected: `rootless=true`, then `userns-ok`. Each command is one line: `sudo -i` passes its
+  command through the runner's login shell, which mangles quoted multi-line commands (an
+  earlier version of this step failed with `bash: line 1:  : command not found`).
   - **If `grep` prints nothing:** run
     `sudo usermod --add-subuids 200000-265535 --add-subgids 200000-265535 runner`.
   - **If `podman unshare` fails:** paste the error here. Ubuntu 24.04 restricts unprivileged
     user namespaces through AppArmor. Claude will propose the narrowest fix, a profile for
     podman alone, rather than turning the restriction off.
 - [ ] Then tell Claude. A bench PR adds the baselines to the `bench` job (a `harness` PR,
-  pushed by you because it changes the workflow). Firecracker on the Pi 4's GICv2 is not
-  officially supported; if it doesn't boot, the PR says so with the evidence.
+  pushed by you because it changes the workflow).
+
+**Firecracker on the Pi 4 (GICv2):** the code is there, the platform is untested by Firecracker.
+- **The code:** v1.19.0 keeps the GICv2 backend from firecracker-microvm/firecracker#1235
+  (2019). Its `create_gic` tries a GICv3 first and falls back to GICv2. On the Pi 4, KVM offers
+  only an in-kernel GICv2 (our bench's QMP probe: `kernel: true` for version 2 only), so
+  Firecracker takes the fallback: the same in-kernel GIC-400 path as our QEMU (`kvm-arm-gic`).
+  The pinned guest kernel has `CONFIG_ARM_GIC=y`.
+- **Its tested platforms** (v1.19.0 README) are AWS metal instances only; on arm64, Graviton 2
+  to 5, all GICv3. Nothing tests GICv2 or the Pi upstream.
+- **So:** the baseline records which GIC Firecracker created, as our bench does for QEMU. If it
+  doesn't boot, or runs only through a path we can't confirm, the PR says so with the evidence,
+  and the comparison is reported without it.
 
 ## 7. Your recurring role
 
