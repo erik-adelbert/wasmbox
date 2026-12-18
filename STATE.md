@@ -91,9 +91,11 @@ the `harness` PR test/44-pool-security:
    random_get differs between slots, each slot used once, a take's descriptors are its slot's,
    a client dropping its slot or killed mid-run leaves no QEMU, the client refuses an open
    socket directory) in the kvm job, plus harden.sh's graceful runner restart (merged, #81: 26/26 on the
-   Pi, random_get differs between slots under KVM). bench/m2_coldstart.py's `cli` section times
-   `wasmbox run` cold against pooled, paused memory per slot and refill, on the Pi; then #44
-   closes. #45 (baselines): rootless Podman works outside the runner's sandbox only (above). Firecracker v1.19.0 has a GICv2
+   Pi, random_get differs between slots under KVM). On the Pi (bench/results/
+   m2-coldstart-20261218T125830Z-4ddffad54e4a.json): the pooled path takes 63 ms to the
+   module's exit where M1 measured 277 ms (#44 done); through the CLI, cold 577 ms against
+   pooled 455 ms (the run 260 against 94 ms): `wasmbox run`'s own ~320-360 ms is now the
+   larger cost (#83). A paused slot: 27 MiB anon, 35 MiB PSS; refill of 2 slots 265 ms. #45 (baselines): rootless Podman works outside the runner's sandbox only (above). Firecracker v1.19.0 has a GICv2
    fallback but is tested on GICv3 hosts only (design/erika.md §6c). Every baseline is fetched by CI, pinned by version and checksum:
    - gVisor: release 20261214.0, aarch64;
    - Firecracker: v1.19.0, with its v1.13 CI guest kernel and rootfs.
