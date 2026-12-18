@@ -165,6 +165,9 @@ From `m2-coldstart-20261218T135415Z-156c03afe95d.json` (before) and `m2-coldstar
   main after #90), the pool resumes the guest 0.8 ms after the CLI's go, against 24.6 ms before
   (medians of each run's own gap), and a pooled `wasmbox run` takes 293.0 ms from spawn to exit
   (327.9 ms after #86). The refill is unchanged: 262.4 ms [258.6–269.2] for 2 slots.
+- **#97 removed the kernel's hash:** in `m2-coldstart-20261218T223446Z-9689cc3a7578.json` (CI run
+  50397781421, main after #97), the kernel's identity (parsed to `pool_needs`) takes 1.1 ms,
+  against 16.3 ms, and a pooled `wasmbox run` takes 277.2 ms from spawn to exit. Cold: 448.0 ms.
 - **Not changes:** the cold output step's 2.2 → 6.7 ms comes from subtracting medians while the late steps vary from run to run; the median of each run's own gap is 1.7 ms in both. The run itself is 5–7 ms slower after, with the CPU at 1.4 → 1.2 GHz (`ondemand`) against 1.6 → 1.4 GHz before; #86 changed nothing in the run.
 
 ## M2: baselines (#45)
