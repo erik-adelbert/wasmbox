@@ -369,10 +369,15 @@ def cpu_ms(pid):
 
 def reap(proc, block):
     """Reap QEMU with wait4: its own rusage, never RUSAGE_CHILDREN (which, in a process that
-    reaps many guests, sums them all; ADR 0006). Returns the rusage, or None if it still runs."""
+    reaps many guests, sums them all; ADR 0006). Sets proc.returncode once QEMU is gone; returns
+    its rusage, or None (still running, or no rusage: test proc.returncode)."""
     if proc.returncode is not None:
         return getattr(proc, "rusage", None)
-    pid, status, ru = os.wait4(proc.pid, 0 if block else os.WNOHANG)
+    try:
+        pid, status, ru = os.wait4(proc.pid, 0 if block else os.WNOHANG)
+    except ChildProcessError:  # SIGCHLD ignored (inherited): the kernel reaped it, as Popen
+        proc.returncode, proc.rusage = 0, None  # assumes, with no status or rusage
+        return None
     if pid == 0:
         return None
     proc.returncode = os.waitstatus_to_exitcode(status)
@@ -399,8 +404,10 @@ def watch(proc, console, deadline, cpu_limit=None):
                 reap(proc, True)
                 return None
             console.feed(chunk)
-        elif reap(proc, False) is not None:
-            return None
+        else:
+            reap(proc, False)
+            if proc.returncode is not None:
+                return None
 
 
 def write_input(opts, module, argv, path, tag, size=None):
@@ -454,7 +461,9 @@ def spawn(cmd, cpu_ms_limit, container):
 
 def stop(proc, container):
     """Make sure QEMU is gone and reaped."""
-    if proc.returncode is None and reap(proc, False) is None:
+    if proc.returncode is None:
+        reap(proc, False)
+    if proc.returncode is None:
         if container:
             subprocess.run(["docker", "kill", container], capture_output=True)
         os.killpg(proc.pid, signal.SIGKILL)

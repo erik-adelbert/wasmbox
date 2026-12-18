@@ -535,12 +535,32 @@ class Reap(unittest.TestCase):
     def test_not_blocking_and_signals(self):
         import signal
         p = self.child("import time; time.sleep(30)")
+        self.addCleanup(lambda: p.returncode is None and (p.kill(), p.wait()))
         self.assertIsNone(self.wb.reap(p, False))
         self.assertIsNone(p.returncode)
         os.kill(p.pid, signal.SIGKILL)
         self.assertIsNotNone(self.wb.reap(p, True))
         self.assertEqual(p.returncode, -signal.SIGKILL)
         self.assertIs(self.wb.reap(p, True), p.rusage)  # reaped once; asking again is safe
+
+    def test_stop_kills_and_reaps(self):
+        import subprocess
+        p = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"],
+                             start_new_session=True)
+        self.addCleanup(lambda: p.returncode is None and (p.kill(), p.wait()))
+        self.wb.stop(p, None)
+        self.assertEqual(p.returncode, -9)
+        self.assertIsNotNone(p.rusage)
+
+    def test_sigchld_ignored(self):  # inherited SIG_IGN: the kernel reaps; no crash, no spin
+        import signal
+        old = signal.signal(signal.SIGCHLD, signal.SIG_IGN)
+        self.addCleanup(signal.signal, signal.SIGCHLD, old)
+        p = self.child("pass")
+        self.addCleanup(lambda: p.returncode is None and (p.kill(), p.wait()))
+        self.assertIsNone(self.wb.reap(p, True))
+        self.assertEqual(p.returncode, 0)
+        self.wb.stop(p, None)  # already gone: nothing to kill
 
 
 if __name__ == "__main__":
