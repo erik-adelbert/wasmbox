@@ -141,6 +141,27 @@ The split between the first two rows of the phase table assumes that the virtual
 - **Refill:** 2 slots taken at once are replaced in 264.6 ms [261.8–268.5]. A slot is ready about 182 ms after its spawn; the pool sets slots up one after another.
 - **No pooled run fell back cold** (0 of 15); the slots had waited 0.4–1 s paused.
 
+**The CLI's own cost (#83).** Two runs of the same bench, before and after #86, which cached the CLI's bytecode (the code moved to `unikernel/host/wbcli.py`) and skipped Python's teardown. Medians of 15 rounds; each step is the time since the one before, on the bench's clock from the CLI's spawn:
+
+| Step | cold, before | cold, after | pooled, before | pooled, after |
+|---|---|---|---|---|
+| Python's start | 102.7 | 70.1 | 100.5 | 68.5 |
+| imports | 163.3 | 99.2 | 163.1 | 98.8 |
+| argument parsing | 6.8 | 6.3 | 6.7 | 6.9 |
+| pooled: the kernel's identity (its SHA-256) | | | 16.1 | 16.4 |
+| pooled: take and input | | | 2.6 | 2.6 |
+| pooled: go to the guest's cont | | | 26.8 | 26.0 |
+| cold: input and spawn | 7.8 | 7.9 | | |
+| the run (QEMU to its reaping) | 257.9 | 263.0 | 95.3 | 102.5 |
+| the output | 2.3 | 6.7 | 2.6 | 2.5 |
+| teardown | 38.8 | 4.8 | 44.4 | 3.7 |
+| **CLI, spawn to exit** | **579.5** | **458.1** | **458.3** | **327.9** |
+
+From `m2-coldstart-20261218T135415Z-156c03afe95d.json` (before) and `m2-coldstart-20261218T142724Z-3ba84b49f776.json` (after); all times in ms.
+
+- **#86 saves 121 ms cold and 130 ms pooled.** With the CLI's bytecode cached, Python starts 32 ms sooner and imports take 64 ms less; and the 40 ms teardown is gone.
+- **What is left around a pooled run** is mostly Python itself (about 175 ms to parsed arguments). Then come the go-to-cont gap of 26 ms, which comes from the pool spawning the replacement slot before reading the go (fixed by #90), and the kernel's SHA-256 at 16 ms.
+
 ## M2: baselines (#45)
 
 `bench/m2_baselines.py` compares WasmBox (cold, and pooled) with WAMR's iwasm, and with wasmtime
