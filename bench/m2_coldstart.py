@@ -101,6 +101,37 @@ def drop(cmd, *items):
     return cmd
 
 
+def probe_gic(cmd):
+    """Which interrupt controller QEMU builds for this command, asked over QMP before any guest
+    code runs: query-gic-capabilities, and the GIC devices in `info qtree`. Under KVM,
+    kvm-arm-gic is KVM's in-kernel GIC (the host GIC's virtualization interface); arm_gic is
+    QEMU's own, emulated in userspace."""
+    c = opt(cmd, "-serial", "none") + ["-S", "-qmp", "stdio"]
+    if c[0] == "docker":
+        c.insert(c.index("run") + 1, "-i")
+    qmp = "".join(json.dumps(m) + "\n" for m in (
+        {"execute": "qmp_capabilities"}, {"execute": "query-gic-capabilities"},
+        {"execute": "human-monitor-command", "arguments": {"command-line": "info qtree"}},
+        {"execute": "quit"}))
+    try:
+        p = subprocess.run(c, input=qmp.encode(), capture_output=True, timeout=60)
+    except subprocess.TimeoutExpired:
+        return {"error": "QEMU did not answer in time"}
+    res = {}
+    for line in p.stdout.decode("utf-8", "replace").splitlines():
+        try:
+            ret = json.loads(line).get("return")
+        except ValueError:
+            continue
+        if isinstance(ret, list):
+            res["capabilities"] = ret
+        elif isinstance(ret, str):
+            res["devices"] = sorted(set(re.findall(r"dev: ([\w-]*gic[\w-]*)", ret)))
+    if "devices" not in res:
+        res["error"] = "no answer: %s" % p.stderr[-300:].decode("utf-8", "replace")
+    return res
+
+
 def append_bench(cmd):
     i = cmd.index("-append")
     return opt(cmd, "-append", cmd[i + 1].replace(" -- ", " -- -B 1 ", 1))
@@ -340,6 +371,10 @@ def main():
             return append_bench(c)
 
         base = cmd_for(product)
+        gic = probe_gic(base)
+        print("bench: interrupt controller: %s" % json.dumps(gic), file=sys.stderr)
+        if kvm and "kvm-arm-gic" not in gic.get("devices", []):
+            print("bench: warning: KVM without its in-kernel GIC", file=sys.stderr)
         initrd = cmd_for(product, hello_cpio)
         initrd = drop(initrd, ("-drive", None), ("-device", None), ("-drive", None),
                       ("-device", None))
@@ -422,6 +457,7 @@ def main():
             "python": platform.python_version(),
         },
         "cpufreq": {"before": freq_before, "after": freq_after},
+        "gic": gic,
         "module": {"path": "hello.wasm", "size_bytes": os.path.getsize(hello),
                    "sha256": m1.sha256(hello)},
         "image_bytes": sizes,
