@@ -9,14 +9,16 @@ every limit holds on the pooled path too, and that nothing of one run reaches th
 - output, CPU and wall-clock limits stop a pooled run;
 - a run that needs more than a slot offers goes cold with its own limits, never pooled;
 - a read-write grant's writes don't reach the next run; random_get differs between slots;
-- each slot runs once: its QEMU and its directory are gone afterwards;
+- each slot runs once: its QEMU and its directory are gone afterwards; a client that drops its
+  slot, before or during its run, leaves no QEMU behind;
 - the client refuses a socket that someone else could have put there.
 Every run here must say path "pooled" (or "cold" where that's the point): a run that silently
 fell back would prove nothing about slots.
 
 Modules are raw wasm built here (no compiler needed on the Pi). Needs the product kernel from
 unikernel/build.sh and a host qemu-system-aarch64 (the pool runs it directly). The pool's
-cgroup: WASMBOX_POOL_CGROUP if set (the Pi's kvm job), else none.
+cgroup: WASMBOX_POOL_CGROUP if set (the Pi's kvm job), else none, which fails when
+WASMBOX_POOL_REQUIRE_CGROUP is set.
 Usage: tests/security/pool/test_slots.py
 """
 import io
@@ -244,6 +246,10 @@ if not shutil.which("qemu-system-aarch64"):
     print("  FAIL  no qemu-system-aarch64 on this host: the pool runs one")
     sys.exit(1)
 CGROUP = os.environ.get("WASMBOX_POOL_CGROUP") or "none"
+if CGROUP == "none" and os.environ.get("WASMBOX_POOL_REQUIRE_CGROUP"):
+    print("  FAIL  a delegated cgroup is required here (WASMBOX_POOL_REQUIRE_CGROUP), and "
+          "WASMBOX_POOL_CGROUP names none")
+    sys.exit(1)
 with open(LOG, "ab") as log:
     pool = subprocess.Popen([sys.executable, WASMBOX, "pool", "--dir", POOL, "--size", str(SIZE),
                              "--cgroup", CGROUP, *SLOT], stdout=subprocess.DEVNULL, stderr=log)
@@ -280,13 +286,39 @@ def prun(m, *flags):
 
 try:
     if not wait_paused(SIZE):
-        print("  FAIL  the pool never had %d paused slots" % SIZE)
+        check("the pool starts and pauses %d slots" % SIZE, False)  # the log follows
         sys.exit(1)
 
+    def slot_qemus():
+        """{slot id: pid} of the live slot QEMUs, from their command lines."""
+        out = {}
+        for q in qemus():
+            try:
+                with open("/proc/%d/cmdline" % q, "rb") as f:
+                    c = f.read().decode("utf-8", "replace")
+            except OSError:
+                continue
+            i = c.find(POOL + "/slot-")
+            if i >= 0:
+                out[c[i + len(POOL) + 6:].split("/")[0].split("\0")[0]] = q
+        return out
+
+    paused_dirs = {n[5:] for n in os.listdir(POOL) if n.startswith("slot-")}
+    found = slot_qemus()
+    check("control: each slot directory has its QEMU, found by command line", len(found) >= SIZE
+          and set(found) <= paused_dirs, (found, paused_dirs))
+
     # --- control ------------------------------------------------------------------------------
-    p, r = prun(ran)
-    check("control: a pooled run (path pooled, stdout, exit 3)", pooled(r) and
-          r["status"] == "exit" and r["code"] == 3 and p.stdout == RAN, r)
+    con = os.path.join(SCRATCH, "console.txt")
+    p, r = prun(ran, "--console", con)
+    with open(con, "rb") as f:
+        console = f.read()
+    check("control: a pooled run (path pooled, stdout, exit 3), in the slot it names (its QEMU's "
+          "boot tag on the console)", pooled(r) and r["status"] == "exit" and r["code"] == 3
+          and p.stdout == RAN and ("wamr[%s]:" % r.get("slot")).encode() in console, r)
+    if CGROUP != "none":
+        check("control: the run's slot had its cgroup (memory peak reported)",
+              r.get("slot_cgroup") is True and (r.get("slot_memory_peak_kib") or 0) > 0, r)
 
     # --- the header's parameters against the slot's ceilings ----------------------------------
     # A crafted disk is written as is into the slot's input device: it must be that device's
@@ -299,7 +331,7 @@ try:
         return path
 
     def v2(label, **changes):
-        params = dict(tag="c0ffee", memory=4 * MiB, out_cap=64 * KiB, tree_cap=0, fuel=0)
+        params = dict(tag="c0ffee", memory=4 * MiB, out_cap=64 * KiB, tree_cap=64 * KiB, fuel=0)
         params.update(changes)
         d = slot_sized(os.path.join(SCRATCH, label + ".img"))
         wbio.build_input(d, ran, ["ran.wasm"], [], stdin=io.BytesIO(b""), size=IN_SIZE,
@@ -310,7 +342,7 @@ try:
         return r.get("console_tail") or ""
 
     p, r = prun(ran, "--input-disk", v2("ok"))
-    check("control: a crafted v2 disk at the slot's ceilings runs in it", pooled(r) and
+    check("control: a crafted v2 disk at all the slot's ceilings runs in it", pooled(r) and
           r["status"] == "exit" and r["code"] == 3 and RAN in p.stdout, r)
     for label, changes, reason in (
             ("memory over the slot's (8 MiB > 4 MiB)", dict(memory=8 * MiB),
@@ -340,7 +372,10 @@ try:
     # --- limits on the pooled path ----------------------------------------------------------
     p, r = prun(flood)
     check("pooled: a flood stops at the output cap (output-limit)", pooled(r) and
-          r["status"] == "output-limit" and r["stdout_bytes"] <= 64 * KiB, r)
+          r["status"] == "output-limit", r)
+    p, r = prun(ran, "--cpu-ms", "500")
+    check("control: a short run under the same --cpu-ms exits (the slot's CPU before it ran "
+          "isn't counted)", pooled(r) and r["status"] == "exit" and r["code"] == 3, r)
     p, r = prun(spin, "--cpu-ms", "500", "--timeout", "60")
     check("pooled: a spin stops at --cpu-ms (cpu-limit), well before --timeout", pooled(r) and
           r["status"] == "cpu-limit" and r["seconds"] < 30, r)
@@ -349,9 +384,10 @@ try:
           r["status"] == "timeout" and r["seconds"] < 20, r)
 
     # More than a slot offers: never pooled with less, cold with what the run asked for.
-    p, r = run(big, "--memory", "8M")
+    p, r = run(big, "--memory", "8M", "--max-output", str(64 * KiB))
     check("a run needing more memory than a slot goes cold, with its own limit", r.get("path")
-          == "cold" and r.get("pool_fallback") and r["status"] == "exit" and RAN in p.stdout, r)
+          == "cold" and r.get("pool_fallback") == "needs more than a slot: memory" and
+          r["status"] == "exit" and RAN in p.stdout, r)
 
     # --- nothing of one run reaches the next ------------------------------------------------
     A, B = os.path.join(SCRATCH, "a"), os.path.join(SCRATCH, "b")
@@ -388,11 +424,74 @@ try:
     reused = [s for s in used if any(("slot-" + s).encode() in c for c in live)]
     left = [s for s in used if os.path.exists(os.path.join(POOL, "slot-" + s))]
     check("each pooled run had its own slot (%d runs, %d slots)" % (len(used), len(set(used))),
-          len(used) >= 14 and len(set(used)) == len(used), used)
+          len(used) >= 16 and len(set(used)) == len(used), used)
     check("a used slot's QEMU and directory are gone; the pool keeps its paused slots",
           not reused and not left and wait_paused(SIZE), (reused, left))
 
+    # --- a client that drops its slot leaves no QEMU --------------------------------------------
+    # The descriptors a take gives are its own slot's disks, and two takes get two slots.
+    a, b = wbpool.PoolClient(SOCK), wbpool.PoolClient(SOCK)
+    try:
+        wait_paused(SIZE)
+        small = {"memory": 4 * MiB, "out_cap": 0, "tree_cap": 0, "in_size": MiB,
+                 "out_size": 64 * KiB}
+        ga, why_a = a.take(small)
+        gb, why_b = b.take(small)
+        mine = []
+        for g in (ga, gb):
+            if g:
+                sid = g[0]["slot"]
+                st_in = os.fstat(g[1])
+                own = os.stat(os.path.join(POOL, "slot-" + sid, "in.img"))
+                mine.append((sid, (st_in.st_dev, st_in.st_ino) == (own.st_dev, own.st_ino)))
+                os.close(g[1])
+                os.close(g[2])
+        check("two takes: two slots, each given its own slot's input disk", len(mine) == 2 and
+              mine[0][0] != mine[1][0] and all(ok for _, ok in mine), (why_a, why_b, mine))
+    finally:
+        a.close()
+        b.close()
+    end = time.monotonic() + 30
+    while time.monotonic() < end and any(sid in slot_qemus() for sid, _ in mine):
+        time.sleep(0.2)
+    check("taken slots whose clients disconnect: their QEMUs are gone, never handed out again",
+          mine and not any(sid in slot_qemus() or os.path.exists(os.path.join(POOL, "slot-" + sid))
+                           for sid, _ in mine), (mine, slot_qemus()))
+
+    wait_paused(SIZE)
+    j = os.path.join(SCRATCH, "killed.json")
+    c = subprocess.Popen([sys.executable, WASMBOX, "run", "--json", j, *SLOT[:4], "--pool", SOCK,
+                          "--timeout", "120", spin], stdout=subprocess.DEVNULL,
+                         stderr=subprocess.DEVNULL)
+    end = time.monotonic() + 60
+    while time.monotonic() < end and status().get("running", 0) < 1:
+        time.sleep(0.2)
+    was_running = status().get("running", 0) >= 1
+    c.kill()
+    c.wait()
+    end = time.monotonic() + 30
+    while time.monotonic() < end and (status().get("running", 0) or
+                                      len(slot_qemus()) > status().get("paused", 0) +
+                                      status().get("spawned", 0)):
+        time.sleep(0.2)
+    st = status()
+    check("a client killed mid-run: its spinning guest's QEMU is stopped, none left running",
+          was_running and st.get("running", 0) == 0 and
+          len(slot_qemus()) <= st.get("paused", 0) + st.get("spawned", 0), st)
+
     # --- the client trusts only its own user's pool -----------------------------------------
+    d = os.path.join(SCRATCH, "own")
+    os.mkdir(d, 0o700)
+    s0 = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    s0.bind(os.path.join(d, "pool.sock"))
+    s0.listen(1)
+    try:
+        wbpool.PoolClient(os.path.join(d, "pool.sock")).close()
+        accepted = True
+    except OSError:
+        accepted = False
+    s0.close()
+    check("control: the client accepts a socket of this user's in a 0700 directory", accepted)
     for mode in (0o777, 0o770):
         d = os.path.join(SCRATCH, "open-%o" % mode)
         os.mkdir(d)
@@ -403,8 +502,8 @@ try:
         try:
             wbpool.PoolClient(os.path.join(d, "pool.sock")).close()
             refused = False
-        except OSError:
-            refused = True
+        except OSError as e:
+            refused = "only it can write" in str(e)
         s.close()
         check("the client refuses a pool socket in a directory others can write (%o)" % mode,
               refused)

@@ -85,11 +85,12 @@ TCG, `-cpu cortex-a72`:
    range (NoNewPrivileges) and can't mount /proc for a container (ProtectKernelTunables): the
    container baseline needs another way. Then
 the `harness` PR test/44-pool-security:
-   tests/security/pool/test_slots.py (19 checks: v2 headers above a slot's ceilings refused for
-   that reason, a v1 disk gets the slot's limits, output/CPU/timeout limits on the pooled path,
-   a run needing more goes cold, a :rw write doesn't reach the next run, random_get differs
-   between slots, each slot used once, the client refuses an open socket directory) in the kvm
-   job, plus harden.sh's graceful runner restart; waits for Erika. Then pooled against cold on
+   tests/security/pool/test_slots.py (26 checks with cgroups: v2 headers above a slot's
+   ceilings refused for that reason, a v1 disk gets the slot's limits, output/CPU/timeout limits
+   on the pooled path, a run needing more goes cold, a :rw write doesn't reach the next run,
+   random_get differs between slots, each slot used once, a take's descriptors are its slot's,
+   a client dropping its slot or killed mid-run leaves no QEMU, the client refuses an open
+   socket directory) in the kvm job, plus harden.sh's graceful runner restart; waits for Erika. Then pooled against cold on
    the Pi. #45 (baselines): rootless Podman works outside the runner's sandbox only (above). Firecracker v1.19.0 has a GICv2
    fallback but is tested on GICv3 hosts only (design/erika.md §6c). Every baseline is fetched by CI, pinned by version and checksum:
    - gVisor: release 20261214.0, aarch64;

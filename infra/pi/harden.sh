@@ -135,19 +135,22 @@ EOF
 # The runner unit has KillMode=process: a restart can leave a job's processes in the service
 # cgroup, where they would keep jobs from enabling controllers for their own cgroups.
 # Stop it first (SIGTERM: the runner ends its GitHub session; after a SIGKILL GitHub refused the
-# new one for minutes), then kill what's left, then start (this ends a running job: run
-# harden.sh while the runner idles).
+# new one for minutes), then kill what's left in its cgroups, then start (this ends a running
+# job: run harden.sh while the runner idles).
 restart_runner() {
-  systemctl stop "$1"
-  systemctl kill -s KILL "$1" 2>/dev/null || true
-  systemctl start "$1"
-  local procs="/sys/fs/cgroup/system.slice/$1/cgroup.procs" left="" _
-  for _ in 1 2 3 4 5; do # cgroupfs files have size 0: read them; a SIGKILL takes a moment
-    left="$(tr '\n' ' ' < "$procs" 2>/dev/null)"
-    [[ -z "$left" ]] && return 0
+  local cg="/sys/fs/cgroup/system.slice/$1" left="" _
+  systemctl stop "$1" || true
+  # Everything still in the unit's cgroups (the runner leaf, a job's pool cgroups): killed.
+  if [[ -e "$cg/cgroup.kill" ]]; then echo 1 > "$cg/cgroup.kill"; fi
+  for _ in 1 2 3 4 5 6 7 8 9 10; do
+    left="$(find "$cg" -name cgroup.procs -exec cat {} + 2>/dev/null | tr '\n' ' ')"
+    [[ -z "${left// /}" ]] && break
     sleep 1
   done
-  echo "WARNING: processes left in $1's own cgroup: $left"
+  if [[ -n "${left// /}" ]]; then
+    echo "WARNING: processes left in $1's cgroups: $left"
+  fi
+  systemctl start "$1"
 }
 
 say "6. Runner service sandbox (systemd)"
