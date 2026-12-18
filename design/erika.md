@@ -171,7 +171,7 @@ Full instructions: [`design/pi-setup.md`](pi-setup.md) (Ubuntu Server 24.04, KVM
   check still passes. The container image comes from CI as an OCI archive (`podman load`), so the
   Pi pulls from no registry.
 
-- [ ] On the Pi, as your admin user:
+- [x] On the Pi, as your admin user:
   ```bash
   sudo apt-get update && sudo apt-get install -y podman uidmap
   grep '^runner:' /etc/subuid /etc/subgid    # both must print a range
@@ -187,7 +187,7 @@ Full instructions: [`design/pi-setup.md`](pi-setup.md) (Ubuntu Server 24.04, KVM
   - **If `podman unshare` fails:** paste the error here. Ubuntu 24.04 restricts unprivileged
     user namespaces through AppArmor. Claude will propose the narrowest fix, a profile for
     podman alone, rather than turning the restriction off.
-- [ ] Then tell Claude. A bench PR adds the baselines to the `bench` job (a `harness` PR,
+- [x] Then tell Claude. A bench PR adds the baselines to the `bench` job (a `harness` PR,
   pushed by you because it changes the workflow).
 
 **Firecracker on the Pi 4 (GICv2):** the code is there, the platform is untested by Firecracker.

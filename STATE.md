@@ -75,8 +75,9 @@ TCG, `-cpu cortex-a72`:
    goes cold. Tests: unikernel/tests/test_pool.py (needs a host QEMU: the Pi's kvm job, not the
    build job). Next: a cgroup per slot, then the `harness` PR with tests/security/pool
    (isolation across slots, `random_get` per run), then pooled against cold on the Pi.
-   #45 (baselines) waits on Erika: rootless Podman on the Pi for the container baselines
-   (design/erika.md §6c). Every baseline is fetched by CI, pinned by version and checksum:
+   #45 (baselines) is unblocked: rootless Podman works for the Pi's runner (2026-12-18:
+   rootless=true, `podman unshare` OK, no AppArmor change). Firecracker v1.19.0 has a GICv2
+   fallback but is tested on GICv3 hosts only (design/erika.md §6c). Every baseline is fetched by CI, pinned by version and checksum:
    - gVisor: release 20261214.0, aarch64;
    - Firecracker: v1.19.0, with its v1.13 CI guest kernel and rootfs.
 
