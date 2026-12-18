@@ -14,6 +14,9 @@ Type J is a JSON object; type C is console bytes (pool to client only). The pool
 "take" carries the slot's in.img and out.img descriptors (SCM_RIGHTS).
 
   client: {"op": "take", "needs": {LIMIT: N, ...}, "match": {"accel": A, "kernel_sha256": H}}
+          or, instead of hashing the kernel, "match": {"accel": A, "kernel_sha256": null,
+          "kernel_stat": [DEV, INO, SIZE, MTIME_NS, CTIME_NS]}: the kernel file the pool hashed,
+          if its stat matches (else no slot "of that kernel", and the client sends the hash)
   pool:   {"ok": true, "slot": ID, "limits": {...}, "accel": A, "kernel": NAME,
           "kernel_sha256": H, "age_ms": T} + 2 descriptors; or {"ok": false, "error": WHY}
           (no matching paused slot, or a need above a slot's limit: nothing is taken, and the
@@ -57,6 +60,7 @@ CLIENT_BUF_MAX = 1 << 20  # console bytes queued for a slow client; past this th
 MAX_CLIENTS = 256
 PRE_RUN_KEEP = 4096  # QEMU's own output before cont, kept for the pool's log
 SPAWN_BACKOFF = 1.0  # seconds before respawning after a slot died before its run
+RACY_S = 2  # seconds a kernel's ctime must be old before its stat stands for its hash
 TAKEN_HOLD = 0.1  # seconds the refill waits for a taken slot's go (#83)
 KILLED_HOLD = 1.0  # seconds the refill waits for a killed slot to be reaped and removed
 SPAWN_TIMEOUT = 120.0  # spawned to paused, or the slot is killed
@@ -282,6 +286,11 @@ def _slot_child(parent, cgroup_procs):
         if os.getppid() != parent:  # the pool died before prctl
             os._exit(127)
     return setup
+
+
+def stat_key(st):
+    """A file's identity and version: ctime can't be set back, so a rewrite changes it."""
+    return [st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns]
 
 
 def file_sha256(path):
@@ -564,11 +573,16 @@ class Pool:
     def check_kernel(self):
         """The kernel's sha256, recomputed when its file changes: paused slots of an older
         kernel are replaced."""
-        st = os.stat(self.kernel)
-        key = (st.st_ino, st.st_size, st.st_mtime_ns)
+        key = stat_key(os.stat(self.kernel))
         if key != self.kernel_stat:
-            self.kernel_stat = key
             sha = file_sha256(self.kernel)
+            # The hash is that stat's only if the file didn't change while it was read, and
+            # only once its ctime is RACY_S old: a rewrite within a coarse timestamp's tick
+            # could leave the same stat. Until then the next check hashes it again, and no
+            # client matches by stat (they send the hash).
+            stable = stat_key(os.stat(self.kernel)) == key and \
+                time.time_ns() - key[4] >= RACY_S * 10**9
+            self.kernel_stat = key if stable else None
             if self.kernel_sha256 is not None and sha != self.kernel_sha256:
                 self.log("the kernel changed: replacing paused slots")
             self.kernel_sha256 = sha
@@ -815,6 +829,9 @@ class Pool:
             self.send(c, jframe({"ok": False, "error": "the pool runs %s" % self.accel}))
             return
         want = match.get("kernel_sha256", self.kernel_sha256)
+        if want is None and self.kernel_stat is not None and \
+                match.get("kernel_stat") == self.kernel_stat:
+            want = self.kernel_sha256  # the client's kernel is the file this pool hashed
         paused = [s for s in self.slots if s.state == "paused" and not s.killed and
                   s.kernel_sha256 == want]
         if not paused:

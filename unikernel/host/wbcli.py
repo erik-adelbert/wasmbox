@@ -553,7 +553,13 @@ def run_pooled(opts, module, argv):
             return None, "stdin is not a regular file", None
         stdin_size = st.st_size
     needs = pool_needs(opts, module, argv, stdin_size)
-    match = {"accel": opts.accel, "kernel_sha256": wbpool.file_sha256(opts.kernel)}
+    # The kernel's identity: its stat first (hashing it costs ~16 ms on the Pi); a pool that
+    # didn't hash that very file finds no slot "of that kernel", and then gets the hash.
+    try:
+        match = {"accel": opts.accel, "kernel_sha256": None,
+                 "kernel_stat": wbpool.stat_key(os.stat(opts.kernel))}
+    except OSError as e:
+        return None, "the kernel: %s" % e, None
     mark("pool_needs")
     try:
         client = wbpool.PoolClient(opts.pool)
@@ -563,6 +569,11 @@ def run_pooled(opts, module, argv):
     try:
         try:
             got, why = client.take(needs, match)
+            kernel_match = "stat"
+            if got is None and why.endswith("of that kernel"):
+                match = {"accel": opts.accel, "kernel_sha256": wbpool.file_sha256(opts.kernel)}
+                got, why = client.take(needs, match)
+                kernel_match = "sha256"
         except (OSError, ValueError) as e:
             return None, "the pool: %s" % e, None
         if got is None:
@@ -592,7 +603,7 @@ def run_pooled(opts, module, argv):
                   "slot": desc["slot"], "slot_age_ms": desc["age_ms"], "memory": opts.memory,
                   "guest_ram_mib": lim["guest_ram_mib"], "tree_bytes": len(opts.tree or b""),
                   "kernel": desc["kernel"], "kernel_sha256": desc["kernel_sha256"],
-                  "slot_cgroup": desc.get("cgroup", False)}
+                  "kernel_match": kernel_match, "slot_cgroup": desc.get("cgroup", False)}
         console = Console(opts.console, tag)
         start = time.monotonic()
         done = None
