@@ -108,4 +108,18 @@ The results are in `m2-coldstart-20261217T215034Z-b77156cff834.json`: medians of
 
 QEMU alone (`qemu-alone`) takes 182 ms to ready: spawn to the reply to `qmp_capabilities`, with the machine built and the kernel loaded but no guest running. That is 76% of the 238 ms. Even the 153 ms before the VM exists is 64%. Neither part runs guest code, so a lighter guest can't remove it. That is #44's job: a pool of pre-booted guests removes both QEMU's start and the guest's boot, while a snapshot restore would still pay QEMU's start.
 
-The split between the first two rows assumes that the virtual counter starts when KVM creates the VM. That is about 29 ms before QEMU is ready (153 against 182 ms), so the second row also holds QEMU's last setup: device reset and copying the kernel and initrd into guest RAM. A cross-variant estimate puts the guest's own early boot at roughly 15 ms: 217.6 ms to `main`, minus QEMU's 182.5, minus the 21.4 after time init.
+### The pooled run (ADR 0006, #44)
+
+`m2-coldstart-20261218T000849Z-6d957dc40cc6.json` adds the `paused` variant (medians of 15 interleaved runs, middle half in brackets):
+
+| | Result | QEMU exit |
+|---|---|---|
+| `base`, from spawn | 239.8 ms [234.9–241.0] | 264.6 ms |
+| `paused`, from writing the input, then `cont` | **62.1 ms** [61.1–63.0] | 87.1 ms |
+
+- **ADR 0006's estimate holds:** about 56 ms predicted, 62 ms measured, a quarter of today's cold run. The guest's first console byte comes 38.7 ms after the clock restarts, `main` at 42.6 ms; the module and exit cost what they do in `base`.
+- **Refill:** a slot takes 182.3 ms from spawn to QMP ready, the same as `qemu-alone`. It is off the run's path, but it bounds how fast the pool refills.
+- **Every run used the header's parameters:** each console showed the run's own tag.
+- **Not in these numbers:** the client's handoff to the pool, and a slot that waited paused for long. The pool's own tests measure those. Guest RAM is sized for `hello`, as in `base`; see `ram-1G` for the cost of a larger slot.
+
+The split between the first two rows of the phase table assumes that the virtual counter starts when KVM creates the VM. That is about 29 ms before QEMU is ready (153 against 182 ms), so the second row also holds QEMU's last setup: device reset and copying the kernel and initrd into guest RAM. A cross-variant estimate puts the guest's own early boot at roughly 15 ms: 217.6 ms to `main`, minus QEMU's 182.5, minus the 21.4 after time init.
