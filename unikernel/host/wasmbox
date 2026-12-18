@@ -367,6 +367,24 @@ def cpu_ms(pid):
         return None
 
 
+def reap(proc, block):
+    """Reap QEMU with wait4: its own rusage, never RUSAGE_CHILDREN (which, in a process that
+    reaps many guests, sums them all; ADR 0006). Sets proc.returncode once QEMU is gone; returns
+    its rusage, or None (still running, or no rusage: test proc.returncode)."""
+    if proc.returncode is not None:
+        return getattr(proc, "rusage", None)
+    try:
+        pid, status, ru = os.wait4(proc.pid, 0 if block else os.WNOHANG)
+    except ChildProcessError:  # SIGCHLD ignored (inherited): the kernel reaped it, as Popen
+        proc.returncode, proc.rusage = 0, None  # assumes, with no status or rusage
+        return None
+    if pid == 0:
+        return None
+    proc.returncode = os.waitstatus_to_exitcode(status)
+    proc.rusage = ru
+    return ru
+
+
 def watch(proc, console, deadline, cpu_limit=None):
     """Stream the console until QEMU exits, the deadline passes, or (host QEMU, Linux) its CPU
     time passes cpu_limit ms. Returns None, "timeout" or "cpu-limit"."""
@@ -383,97 +401,91 @@ def watch(proc, console, deadline, cpu_limit=None):
         if ready:
             chunk = os.read(fd, 65536)
             if not chunk:
-                proc.wait()
+                reap(proc, True)
                 return None
             console.feed(chunk)
-        elif proc.poll() is not None:
-            return None
+        else:
+            reap(proc, False)
+            if proc.returncode is not None:
+                return None
 
 
-def run(opts, module, argv):
-    result = {"status": "host-error", "code": None, "stdout_bytes": 0, "stderr_bytes": 0,
-              "truncated": False, "error": None, "accel": opts.accel}
-    tag = os.urandom(8).hex()
-    with tempfile.TemporaryDirectory(prefix="wasmbox.") as tmp:  # 0700
-        stdin = None
-        try:
-            if opts.stdin == "-":
-                stdin = sys.stdin.buffer
-            elif opts.stdin:
-                stdin = open(opts.stdin, "rb")
-            old = os.umask(0o077)
-            try:
-                if opts.input_disk:  # test-only: a crafted disk, as is
-                    shutil.copyfile(opts.input_disk, os.path.join(tmp, "in.img"))
-                else:
-                    # Version 2: the run's parameters on the disk too (ADR 0006). The kernel
-                    # command line carries the same values, as ceilings.
-                    wbio.build_input(os.path.join(tmp, "in.img"), module,
-                                     [os.path.basename(module)] + argv, opts.env, stdin,
-                                     opts.tree, wbio.pack_params(
-                                         tag, opts.memory, opts.max_output, opts.tree_cap,
-                                         opts.fuel or 0))
-                out_size = wbio.make_output(os.path.join(tmp, "out.img"),
-                                            opts.max_output + tree_room(opts))
-                rootfs = opts.rootfs
-                if not rootfs:
-                    rootfs = os.path.join(tmp, "rootfs.cpio")
-                    wbio.write_rootfs(rootfs)
-            finally:
-                os.umask(old)
-        finally:
-            if stdin is not None and stdin is not sys.stdin.buffer:
-                stdin.close()
-        ram = opts.guest_ram or guest_ram_mib(opts.memory, module, len(opts.tree or b""),
-                                                 opts.tree_stats, opts.tree_cap)
-        host = host_ram_mib()
-        if host and ram > host:
-            raise RuntimeError("the run needs %d MiB of guest RAM (--memory %d MiB and the "
-                               "module), more than this machine's %d MiB" %
-                               (ram, opts.memory >> 20, host))
-        result.update(memory=opts.memory, guest_ram_mib=ram, tree_bytes=len(opts.tree or b""),
-                      kernel=os.path.basename(os.path.dirname(opts.kernel)))
-        cmd, container = qemu_command(opts.accel, opts.kernel, rootfs, tmp, opts.timeout, tag,
-                                      ram, opts.memory, opts.fuel, opts.cpu_ms,
-                                      opts.max_output, opts.tree_cap)
-        console = Console(opts.console, tag)
-        start = time.monotonic()
-        def limit_cpu():  # host QEMU: the kernel's backstop, whole seconds (SIGXCPU)
-            resource.setrlimit(resource.RLIMIT_CPU, (backstop_s, backstop_s + 1))
-            resource.setrlimit(resource.RLIMIT_CORE, (0, 0))  # no core of guest RAM
+def write_input(opts, module, argv, path, tag, size=None):
+    """The run's input disk at path: a fresh file sized to the input, or (size) written in
+    place into an existing disk of exactly that size (a pool slot's). Version 2: the run's
+    parameters are on the disk; the kernel's command line holds the ceilings (ADR 0006)."""
+    stdin = None
+    try:
+        if opts.stdin == "-":
+            stdin = sys.stdin.buffer
+        elif opts.stdin:
+            stdin = open(opts.stdin, "rb")
+        if opts.input_disk:  # test-only: a crafted disk, as is
+            shutil.copyfile(opts.input_disk, path)
+            return
+        wbio.build_input(path, module, [os.path.basename(module)] + argv, opts.env, stdin,
+                         opts.tree, wbio.pack_params(tag, opts.memory, opts.max_output,
+                                                     opts.tree_cap, opts.fuel or 0),
+                         size=size)
+    finally:
+        if stdin is not None and stdin is not sys.stdin.buffer:
+            stdin.close()
 
-        backstop_s = -(-opts.cpu_ms // 1000) + 1 if opts.cpu_ms else None
 
-        proc = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                                stderr=subprocess.STDOUT, start_new_session=True,
-                                preexec_fn=limit_cpu if opts.cpu_ms and not container else None)
-        try:
-            stopped = watch(proc, console, start + opts.timeout,
-                            opts.cpu_ms if not container else None)
-        finally:
-            if proc.poll() is None:
-                if container:
-                    subprocess.run(["docker", "kill", container], capture_output=True)
-                os.killpg(proc.pid, signal.SIGKILL)
-                proc.wait()
-            console.close()
-        result["seconds"] = round(time.monotonic() - start, 3)
-        if not container:
-            # QEMU is this process's only waited-for child: its peak RSS (KiB on Linux).
-            ru = resource.getrusage(resource.RUSAGE_CHILDREN)
+def run_ram_mib(opts, module):
+    """Guest RAM for the run, refused if the machine hasn't that much."""
+    ram = opts.guest_ram or guest_ram_mib(opts.memory, module, len(opts.tree or b""),
+                                             opts.tree_stats, opts.tree_cap)
+    host = host_ram_mib()
+    if host and ram > host:
+        raise RuntimeError("the run needs %d MiB of guest RAM (--memory %d MiB and the "
+                           "module), more than this machine's %d MiB" %
+                           (ram, opts.memory >> 20, host))
+    return ram
+
+
+def spawn(cmd, cpu_ms_limit, container):
+    """Start QEMU (or its container) with its console on a pipe. On host QEMU with a CPU
+    limit, the kernel's backstop: RLIMIT_CPU in whole seconds (SIGXCPU), and no core dump."""
+    backstop_s = -(-cpu_ms_limit // 1000) + 1 if cpu_ms_limit else None
+
+    def limit_cpu():
+        resource.setrlimit(resource.RLIMIT_CPU, (backstop_s, backstop_s + 1))
+        resource.setrlimit(resource.RLIMIT_CORE, (0, 0))  # no core of guest RAM
+
+    proc = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                            stderr=subprocess.STDOUT, start_new_session=True,
+                            preexec_fn=limit_cpu if cpu_ms_limit and not container else None)
+    return proc, backstop_s
+
+
+def stop(proc, container):
+    """Make sure QEMU is gone and reaped."""
+    if proc.returncode is None:
+        reap(proc, False)
+    if proc.returncode is None:
+        if container:
+            subprocess.run(["docker", "kill", container], capture_output=True)
+        os.killpg(proc.pid, signal.SIGKILL)
+        reap(proc, True)
+
+
+def finish(opts, result, out_path, out_size, proc, container, stopped, console, backstop_s):
+    """After QEMU is gone: read the output disk, copy back :rw grants, and decide the status.
+    Returns (result, stdout, stderr)."""
+    if not container:
+        ru = getattr(proc, "rusage", None)
+        if ru is not None:  # QEMU's own peak RSS (KiB on Linux) and CPU time
             result["qemu_peak_rss_kib"] = ru.ru_maxrss // 1024 if sys.platform == "darwin" \
                 else ru.ru_maxrss
             result["qemu_cpu_ms"] = int((ru.ru_utime + ru.ru_stime) * 1000)
-        out = wbio.parse_output(os.path.join(tmp, "out.img"), out_size, opts.max_output)
-        if opts.rw:
-            result["grants"] = copy_back(opts, out, os.path.join(tmp, "out.img"))
-        # This process's own peak RSS (KiB on Linux): bounded by the output disk, not by what
-        # the module tried to write (#41).
-        own = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
-        result["host_peak_rss_kib"] = own // 1024 if sys.platform == "darwin" else own
-        if opts.input_disk:
-            with open(opts.input_disk, "rb") as a, open(os.path.join(tmp, "in.img"), "rb") as b:
-                result["input_disk_unchanged"] = a.read() == b.read()
+    out = wbio.parse_output(out_path, out_size, opts.max_output)
+    if opts.rw:
+        result["grants"] = copy_back(opts, out, out_path)
+    # This process's own peak RSS (KiB on Linux): bounded by the output disk, not by what
+    # the module tried to write (#41).
+    own = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+    result["host_peak_rss_kib"] = own // 1024 if sys.platform == "darwin" else own
     # The guest's cap can exceed the request by up to 511 bytes: trim to the request.
     room = opts.max_output
     stdout = bytes(out.stdout[:room])
@@ -498,11 +510,52 @@ def run(opts, module, argv):
         result.update(status="cpu-limit", error="QEMU used more than %d ms of CPU" % opts.cpu_ms)
     elif not console.booted:
         result.update(status="host-error", console_tail=console.text(),
-                      error="the guest never started (QEMU exit %s)" % proc.returncode)
+                      error="the guest never started (QEMU exit %s)" % rc)
     else:
         result.update(status="crash", error=out.error, console_tail=console.text())
     if result["status"] == "refused":
         result["console_tail"] = console.text()
+    return result, stdout, stderr
+
+
+def run(opts, module, argv):
+    """The cold path: a fresh QEMU for this run, in its own 0700 directory."""
+    result = {"status": "host-error", "code": None, "stdout_bytes": 0, "stderr_bytes": 0,
+              "truncated": False, "error": None, "accel": opts.accel}
+    tag = os.urandom(8).hex()
+    with tempfile.TemporaryDirectory(prefix="wasmbox.") as tmp:  # 0700
+        in_path, out_path = os.path.join(tmp, "in.img"), os.path.join(tmp, "out.img")
+        old = os.umask(0o077)
+        try:
+            write_input(opts, module, argv, in_path, tag)
+            out_size = wbio.make_output(out_path, opts.max_output + tree_room(opts))
+            rootfs = opts.rootfs
+            if not rootfs:
+                rootfs = os.path.join(tmp, "rootfs.cpio")
+                wbio.write_rootfs(rootfs)
+        finally:
+            os.umask(old)
+        ram = run_ram_mib(opts, module)
+        result.update(memory=opts.memory, guest_ram_mib=ram, tree_bytes=len(opts.tree or b""),
+                      kernel=os.path.basename(os.path.dirname(opts.kernel)))
+        cmd, container = qemu_command(opts.accel, opts.kernel, rootfs, tmp, opts.timeout, tag,
+                                      ram, opts.memory, opts.fuel, opts.cpu_ms,
+                                      opts.max_output, opts.tree_cap)
+        console = Console(opts.console, tag)
+        start = time.monotonic()
+        proc, backstop_s = spawn(cmd, opts.cpu_ms, container)
+        try:
+            stopped = watch(proc, console, start + opts.timeout,
+                            opts.cpu_ms if not container else None)
+        finally:
+            stop(proc, container)
+            console.close()
+        result["seconds"] = round(time.monotonic() - start, 3)
+        result, stdout, stderr = finish(opts, result, out_path, out_size, proc, container,
+                                        stopped, console, backstop_s)
+        if opts.input_disk:
+            with open(opts.input_disk, "rb") as a, open(in_path, "rb") as b:
+                result["input_disk_unchanged"] = a.read() == b.read()
     return result, stdout, stderr
 
 
