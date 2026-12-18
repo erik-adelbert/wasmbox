@@ -149,18 +149,19 @@ The split between the first two rows of the phase table assumes that the virtual
 | imports | 163.3 | 99.2 | 163.1 | 98.8 |
 | argument parsing | 6.8 | 6.3 | 6.7 | 6.9 |
 | pooled: the kernel's identity (its SHA-256) | | | 16.1 | 16.4 |
-| pooled: take and input | | | 2.6 | 2.6 |
+| pooled: take and input | | | 2.7 | 2.6 |
 | pooled: go to the guest's cont | | | 26.8 | 26.0 |
 | cold: input and spawn | 7.8 | 7.9 | | |
 | the run (QEMU to its reaping) | 257.9 | 263.0 | 95.3 | 102.5 |
-| the output | 2.3 | 6.7 | 2.6 | 2.5 |
+| the output | 2.2 | 6.7 | 2.6 | 2.5 |
 | teardown | 38.8 | 4.8 | 44.4 | 3.7 |
 | **CLI, spawn to exit** | **579.5** | **458.1** | **458.3** | **327.9** |
 
 From `m2-coldstart-20261218T135415Z-156c03afe95d.json` (before) and `m2-coldstart-20261218T142724Z-3ba84b49f776.json` (after); all times in ms.
 
-- **#86 saves 121 ms cold and 130 ms pooled.** With the CLI's bytecode cached, Python starts 32 ms sooner and imports take 64 ms less; and the 40 ms teardown is gone.
-- **What is left around a pooled run** is mostly Python itself (about 175 ms to parsed arguments). Then come the go-to-cont gap of 26 ms, which comes from the pool spawning the replacement slot before reading the go (fixed by #90), and the kernel's SHA-256 at 16 ms.
+- **#86 saves 121 ms cold and 130 ms pooled.** With the CLI's bytecode cached, Python starts 32–33 ms sooner and imports take 64 ms less; and the 40 ms teardown is gone.
+- **What is left around a pooled run** is mostly Python itself (about 175 ms to parsed arguments). Then come the go-to-cont gap of 26 ms, which comes from the pool spawning the replacement slot before reading the go (addressed by #90, not measured yet), and the kernel's SHA-256 at 16 ms.
+- **Not changes:** the cold output step's 2.2 → 6.7 ms comes from subtracting medians while the late steps vary from run to run; the median of each run's own gap is 1.7 ms in both. The run itself is 5–7 ms slower after, with the CPU at 1.4 → 1.2 GHz (`ondemand`) against 1.6 → 1.4 GHz before; #86 changed nothing in the run.
 
 ## M2: baselines (#45)
 
