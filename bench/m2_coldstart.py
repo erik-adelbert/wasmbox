@@ -81,17 +81,27 @@ METHOD = {
               "read from after cont's reply, so first and main can lag by under 1 ms.",
     "cli": "The product path end to end. A `wasmbox pool --size 2` runs beside the bench, in its "
            "own cgroup when the runner delegates one (pool_cgroup). Each round, in a shuffled "
-           "order: `wasmbox run --json hello.wasm` (cold) and the same with --pool (pooled); "
-           "t_cli_ms is the CLI process from spawn to exit, so it includes Python's start "
-           "(both alike), and seconds is the run as the JSON reports it (cold: QEMU's spawn "
-           "to its exit; pooled: from go). Before each run the bench waits until the pool is "
-           "full. refill_ms: once per round, every paused slot is taken at once (then "
-           "dropped), and the time until the pool reports --size paused slots again: the "
-           "replacements' spawn to their QMP-ready pause, side by side. A pooled "
-           "run that went cold anyway counts in pooled_fallbacks and fails the bench. "
-           "paused_rss_kib: each paused QEMU's VmRSS, sampled once the pool is full; "
-           "paused_cgroup_kib: each slot cgroup's memory.current (page cache it touched "
-           "included). slot_age_ms: how long the slot a pooled run got had waited paused.",
+           "order: `wasmbox run --json hello.wasm` (cold) and the same with --pool (pooled), "
+           "each with the product's defaults for its path: cold sizes guest RAM for the module, "
+           "a slot has the pool's --guest-ram (guest_ram_mib per run; pool_limits). t_cli_ms "
+           "is the CLI process from spawn to exit, so it includes Python's start (both alike); "
+           "seconds is the run as the JSON reports it (cold: QEMU's spawn to its exit; "
+           "pooled: from go). Before each run the bench waits until the pool is settled: "
+           "--size paused slots and nothing else (no slot spawning, taken or being killed). "
+           "A pooled run takes a slot, and the pool starts its replacement at once: that "
+           "QEMU's start shares the machine with the pooled run (a cold run has nothing "
+           "beside it), as it would in use. refill_ms: once per round, every paused slot is "
+           "taken at once, and the time from the first take to the pool reporting --size "
+           "paused slots again: the replacements' spawn to their QMP-ready pause, with the "
+           "pool's own work (slot setup one after the other, its QMP polling) included. A "
+           "pooled run that went cold anyway fails the bench. Paused slot memory, sampled "
+           "when settled, per paused QEMU: rss_anon_kib (RssAnon: its own pages, mostly guest "
+           "RAM the boot touched), pss_kib (smaps_rollup Pss: QEMU's shared binary and "
+           "libraries divided among the processes using them), rss_kib (VmRSS, shared pages "
+           "counted in full); and, with a cgroup, the slot cgroup's memory.stat anon and file "
+           "(file pages are charged to the cgroup that read them first, often another, so "
+           "file is small and order-dependent). slot_age_ms: how long the slot a pooled run "
+           "got had waited paused.",
     "qemu-alone": "The base machine and devices with -S (no guest code runs) and -qmp stdio. "
                   "t_first_ms is the QMP greeting, which QEMU sends before it builds the board; "
                   "t_main_ms is the reply to qmp_capabilities, which comes from the main loop, "
@@ -341,15 +351,16 @@ def run_once(cmd, tmp, out_size, qmp=False, timeout=60, paused=None):
 
 def bench_cgroup():
     """A cgroup for the pool beside the job's, as the kvm job makes one (design/erika.md 6d):
-    when this process runs in a delegated service cgroup's "runner" leaf. Else None."""
+    when this process runs in a delegated service cgroup's "runner" leaf. None elsewhere; on
+    the runner, a failure stops the bench (results without the product's cgroups would pass
+    for the real thing)."""
     try:
         with open("/proc/self/cgroup") as f:
             own = next(line[3:].strip() for line in f if line.startswith("0::"))
     except (OSError, StopIteration):
         return None
     svc = "/sys/fs/cgroup" + os.path.dirname(own)
-    if os.path.basename(own) != "runner" or not os.access(
-            os.path.join(svc, "cgroup.subtree_control"), os.W_OK):
+    if os.path.basename(own) != "runner":
         return None
     try:
         with open(os.path.join(svc, "cgroup.subtree_control"), "w") as f:
@@ -357,8 +368,8 @@ def bench_cgroup():
         d = os.path.join(svc, "wasmbox-bench-%d" % os.getpid())
         os.mkdir(d)  # the runner's job-cleanup.sh removes it
         return d
-    except OSError:
-        return None
+    except OSError as e:
+        m1.die("the runner's cgroup isn't delegated (design/erika.md 6d): %s" % e)
 
 
 def cli_bench(accel, runs, warmup, rng, tmp):
@@ -371,10 +382,10 @@ def cli_bench(accel, runs, warmup, rng, tmp):
     sock = os.path.join(pdir, "pool.sock")
     cg = bench_cgroup()
     size = 2
-    log = open(os.path.join(tmp, "pool.log"), "wb")
-    pool = subprocess.Popen([sys.executable, cli, "pool", "--dir", pdir, "--size", str(size),
-                             "--accel", accel, "--cgroup", cg or "none"],
-                            stdout=subprocess.DEVNULL, stderr=log)
+    with open(os.path.join(tmp, "pool.log"), "wb") as log:
+        pool = subprocess.Popen([sys.executable, cli, "pool", "--dir", pdir, "--size",
+                                 str(size), "--accel", accel, "--cgroup", cg or "none"],
+                                stdout=subprocess.DEVNULL, stderr=log)
 
     def status():
         c = wasmbox.wbpool.PoolClient(sock)
@@ -383,26 +394,41 @@ def cli_bench(accel, runs, warmup, rng, tmp):
         finally:
             c.close()
 
-    def full(timeout=120):
+    def slot_dirs():
+        return [n for n in os.listdir(pdir) if n.startswith("slot-")]
+
+    def full(settled=True, timeout=120):
+        """--size paused slots; settled: and nothing else (none spawning, taken, running or
+        still being killed: its directory goes last)."""
         end = time.monotonic() + timeout
         while time.monotonic() < end:
             try:
-                if status().get("paused", 0) >= size:
-                    return True
+                st = status()
+                if st.get("paused", 0) >= size and (not settled or (
+                        st.get("paused") == size and not st.get("spawned") and
+                        not st.get("taken") and not st.get("running") and
+                        len(slot_dirs()) == size)):
+                    return st
             except OSError:
                 pass
             if pool.poll() is not None:
                 break
-            time.sleep(0.005)
-        log.flush()
+            time.sleep(0.001)
         with open(os.path.join(tmp, "pool.log"), "rb") as f:
-            m1.die("the pool never filled: %s" % f.read()[-1500:].decode("utf-8", "replace"))
+            m1.die("the pool never settled: %s" % f.read()[-1500:].decode("utf-8", "replace"))
+
+    def kib(path, key):
+        with open(path) as f:
+            for line in f:
+                if line.startswith(key + ":"):
+                    return int(line.split()[1])
+        return None
 
     def paused_memory():
-        rss, cgm = [], []
-        for n in os.listdir(pdir):
-            if not n.startswith("slot-"):
-                continue
+        """Per paused slot (call when settled: every slot directory is a paused slot)."""
+        out = []
+        for n in slot_dirs():
+            m = {}
             for p in os.listdir("/proc"):
                 if not p.isdigit():
                     continue
@@ -410,17 +436,21 @@ def cli_bench(accel, runs, warmup, rng, tmp):
                     with open("/proc/%s/cmdline" % p, "rb") as f:
                         if os.path.join(pdir, n).encode() not in f.read():
                             continue
-                    with open("/proc/%s/status" % p) as f:
-                        rss += [int(line.split()[1]) for line in f if line.startswith("VmRSS:")]
+                    m["rss_kib"] = kib("/proc/%s/status" % p, "VmRSS")
+                    m["rss_anon_kib"] = kib("/proc/%s/status" % p, "RssAnon")
+                    m["pss_kib"] = kib("/proc/%s/smaps_rollup" % p, "Pss")
                 except OSError:
                     pass
             if cg:
                 try:
-                    with open(os.path.join(cg, n, "memory.current")) as f:
-                        cgm.append(int(f.read()) >> 10)
-                except OSError:
+                    with open(os.path.join(cg, n, "memory.stat")) as f:
+                        st = dict(line.split() for line in f)
+                    m["cgroup_anon_kib"] = int(st["anon"]) >> 10
+                    m["cgroup_file_kib"] = int(st["file"]) >> 10
+                except (OSError, KeyError, ValueError):
                     pass
-        return rss, cgm
+            out.append(m)
+        return out
 
     def one(pooled):
         j = os.path.join(tmp, "cli.json")
@@ -430,28 +460,36 @@ def cli_bench(accel, runs, warmup, rng, tmp):
         if pooled:
             cmd += ["--pool", sock]
         t0 = time.monotonic()
-        p = subprocess.run(cmd + [hello_], capture_output=True, timeout=120)
+        # Its own session: on a timeout the CLI and its cold QEMU go together.
+        p = subprocess.Popen(cmd + [hello_], stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                             start_new_session=True)
+        try:
+            stdout, stderr = p.communicate(timeout=120)
+        except subprocess.TimeoutExpired:
+            os.killpg(p.pid, 9)
+            p.communicate()
+            m1.die("cli run timed out")
         t_cli = (time.monotonic() - t0) * 1000
+        if not os.path.exists(j):
+            m1.die("cli run wrote no JSON (exit %s): %s" % (p.returncode, stderr[-800:]))
         with open(j) as f:
             res = json.load(f)
         if res.get("status") != "exit" or res.get("code") != 0 or \
-                p.stdout != b"hello from wasm\n":
-            m1.die("cli run failed: %s %s" % (res, p.stderr[-500:]))
+                stdout != b"hello from wasm\n":
+            m1.die("cli run failed: %s %s" % (res, stderr[-500:]))
         return t_cli, res
 
     samples = {"cold": [], "pooled": []}
-    refill, ages, rss, cgm, fallbacks = [], [], [], [], 0
+    refill, ages, mem, fallbacks = [], [], [], 0
     try:
-        full()
+        limits = full()["limits"]
         for rnd in range(warmup + runs):
             order = ["cold", "pooled"]
             rng.shuffle(order)
             for n in order:
                 full()
                 if rnd >= warmup and n == "pooled":
-                    a, b = paused_memory()
-                    rss += a
-                    cgm += b
+                    mem += paused_memory()
                 t_cli, res = one(n == "pooled")
                 if n == "pooled":
                     if res.get("path") != "pooled":
@@ -460,7 +498,9 @@ def cli_bench(accel, runs, warmup, rng, tmp):
                         ages.append(res["slot_age_ms"])
                 if rnd >= warmup:
                     samples[n].append({"t_cli_ms": round(t_cli, 2),
-                                       "seconds": res.get("seconds"), "path": res.get("path")})
+                                       "seconds": res.get("seconds"), "path": res.get("path"),
+                                       "guest_ram_mib": res.get("guest_ram_mib"),
+                                       "slot_cgroup": res.get("slot_cgroup")})
             # Refill: every paused slot taken at once (and dropped: the pool kills them); the
             # time until the pool is full again is its replacements' spawn to paused.
             full()
@@ -472,36 +512,39 @@ def cli_bench(accel, runs, warmup, rng, tmp):
                     m1.die("refill: take failed: %s" % why)
                 os.close(got[1])
                 os.close(got[2])
-            full()
+            full(settled=False)  # the takers hold their slots: --size paused beside them
             if rnd >= warmup:
                 refill.append((time.monotonic() - t0) * 1000)
             for c in takers:
-                c.close()
+                c.close()  # the pool kills those slots; the next full() waits for that
     finally:
         pool.send_signal(2)
         try:
             pool.wait(60)
         except subprocess.TimeoutExpired:
             pool.kill()
-        log.close()
     if fallbacks:
         m1.die("%d pooled runs went cold: the comparison would be wrong" % fallbacks)
-    out = {"pool_size": size, "pool_cgroup": cg is not None, "pooled_fallbacks": fallbacks}
+    out = {"pool_size": size, "pool_cgroup": cg is not None, "pool_limits": limits,
+           "pooled_fallbacks": fallbacks}
     for n, xs in samples.items():
         out[n] = {"runs": xs, "t_cli_ms": m1.stats([x["t_cli_ms"] for x in xs]),
                   "seconds_ms": m1.stats([x["seconds"] * 1000 for x in xs])}
     out["refill_ms"] = m1.stats(refill)
     out["slot_age_ms"] = m1.stats(ages)
-    out["paused_rss_kib"] = m1.stats(rss)
-    if cgm:
-        out["paused_cgroup_kib"] = m1.stats(cgm)
+    out["paused_slot_memory"] = {
+        k: m1.stats([m[k] for m in mem if m.get(k) is not None])
+        for k in ("rss_anon_kib", "pss_kib", "rss_kib", "cgroup_anon_kib", "cgroup_file_kib")
+        if any(m.get(k) is not None for m in mem)}
+    pm = out["paused_slot_memory"]
     print("bench: cli  cold %7.1f ms  pooled %7.1f ms (CLI, medians); runs %.1f / %.1f ms; "
-          "refill %.1f ms; paused RSS %d KiB%s" % (
+          "refill %.1f ms; paused slot: anon %s KiB, pss %s KiB%s" % (
               out["cold"]["t_cli_ms"]["median"], out["pooled"]["t_cli_ms"]["median"],
               out["cold"]["seconds_ms"]["median"], out["pooled"]["seconds_ms"]["median"],
-              out["refill_ms"]["median"], out["paused_rss_kib"]["median"],
-              ", cgroup %d KiB" % out["paused_cgroup_kib"]["median"] if cgm else ""),
-          file=sys.stderr)
+              out["refill_ms"]["median"], pm.get("rss_anon_kib", {}).get("median"),
+              pm.get("pss_kib", {}).get("median"),
+              ", cgroup anon %s KiB" % pm["cgroup_anon_kib"]["median"]
+              if "cgroup_anon_kib" in pm else ""), file=sys.stderr)
     return out
 
 
