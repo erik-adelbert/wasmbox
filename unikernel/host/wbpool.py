@@ -23,6 +23,7 @@ Type J is a JSON object; type C is console bytes (pool to client only). The pool
   client: {"op": "go", "timeout": SECONDS, "cpu_ms": N or null}  (soon after take)
   pool:   C frames, then {"op": "done", "returncode": RC, "stopped": null|"timeout"|
           "cpu-limit"|"pool", "seconds": S, "cpu_ms": N, "cpu_at_cont_ms": N, "maxrss_kib": N,
+          "t_cont": T, "t_reaped": T (time.monotonic(): the go, and QEMU gone),
           "console_dropped": N, "error": null or WHY}
 
 A slot's states go one way: spawned -> paused -> taken -> running -> dead. A client that
@@ -948,6 +949,7 @@ class Pool:
         """QEMU is gone: report to the client, delete the slot, never reuse it."""
         if s.state == "dead":
             return
+        reaped = time.monotonic()
         was = s.state
         s.state = "dead"
         if not s.eof:
@@ -1000,7 +1002,8 @@ class Pool:
                     "seconds": round(time.monotonic() - s.t0, 3) if s.t0 else None,
                     "cpu_ms": None if cpu is None else max(cpu - (s.cpu0 or 0), 0),
                     "cpu_at_cont_ms": s.cpu0, "maxrss_kib": rss,
-                    "console_dropped": c.dropped, "error": s.error}
+                    "console_dropped": c.dropped, "error": s.error,
+                    "t_cont": s.t0, "t_reaped": reaped}
             self.send(c, jframe(done))
         shutil.rmtree(s.dir, ignore_errors=True)
         self.slots.remove(s)

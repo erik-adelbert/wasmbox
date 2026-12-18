@@ -86,7 +86,14 @@ METHOD = {
            "a slot has the pool's --guest-ram (guest_ram_mib per run; pool_limits). t_cli_ms "
            "is the CLI process from spawn to exit, so it includes Python's start (both alike); "
            "seconds is the run as the JSON reports it (cold: QEMU's spawn to its exit; "
-           "pooled: from go). Before each run the bench waits until the pool is settled: "
+           "pooled: from go). steps_ms: when each step of the CLI ended, in ms from the "
+           "spawn, from the JSON's timeline (one CLOCK_MONOTONIC for the bench, the CLI and "
+           "the pool): python_start (the CLI's first statement), imported, parsed; cold: "
+           "cold_input (input, output and rootfs files written), cold_spawn (QEMU's spawn "
+           "begins), cold_spawned (Popen returned), cold_reaped (QEMU gone), cold_finished (output read); pooled: pool_needs (the run's needs and the "
+           "kernel's hash), pool_taken, pool_input, pool_cont (the pool handles the go, just "
+           "before QMP cont) and pool_reaped (the pool's own times), pool_done (its done received), pool_finished; then output (stdout written) "
+           "and exit (the bench saw the process end). Before each run the bench waits until the pool is settled: "
            "--size paused slots and nothing else (no slot spawning, taken or being killed). "
            "A pooled run takes a slot, and the pool starts its replacement at once: that "
            "QEMU's start shares the machine with the pooled run (a cold run has nothing "
@@ -477,7 +484,18 @@ def cli_bench(accel, runs, warmup, rng, tmp):
         if res.get("status") != "exit" or res.get("code") != 0 or \
                 stdout != b"hello from wasm\n":
             m1.die("cli run failed: %s %s" % (res, stderr[-500:]))
-        return t_cli, res
+        return t0, t_cli, res
+
+    def steps(res, t0, t_cli):
+        """The run's timeline, in ms from the bench's spawn (METHOD["cli"])."""
+        tl = res.get("timeline")
+        if not tl:
+            m1.die("cli run's JSON has no timeline")
+        at = (tl["start"] - t0) * 1000
+        out = {"python_start": round(at, 2)}
+        out.update({k: round(at + v, 2) for k, v in sorted(tl["ms"].items(), key=lambda kv: kv[1])})
+        out["exit"] = round(t_cli, 2)
+        return out
 
     samples = {"cold": [], "pooled": []}
     refill, ages, mem, fallbacks = [], [], [], 0
@@ -490,7 +508,7 @@ def cli_bench(accel, runs, warmup, rng, tmp):
                 full()
                 if rnd >= warmup and n == "pooled":
                     mem += paused_memory()
-                t_cli, res = one(n == "pooled")
+                t_spawn, t_cli, res = one(n == "pooled")
                 if n == "pooled":
                     if res.get("path") != "pooled":
                         fallbacks += 1
@@ -500,7 +518,8 @@ def cli_bench(accel, runs, warmup, rng, tmp):
                     samples[n].append({"t_cli_ms": round(t_cli, 2),
                                        "seconds": res.get("seconds"), "path": res.get("path"),
                                        "guest_ram_mib": res.get("guest_ram_mib"),
-                                       "slot_cgroup": res.get("slot_cgroup")})
+                                       "slot_cgroup": res.get("slot_cgroup"),
+                                       "steps_ms": steps(res, t_spawn, t_cli)})
             # Refill: every paused slot taken at once (and dropped: the pool kills them); the
             # time until the pool is full again is its replacements' spawn to paused.
             full()
@@ -529,7 +548,10 @@ def cli_bench(accel, runs, warmup, rng, tmp):
            "pooled_fallbacks": fallbacks}
     for n, xs in samples.items():
         out[n] = {"runs": xs, "t_cli_ms": m1.stats([x["t_cli_ms"] for x in xs]),
-                  "seconds_ms": m1.stats([x["seconds"] * 1000 for x in xs])}
+                  "seconds_ms": m1.stats([x["seconds"] * 1000 for x in xs]),
+                  "steps_ms": {k: m1.stats([x["steps_ms"][k] for x in xs])
+                               for k in xs[0]["steps_ms"]
+                               if all(k in x["steps_ms"] for x in xs)}}
     out["refill_ms"] = m1.stats(refill)
     out["slot_age_ms"] = m1.stats(ages)
     out["paused_slot_memory"] = {

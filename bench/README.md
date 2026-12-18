@@ -126,7 +126,7 @@ QEMU alone (`qemu-alone`) takes 182 ms to ready: spawn to the reply to `qmp_capa
 
 The split between the first two rows of the phase table assumes that the virtual counter starts when KVM creates the VM. That is about 29 ms before QEMU is ready (153 against 182 ms), so the second row also holds QEMU's last setup: device reset and copying the kernel and initrd into guest RAM. A cross-variant estimate puts the guest's own early boot at roughly 15 ms: 217.6 ms to `main`, minus QEMU's 182.5, minus the 21.4 after time init.
 
-**The product path (`cli`, #44):** the same bench runs `wasmbox run hello.wasm` cold and through a `wasmbox pool --size 2`, taking turns, timed from the CLI's spawn to its exit (Python's start included, both alike). It also records each paused slot's memory and the refill time: every paused slot taken at once, until the pool is full again. A pooled run that falls back cold fails the bench.
+**The product path (`cli`, #44):** the same bench runs `wasmbox run hello.wasm` cold and through a `wasmbox pool --size 2`, taking turns, timed from the CLI's spawn to its exit (Python's start included, both alike). It also records each paused slot's memory and the refill time: every paused slot taken at once, until the pool is full again. A pooled run that falls back cold fails the bench. Each run's `steps_ms` (#83) places the CLI's steps (Python's start, imports, argument parsing, the input, the spawn, or the pool's take and its handling of the go, QEMU's end, the output) on the bench's clock, from `wasmbox run --json`'s `timeline`.
 
 `m2-coldstart-20261218T125830Z-4ddffad54e4a.json` (medians of 15 interleaved rounds, middle half in brackets; pool of 2 in its own cgroup):
 
