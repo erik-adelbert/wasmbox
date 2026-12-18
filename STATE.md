@@ -105,8 +105,8 @@ the `harness` PR test/44-pool-security:
    code is a module (`host/wbcli.py`, `host/wasmbox` a launcher), bytecode cached, os._exit
    once everything is written: on the Pi cold 580 -> 458 ms, pooled 458 -> 328 ms (Python's
    start 70, imports 99, teardown 4-5 ms; bench/README.md, the before/after JSONs). Fix 2
-   (#90, draft): the pool reads a go before spawning a replacement (the 26 ms); it waits on
-   #89 (harness: test_slots' dropped-slot wait raced the slot directory's removal). Left:
+   (#90, with #89's test fix): the pool reads a go before spawning a replacement: go to
+   cont 24.6 -> 0.8 ms, pooled CLI 293 ms on the Pi. Left:
    the kernel's SHA-256 (16 ms), and Python itself (~175 ms to parsed arguments).
    #45 (baselines): option 1, Erika's choice: `bench/m2_baselines.py`, run by Erika on the Pi
    outside CI (design/erika.md 6e), from CI's `unikernel` artifact (which now carries
