@@ -31,7 +31,8 @@ if [[ "${SKIP_MODULE_BUILD:-0}" != 1 ]]; then
     rm -rf /t/rootfs && mkdir -p /t/rootfs/dev /t/rootfs/tmp
     "$WASI_SDK/bin/clang" --target=wasm32-wasip1 -O2 -o /t/rootfs/hello.wasm /u/examples/hello.c
     for m in exit3 exit256 nonl forge oob oob_edge oob_wrap recurse grow heapoom random escape wasi_escape loop \
-        io_args io_echo io_binary io_interleave io_flood io_spin io_writes io_sleep cpu_work cpu_random fs_probe; do
+        io_args io_echo io_binary io_interleave io_flood io_spin io_writes io_sleep cpu_work cpu_random fs_probe \
+        mem_touch; do
       "$WASI_SDK/bin/clang" --target=wasm32-wasip1 -O1 -o "/t/rootfs/$m.wasm" "/u/tests/$m.c"
     done
     # #39: mem_limit as is, with an 8 MiB initial memory, and with a 2 MiB maximum.
@@ -84,6 +85,9 @@ expect() {
 }
 # run.sh exits with the module's status, or 125 when WAMR reports an exception.
 expect product hello 0 '^hello from wasm$' '^@: /hello.wasm exited with 0$'
+# #45: the baselines' memory workload, at its default 16 MiB (16 x 32640).
+expect product mem_touch 0 '^mem_touch: 16 MiB touched, checksum 522240$' \
+  '^@: /mem_touch.wasm exited with 0$'
 expect product exit3 3 '^@: /exit3.wasm exited with 3$'
 expect product exit256 125 '^@: /exit256.wasm exited with 256$'
 expect product nonl 3 '^@: /nonl.wasm exited with 3$'

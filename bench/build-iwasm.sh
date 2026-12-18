@@ -6,7 +6,8 @@
 # Usage: bench/build-iwasm.sh       (on the host that will run it, or one with the same libc:
 #                                    CI builds on ubuntu-24.04-arm for the Pi's Ubuntu 24.04)
 # Needs git, cmake, a C compiler. Output in $WASMBOX_WORK/out/bench: iwasm, iwasm.txt (versions),
-# and rusage (bench/rusage.c, static), the helper bench/m1.py measures peak RSS with.
+# rusage (bench/rusage.c, static), the helper bench/m1.py measures peak RSS with, and fc-init
+# (bench/fc-init.c, static), the Firecracker baseline guest's /init (#45).
 set -euo pipefail
 
 here="$(cd "$(dirname "$0")" && pwd)"
@@ -41,4 +42,5 @@ cp "$bld/iwasm" "$out/iwasm"
   echo "libc: $(ldd --version 2>&1 | head -1)"
 } > "$out/iwasm.txt"
 cc -O2 -static -Wall -Wextra -Werror -o "$out/rusage" "$here/rusage.c"
-echo "iwasm: $out/iwasm ($(stat -c %s "$out/iwasm") bytes), rusage: $out/rusage"
+cc -O2 -static -Wall -Wextra -Werror -o "$out/fc-init" "$here/fc-init.c"
+echo "iwasm: $out/iwasm ($(stat -c %s "$out/iwasm") bytes), rusage: $out/rusage, fc-init: $out/fc-init"
