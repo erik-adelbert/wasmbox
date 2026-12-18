@@ -168,6 +168,12 @@ From `m2-coldstart-20261218T135415Z-156c03afe95d.json` (before) and `m2-coldstar
 - **#97 removed the kernel's hash:** in `m2-coldstart-20261218T223446Z-9689cc3a7578.json` (CI run
   50397781421, main after #97), the kernel's identity (parsed to `pool_needs`) takes 1.1 ms,
   against 16.3 ms, and a pooled `wasmbox run` takes 277.2 ms from spawn to exit. Cold: 448.0 ms.
+- **#99 cut the imports** (ctypes, hashlib and secrets only where used): in
+  `m2-coldstart-20261218T235111Z-1825be75ea90.json` (CI run 50410087683), 80.8 ms against 99.1;
+  a pooled `wasmbox run` takes **266.7 ms** from spawn to exit, cold 426.8 ms.
+- **Where #83 leaves it:** pooled, 458.3 -> 266.7 ms, of which the guest's run is about 94 ms
+  and Python about 150 ms (its start 68 ms, the imports 81 ms). A static CLI, without Python,
+  is #100, once the CLI is stable.
 - **Not changes:** the cold output step's 2.2 → 6.7 ms comes from subtracting medians while the late steps vary from run to run; the median of each run's own gap is 1.7 ms in both. The run itself is 5–7 ms slower after, with the CPU at 1.4 → 1.2 GHz (`ondemand`) against 1.6 → 1.4 GHz before; #86 changed nothing in the run.
 
 ## M2: baselines (#45)
