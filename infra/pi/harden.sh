@@ -138,10 +138,13 @@ EOF
 restart_runner() {
   systemctl kill -s KILL "$1" 2>/dev/null || true
   systemctl restart "$1"
-  local procs="/sys/fs/cgroup/system.slice/$1/cgroup.procs"
-  if [[ -s "$procs" ]]; then
-    echo "WARNING: processes left in $1's own cgroup: $(tr '\n' ' ' < "$procs")"
-  fi
+  local procs="/sys/fs/cgroup/system.slice/$1/cgroup.procs" left="" _
+  for _ in 1 2 3 4 5; do # cgroupfs files have size 0: read them; a SIGKILL takes a moment
+    left="$(tr '\n' ' ' < "$procs" 2>/dev/null)"
+    [[ -z "$left" ]] && return 0
+    sleep 1
+  done
+  echo "WARNING: processes left in $1's own cgroup: $left"
 }
 
 say "6. Runner service sandbox (systemd)"
@@ -185,10 +188,16 @@ TasksMax=1024
 Delegate=cpu memory pids
 DelegateSubgroup=runner
 ReadWritePaths=/sys/fs/cgroup/system.slice/%n
-# The runner's user manager (linger, for rootless Podman) is out of reach: through its bus a
-# job could start processes outside the caps above (systemd-run --user).
+# A bound on the cgroups a job can make (each costs kernel memory); the limit file is root's.
+ExecStartPre=+/bin/sh -c 'echo 256 > /sys/fs/cgroup/system.slice/%n/cgroup.max.descendants'
+# No user manager for the runner (linger off, below): through its bus a job could start
+# processes outside the caps above. /run/user is hidden too; pi-check also looks for a bus
+# through /proc/PID/root.
 InaccessiblePaths=-/run/user
 EOF
+  # A lingering user manager runs as the runner, outside this sandbox: it starts the units a
+  # job writes in ~/.config/systemd/user at every boot, and its bus starts any command.
+  loginctl disable-linger "$RUNNER_USER" 2>/dev/null || true
   systemctl daemon-reload
   restart_runner "$unit"
 fi
@@ -204,15 +213,17 @@ find /tmp /var/tmp -mindepth 1 -user "$(id -un)" -delete 2>/dev/null
 own="$(sed -n 's/^0:://p' /proc/self/cgroup)"
 svc="/sys/fs/cgroup${own%/*}"
 if [[ "${own##*/}" == runner && -w "$svc/cgroup.procs" ]]; then
+  shopt -s dotglob nullglob
   for d in "$svc"/*/; do
     d="${d%/}"
     [[ "$d" == "$svc/runner" ]] && continue
-    echo 1 > "$d/cgroup.kill" 2>/dev/null
+    { echo 1 > "$d/cgroup.kill"; } 2>/dev/null
     for _ in 1 2 3 4 5 6 7 8 9 10; do
       find "$d" -depth -type d -exec rmdir {} \; 2>/dev/null
       [[ -d "$d" ]] || break
       sleep 0.5
     done
+    [[ -d "$d" ]] && echo "job-cleanup: cgroup ${d##*/} still holds processes"
   done
 fi
 exit 0

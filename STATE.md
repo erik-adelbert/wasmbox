@@ -78,12 +78,13 @@ TCG, `-cpu cortex-a72`:
    cgroup v2 delegated to the pool (`--cgroup DIR`; `--cgroup none` opts out). The limits hold
    against the guest, not against an escaped QEMU (same uid). The Pi's runner unit has
    ProtectControlGroups=yes and no delegation: the `harness` PR ci/44-pi-pool-cgroup (harden.sh:
-   Delegate=cpu memory pids, DelegateSubgroup=runner, ReadWritePaths= on that cgroup only,
-   /run/user hidden; pi-check checks all of it; the kvm job makes a per-run pool cgroup and
-   requires the cgroup checks; job-cleanup.sh removes it) waits for Erika (erika.md 6d: re-run
-   harden.sh first). Tested on systemd 255 with the same drop-in: test_pool as the service
-   33/33. For #45: jobs have no /run/user, so rootless Podman needs XDG_RUNTIME_DIR set to a
-   job directory (and the cgroupfs cgroup manager: no user bus). Then
+   Delegate=cpu memory pids, DelegateSubgroup=runner, ReadWritePaths= on that cgroup only, 256
+   cgroups at most, linger off and /run/user hidden; pi-check checks all of it; the kvm job
+   makes a per-run pool cgroup and requires the cgroup checks; job-cleanup.sh removes it)
+   waits for Erika (erika.md 6d: re-run harden.sh first). Tested on systemd 255 with the same
+   drop-in: test_pool as the service 33/33. For #45: in the runner's sandbox rootless Podman
+   gets no subuid range (NoNewPrivileges) and can't mount /proc for a container
+   (ProtectKernelTunables): the container baseline needs another way. Then
    the `harness` PR with tests/security/pool
    (isolation across slots, `random_get` per run), then pooled against cold on the Pi.
    #45 (baselines) is unblocked: rootless Podman works for the Pi's runner (2026-12-18:

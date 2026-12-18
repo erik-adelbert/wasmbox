@@ -34,10 +34,14 @@ cg_delegated() { local d; d="$(svc_cg)" && [[ -w "$d/cgroup.subtree_control" ]] 
 # Anything writable in cgroupfs but the service's subtree and the files Delegate= hands over
 # (*.pressure: only PSI triggers).
 cg_rest_writable() { local s; s="$(svc_cg)" || s="$(own_cg)"
+  s="$(printf '%s' "$s" | sed 's/[][\\*?]/\\&/g')" # a pattern for find -path
   [[ -n "$(find /sys/fs/cgroup -path "$s/*" -type d -prune -o -writable ! -path "$s" \
     ! -path "$s/cgroup.procs" ! -path "$s/cgroup.subtree_control" ! -path "$s/cgroup.threads" \
     ! -path "$s/memory.oom.group" ! -path "$s/memory.reclaim" ! -path "$s/*.pressure" \
     -print -quit 2>/dev/null)" ]]; }
+# Any user manager's bus, reached through a process's root (an overmount on /run/user doesn't
+# stop that): a job could start processes outside the service's caps.
+bus_reachable() { local b; for b in /proc/[0-9]*/root/run/user/*/bus; do [[ -S "$b" ]] && return 0; done; return 1; }
 bpf_off() { [[ "$(cat /proc/sys/kernel/unprivileged_bpf_disabled)" != 0 ]]; }
 sysctl_is() { [[ "$(cat "/proc/sys/${1//.//}" 2>/dev/null)" == "$2" ]]; }
 ipv6_off_everywhere() { # every interface and the default for new ones, not only "all"
@@ -67,7 +71,8 @@ if [[ "${1:-}" != admin ]]; then
   check  "memory is capped by the service cgroup"      mem_capped
   check  "the service cgroup is delegated (cpu memory pids)" cg_delegated
   refuse "the rest of the cgroup tree is not writable" cg_rest_writable
-  refuse "/run/user is hidden (no user manager's bus)" ls /run/user
+  refuse "/run/user is hidden"                         ls /run/user
+  refuse "no user manager's bus reachable (via /proc)" bus_reachable
   fi
 fi
 
@@ -100,6 +105,7 @@ if [[ "${1:-}" == admin ]]; then
   check  "sshd: root login off"                        bash -c 'sshd -T | grep -qx "permitrootlogin no"'
   check  "sshd: AllowUsers restricted"                 bash -c 'sshd -T | grep -q "^allowusers "'
   check  "runner service has a sandbox drop-in"        bash -c 'ls /etc/systemd/system/actions.runner.*.d/10-sandbox.conf'
+  refuse "the runner has no lingering user manager"    test -e /var/lib/systemd/linger/runner
   check  "unattended-upgrades enabled"                 systemctl is-enabled unattended-upgrades
   refuse "bluetooth service is not running"            systemctl is-active bluetooth
 fi
