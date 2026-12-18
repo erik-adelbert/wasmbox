@@ -74,6 +74,8 @@ job on the Pi, uploading `m2-coldstart.json` in the `m1-bench` artifact. Without
 `--allow-tcg` only checks the script (Docker buffers QEMU's output there, so its times mean
 nothing).
 
+**The interrupt controller.** Before the runs, the bench asks QEMU over QMP which GIC it builds for the base command (`query-gic-capabilities` and the GIC devices in `info qtree`) and records it as `gic`. Under KVM, `kvm-arm-gic` is KVM's in-kernel GICv2, backed by the Pi's GIC-400 virtualization interface; `arm_gic` would be QEMU's userspace emulation, an exit to QEMU on every interrupt. The bench warns if KVM runs without the in-kernel GIC. The guest drives a GICv2 only (`CONFIG_LIBUKINTCTLR_GICV2`).
+
 ### Results (Pi 4, KVM)
 
 The results are in `m2-coldstart-20261217T215034Z-b77156cff834.json`: medians of 15 interleaved runs. That run's `base` is the PCI-free kernel, still with the banner. Its `quiet` variant is the same kernel without the banner, which is today's product kernel. Since then the script has dropped that variant, because it now matches `base`.
