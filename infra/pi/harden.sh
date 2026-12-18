@@ -134,10 +134,13 @@ EOF
 
 # The runner unit has KillMode=process: a restart can leave a job's processes in the service
 # cgroup, where they would keep jobs from enabling controllers for their own cgroups.
-# Kill everything in it first (this ends a running job: run harden.sh while the runner idles).
+# Stop it first (SIGTERM: the runner ends its GitHub session; after a SIGKILL GitHub refused the
+# new one for minutes), then kill what's left, then start (this ends a running job: run
+# harden.sh while the runner idles).
 restart_runner() {
+  systemctl stop "$1"
   systemctl kill -s KILL "$1" 2>/dev/null || true
-  systemctl restart "$1"
+  systemctl start "$1"
   local procs="/sys/fs/cgroup/system.slice/$1/cgroup.procs" left="" _
   for _ in 1 2 3 4 5; do # cgroupfs files have size 0: read them; a SIGKILL takes a moment
     left="$(tr '\n' ' ' < "$procs" 2>/dev/null)"
