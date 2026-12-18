@@ -24,3 +24,16 @@ WASMTIME_VERSION=v51.0.1
 WASMTIME_TAR=wasmtime-v51.0.1-aarch64-linux.tar.xz
 WASMTIME_SHA256=84646ecd42823fb3cbec4479d0c0c629f0e99bf441a73e3bbee0366658ca729a
 WASMTIME_URL=https://github.com/bytecodealliance/wasmtime/releases/download/$WASMTIME_VERSION/$WASMTIME_TAR
+# The M2 baselines (bench/m2_baselines.py, #45), fetched by the script on the Pi, outside CI.
+# gVisor: the release bucket serves runsc only inside this tarball now (runsc plus the
+# gvisor-bin/ sidecars it needs); the sha512 is upstream's.
+GVISOR_VERSION=20261214.0
+GVISOR_URL=https://storage.googleapis.com/gvisor/releases/release/$GVISOR_VERSION/aarch64/gvisor.tar.bz2
+GVISOR_SHA512=0afc778f8fb97022db7de6f8cabff82c2d9e588b3630126634f2b2e0c3f3e97dc76994ee015fad0a3d611386ea445e9fdb4d84dafca63528c29abbd1fcb6f09d
+FIRECRACKER_VERSION=v1.19.0
+FIRECRACKER_URL=https://github.com/firecracker-microvm/firecracker/releases/download/$FIRECRACKER_VERSION/firecracker-$FIRECRACKER_VERSION-aarch64.tgz
+FIRECRACKER_SHA256=73ff6d342a3a318c8c233325dbcbc422ee40713ea174d53c190bf76cd2f6d19d
+# Firecracker's CI guest kernel for its v1.13 series (Linux 6.1, virtio-mmio, ext4, devtmpfs,
+# GICv2 and v3 built in). No upstream checksum: this one is ours, from the first download.
+FC_KERNEL_URL=https://s3.amazonaws.com/spec.ccfc.min/firecracker-ci/v1.13/aarch64/vmlinux-6.1.141
+FC_KERNEL_SHA256=69aa3308219ec1a070bc9a8e7f80c3b34056fed8ae05efb44e55f73b31adde44

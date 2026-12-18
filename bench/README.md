@@ -140,3 +140,20 @@ The split between the first two rows of the phase table assumes that the virtual
 - **A paused slot holds 27.2 MiB of its own memory** (RssAnon, and the slot cgroup's `anon` alike), 35.4 MiB PSS, 48.1 MiB RSS with QEMU's shared pages; the cgroup's file pages are 32 KiB. Of 256 MiB of guest RAM, a slot that ran no guest code has touched about 27 MiB. A pool of N slots costs about 35 MiB × N.
 - **Refill:** 2 slots taken at once are replaced in 264.6 ms [261.8–268.5]. A slot is ready about 182 ms after its spawn; the pool sets slots up one after another.
 - **No pooled run fell back cold** (0 of 15); the slots had waited 0.4–1 s paused.
+
+## M2: baselines (#45)
+
+`bench/m2_baselines.py` compares WasmBox (cold, and pooled) with WAMR's iwasm, and with wasmtime
+natively, in a rootless Podman container, under gVisor and in a Firecracker microVM, on one host,
+taking turns, on three workloads: hello (cold start), `cpu_work` (throughput, net of the start)
+and `mem_touch` (what 64 MiB in use costs). Each run gets its own cgroup; its `memory.peak` is
+the run's memory, whatever processes the subject spreads over (Podman's conmon and container,
+gVisor's sandbox, Firecracker, QEMU). Its METHOD, in the result, says exactly what each number is.
+
+It runs outside CI, on the Pi, from Erika's account (`design/erika.md` 6e): inside the runner's
+sandbox a container can't mount its own `/proc`. It takes CI's `unikernel` artifact of a green
+`main` run, so WasmBox, iwasm and wasmtime are exactly what CI measures; gVisor, Firecracker and
+its guest kernel come pinned from `unikernel/pins.sh`. A baseline that can't run on the host is
+recorded under `unavailable`, with its error.
+
+Results: from Erika's first run.

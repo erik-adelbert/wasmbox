@@ -190,6 +190,10 @@ Full instructions: [`design/pi-setup.md`](pi-setup.md) (Ubuntu Server 24.04, KVM
 - [x] Then tell Claude. A bench PR adds the baselines to the `bench` job (a `harness` PR,
   pushed by you because it changes the workflow).
 
+**Superseded by 6e** (#45, option 1): inside the runner's sandbox a container can't mount its
+own `/proc`, so the baselines run outside CI, from your admin account. The runner's Podman
+stays as it is.
+
 **Firecracker on the Pi 4 (GICv2):** the code is there, the platform is untested by Firecracker.
 - **The code:** v1.19.0 keeps the GICv2 backend from firecracker-microvm/firecracker#1235
   (2019). Its `create_gic` tries a GICv3 first and falls back to GICv2. On the Pi 4, KVM offers
@@ -256,6 +260,54 @@ container: it can't mount `/proc`, which `ProtectKernelTunables` covers with rea
   > `kvm-smoke` pi-check all ok. The restart SIGKILLed the runner, and GitHub refused its new
   > session for about 3 minutes ("A session for this runner already exists"): the next
   > `harden.sh` stops it gracefully first.
+
+## 6e. Pi: the M2 baselines, run by you outside CI (#45)
+
+`bench/m2_baselines.py` times WasmBox (cold and pooled), WAMR's iwasm, and wasmtime natively,
+in a rootless Podman container, under gVisor and in a Firecracker microVM, taking turns, on
+three workloads (hello, a compute loop, 64 MiB of memory). It takes about 15 minutes. It runs as
+your admin user, not as the runner: the runner's sandbox stays as hardened.
+
+What it needs, and why:
+- **CI's `unikernel` artifact** of a green `main` run, and a checkout at that run's commit: the
+  same kernel, modules, iwasm and wasmtime CI measures.
+- **`/dev/kvm`** for you (QEMU and Firecracker), through the `kvm` group.
+- **Rootless Podman** for you (installed in 6c), and `e2fsprogs` (Firecracker's root image).
+- **A delegated cgroup**, which `systemd-run --user --scope -p Delegate=yes` gives: each run gets
+  its own cgroup, whose peak memory is the run's.
+- **HTTPS out** to `storage.googleapis.com` (gVisor), `github.com` (Firecracker) and
+  `s3.amazonaws.com` (its guest kernel): about 100 MB, checked against `unikernel/pins.sh`,
+  kept in `~/.cache/wasmbox/baselines`. About 1 GB of disk while it runs.
+
+- [ ] On the Pi, as your admin user, once:
+  ```bash
+  sudo apt-get update && sudo apt-get install -y gh e2fsprogs
+  sudo usermod -aG kvm "$USER"     # then log out and back in
+  test -r /dev/kvm && test -w /dev/kvm && echo kvm-ok
+  grep "^$USER:" /etc/subuid /etc/subgid    # both must print a range (for rootless Podman)
+  podman unshare true && echo userns-ok
+  gh auth login                    # artifacts need a login, even on a public repo
+  ```
+  Expected: `kvm-ok`, two ranges, `userns-ok`. If `grep` prints nothing:
+  `sudo usermod --add-subuids 300000-365535 --add-subgids 300000-365535 "$USER"`.
+- [ ] Each time (the latest green `main` run; one command per line):
+  ```bash
+  R=erik-adelbert/wasmbox
+  read -r RUN SHA < <(gh run list -R $R -w unikernel -b main -s success -L 1 --json databaseId,headSha -q '.[0]|"\(.databaseId) \(.headSha)"')
+  rm -rf ~/wb-bench ~/wb-artifact && git clone -q https://github.com/$R ~/wb-bench && git -C ~/wb-bench checkout -q "$SHA"
+  gh run download "$RUN" -R $R -n unikernel -D ~/wb-artifact
+  cd ~/wb-bench && systemd-run --user --scope -p Delegate=yes bench/m2_baselines.py --artifact ~/wb-artifact --artifact-run "$RUN" --out ~/m2-baselines.json
+  ```
+  It prints one line per subject at the end. A baseline that can't run here is reported as
+  `unavailable` with its error, and the others are measured anyway.
+  - **If `wasmtime-gvisor` is unavailable** (rootless gVisor needs user namespaces that
+    Ubuntu's AppArmor may refuse it): paste its error. Claude will say whether to re-run with
+    `--gvisor-sudo` (gVisor as root, its usual deployment), which needs a narrow sudoers rule
+    for that `runsc` (the runs have no terminal to ask a password on), and give it to you.
+  - **If `wasmtime-firecracker` is unavailable:** paste its error; that is a finding (the Pi 4's
+    GICv2 is untested upstream, 6c), and the results are reported without it.
+- [ ] Copy `~/m2-baselines.json` into this repo's working tree on your Mac (for example
+  `scp pi:m2-baselines.json bench/results/`) and tell Claude, who commits it with a summary.
 
 ## 7. Your recurring role
 
