@@ -2,7 +2,7 @@
 """M2 cold start (#43): where a run's time goes before the module, and what a lighter VMM path
 removes.
 
-Each variant is the product run's QEMU command (unikernel/host/wasmbox qemu_command, hello.wasm
+Each variant is the product run's QEMU command (unikernel/host/wbcli.py qemu_command, hello.wasm
 on the run disks) with one change. They take turns, one run each per round, so heat and clock
 changes spread over all of them alike. Per run, from just before QEMU is spawned (monotonic
 clock): the first console byte, the guest's "main at" line (and the guest's own clock there,
@@ -19,7 +19,6 @@ Usage: bench/m2_coldstart.py [--runs 15] [--warmup 2] [--out FILE] [--allow-tcg]
 """
 import argparse
 import datetime
-import importlib.machinery
 import importlib.util
 import json
 import os
@@ -43,11 +42,7 @@ sys.dont_write_bytecode = True
 import m1  # noqa: E402
 import wbio  # noqa: E402
 
-_loader = importlib.machinery.SourceFileLoader(
-    "wasmbox_cli", os.path.join(ROOT, "unikernel", "host", "wasmbox"))
-_spec = importlib.util.spec_from_loader("wasmbox_cli", _loader)
-wasmbox = importlib.util.module_from_spec(_spec)
-_loader.exec_module(wasmbox)
+import wbcli as wasmbox  # noqa: E402  (the CLI's code)
 
 MEMORY = 64 << 20  # wasmbox's default --memory
 METHOD = {
@@ -84,7 +79,12 @@ METHOD = {
            "order: `wasmbox run --json hello.wasm` (cold) and the same with --pool (pooled), "
            "each with the product's defaults for its path: cold sizes guest RAM for the module, "
            "a slot has the pool's --guest-ram (guest_ram_mib per run; pool_limits). t_cli_ms "
-           "is the CLI process from spawn to exit, so it includes Python's start (both alike); "
+           "is the CLI process from spawn to exit, so it includes Python's start (both alike). "
+           "The CLI runs as a user's install would: Python writes its modules' bytecode at "
+           "its first run and loads it afterwards, even where the bench itself runs with "
+           "PYTHONDONTWRITEBYTECODE; the bench runs the CLI once, unmeasured, before its "
+           "rounds, and cli_bytecode_cached says that this interpreter's cache of the CLI's "
+           "code was there before the first measured run. "
            "seconds is the run as the JSON reports it (cold: QEMU's spawn to its exit; "
            "pooled: from go). steps_ms: when each step of the CLI ended, in ms from the "
            "spawn, from the JSON's timeline (one CLOCK_MONOTONIC for the bench, the CLI and "
@@ -379,6 +379,20 @@ def bench_cgroup():
         m1.die("the runner's cgroup isn't delegated (design/erika.md 6d): %s" % e)
 
 
+def bytecode_current(src):
+    """Whether this interpreter's cached bytecode of src is there and current: what Python
+    checks before using it (its magic number, and src's mtime and size as the cache records)."""
+    try:
+        with open(importlib.util.cache_from_source(src), "rb") as f:
+            head = f.read(16)
+        st = os.stat(src)
+    except OSError:
+        return False
+    word = lambda i: int.from_bytes(head[i:i + 4], "little")  # noqa: E731
+    return len(head) == 16 and head[:4] == importlib.util.MAGIC_NUMBER and word(4) == 0 and \
+        word(8) == int(st.st_mtime) & 0xFFFFFFFF and word(12) == st.st_size & 0xFFFFFFFF
+
+
 def cli_bench(accel, runs, warmup, rng, tmp):
     """The "cli" section: `wasmbox run` cold against pooled, end to end (METHOD["cli"])."""
     cli = os.path.join(ROOT, "unikernel", "host", "wasmbox")
@@ -469,7 +483,7 @@ def cli_bench(accel, runs, warmup, rng, tmp):
         t0 = time.monotonic()
         # Its own session: on a timeout the CLI and its cold QEMU go together.
         p = subprocess.Popen(cmd + [hello_], stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                             start_new_session=True)
+                             start_new_session=True, env=cli_env)
         try:
             stdout, stderr = p.communicate(timeout=120)
         except subprocess.TimeoutExpired:
@@ -486,6 +500,10 @@ def cli_bench(accel, runs, warmup, rng, tmp):
             m1.die("cli run failed: %s %s" % (res, stderr[-500:]))
         return t0, t_cli, res
 
+    # As a user's install runs: Python caches the CLI's bytecode at its first run (a warm-up
+    # run here), whatever this bench's own environment says (METHOD["cli"]).
+    cli_env = {k: v for k, v in os.environ.items() if k != "PYTHONDONTWRITEBYTECODE"}
+
     def steps(res, t0, t_cli):
         """The run's timeline, in ms from the bench's spawn (METHOD["cli"])."""
         tl = res.get("timeline")
@@ -501,6 +519,8 @@ def cli_bench(accel, runs, warmup, rng, tmp):
     refill, ages, mem, fallbacks = [], [], [], 0
     try:
         limits = full()["limits"]
+        one(False)  # unmeasured: the CLI's bytecode is written here (METHOD["cli"])
+        cached = bytecode_current(wasmbox.__file__)
         for rnd in range(warmup + runs):
             order = ["cold", "pooled"]
             rng.shuffle(order)
@@ -545,7 +565,8 @@ def cli_bench(accel, runs, warmup, rng, tmp):
     if fallbacks:
         m1.die("%d pooled runs went cold: the comparison would be wrong" % fallbacks)
     out = {"pool_size": size, "pool_cgroup": cg is not None, "pool_limits": limits,
-           "pooled_fallbacks": fallbacks}
+           "pooled_fallbacks": fallbacks,
+           "cli_bytecode_cached": cached}
     for n, xs in samples.items():
         out[n] = {"runs": xs, "t_cli_ms": m1.stats([x["t_cli_ms"] for x in xs]),
                   "seconds_ms": m1.stats([x["seconds"] * 1000 for x in xs]),
