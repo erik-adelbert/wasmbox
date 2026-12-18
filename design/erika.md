@@ -202,7 +202,8 @@ stays as it is.
   The pinned guest kernel has `CONFIG_ARM_GIC=y`.
 - **Its tested platforms** (v1.19.0 README) are AWS metal instances only; on arm64, Graviton 2
   to 5, all GICv3. Nothing tests GICv2 or the Pi upstream.
-- **So:** the baseline records which GIC Firecracker created, as our bench does for QEMU. If it
+- **So:** the baseline records the host's GIC (GICv2 only on the Pi, so that is what Firecracker
+  gets; read from the host, as our bench does for QEMU). If it
   doesn't boot, or runs only through a path we can't confirm, the PR says so with the evidence,
   and the comparison is reported without it.
 
@@ -303,14 +304,19 @@ What it needs, and why:
   `unavailable` with its error, and the others are measured anyway.
   - **If `wasmtime-gvisor` is unavailable** (rootless gVisor needs user namespaces that
     Ubuntu's AppArmor refuses by default: `fork/exec /proc/self/exe: permission denied`): the
-    first run hit this. The fix in place on the Pi is a profile for that one `runsc`, letting it
-    create user namespaces (undo: `sudo rm /etc/apparmor.d/wasmbox-runsc && sudo apparmor_parser
-    -R wasmbox-runsc`):
+    first run hit this. The fix is a profile for that one `runsc`, letting it create user
+    namespaces. Add it for a run and remove it after: the binary is in a directory your account
+    can write, so while the profile is loaded anything running as you could put another program
+    at that path and get user namespaces. Add (for the default cache, no `XDG_CACHE_HOME`):
     ```bash
     RUNSC=$HOME/.cache/wasmbox/baselines/gvisor-20261214.0/runsc
     printf 'abi <abi/4.0>,\ninclude <tunables/global>\nprofile wasmbox-runsc %s flags=(unconfined) {\n  userns,\n}\n' "$RUNSC" |
       sudo tee /etc/apparmor.d/wasmbox-runsc >/dev/null
     sudo apparmor_parser -r /etc/apparmor.d/wasmbox-runsc
+    ```
+    Remove, once the run is done (`-R` takes the file, so it goes first):
+    ```bash
+    sudo apparmor_parser -R /etc/apparmor.d/wasmbox-runsc && sudo rm /etc/apparmor.d/wasmbox-runsc
     ```
     A new gVisor pin changes that path: the profile follows it.
   - **If `wasmtime-firecracker` is unavailable:** paste its error; that is a finding (the Pi 4's

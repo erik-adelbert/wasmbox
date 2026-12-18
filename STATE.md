@@ -121,7 +121,7 @@ the `harness` PR test/44-pool-security:
    m2-baselines-20261218T164401Z-2101ddc1eca9.json, all 7 subjects): hello to its result line,
    wasmbox pooled 346 ms, cold 469, Podman 449 (exit 707), gVisor 545, Firecracker 551; memory
    per hello run 57 MiB for WasmBox and Firecracker, 19-20 MiB Podman and gVisor; cpu_work
-   2.07 s in WasmBox against 82-94 ms for wasmtime anywhere (the interpreter, ~22x). Open:
+   2.07 s in WasmBox against 82-94 ms for wasmtime anywhere (the interpreter, 22-25x). Open:
    WasmBox's WAMR beats iwasm on Linux (2.07 against 2.84 s; compilers and flags differ), and
    64 MiB in use costs WasmBox 52-54 MiB, not 64. gVisor needed an AppArmor profile (erika.md 6e).
 2. M1: the product build lives in `unikernel/` (#15, done): `make m1-build`/`m1-run`/`m1-test`,

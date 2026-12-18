@@ -179,33 +179,38 @@ its guest kernel come pinned from `unikernel/pins.sh`. A baseline that can't run
 recorded under `unavailable`, with its error.
 
 `m2-baselines-20261218T164401Z-2101ddc1eca9.json`: the Pi 4 under KVM, CI run 50325229136's
-artifact (commit 2101ddc), CPU at 1.8 GHz throughout; medians of 10 rounds after 2 warm-up
+artifact (commit 2101ddc), CPU at 1.8 GHz before and after (`ondemand`); medians of 10 rounds after 2 warm-up
 rounds, middle half in brackets. All seven subjects ran (gVisor rootless, with an AppArmor profile
 allowing `runsc` user namespaces). Times are from the spawn; memory is the run's cgroup peak:
 
 | Subject | hello: result line | hello: exit | hello: memory | `cpu_work` 1000 rounds | 64 MiB in use costs | On disk |
 |---|---|---|---|---|---|---|
-| `wasmbox-cold` | 469 ms [468–471] | 473 ms | 57.4 MiB | 2072 ms | +52.1 MiB | 31.7 MiB |
-| `wasmbox-pooled` | **346 ms** [341–347] | 350 ms | 57.8 MiB | 2070 ms | +54.0 MiB | 31.7 MiB |
-| `iwasm` (no isolation) | 34 ms [33–38] | 36 ms | 0.8 MiB | 2838 ms | +64.2 MiB | 0.3 MiB |
-| `wasmtime` (no isolation) | 83 ms [81–88] | 91 ms | 5.2 MiB | 94 ms | +68.5 MiB | 64.8 MiB |
-| `wasmtime-podman` | 449 ms [435–457] | 707 ms | 19.6 MiB | 85 ms | +65.4 MiB | 67.9 MiB |
-| `wasmtime-gvisor` | 545 ms [538–549] | 581 ms | 18.8 MiB | 92 ms | +69.7 MiB | 214.5 MiB |
-| `wasmtime-firecracker` | 551 ms [549–561] | 579 ms | 56.6 MiB | 82 ms | +67.9 MiB | 120.7 MiB |
+| `wasmbox-cold` | 469 ms [468–471] | 473 ms | 57.4 MiB [57.2–57.4] | 2072 ms | +52.1 MiB | 31.7 MiB |
+| `wasmbox-pooled` | **346 ms** [341–347] | 350 ms | 57.8 MiB [57.7–57.9] | 2070 ms | +54.0 MiB | 31.7 MiB |
+| `iwasm` (no isolation) | 34 ms [33–38] | 36 ms | 0.8 MiB [0.8–0.8] | 2838 ms | +64.2 MiB | 0.3 MiB |
+| `wasmtime` (no isolation) | 83 ms [81–88] | 91 ms | 5.2 MiB [5.2–5.3] | 94 ms | +68.5 MiB | 64.8 MiB |
+| `wasmtime-podman` | 449 ms [435–457] | 707 ms | 19.6 MiB [19.3–19.9] | 85 ms | +65.4 MiB | 67.9 MiB |
+| `wasmtime-gvisor` | 545 ms [538–549] | 581 ms | 18.8 MiB [18.7–19.1] | 92 ms | +69.7 MiB | 214.5 MiB |
+| `wasmtime-firecracker` | 551 ms [549–561] | 579 ms | 56.6 MiB [56.5–56.7] | 82 ms | +67.9 MiB | 120.7 MiB |
 
 - **Start:** through the CLI, a pooled WasmBox run reaches its result 100 ms before rootless
   Podman, and 200 ms before gVisor and Firecracker. Cold, it is between Podman and those two.
   Podman's run ends 260 ms after its result (the container's teardown); the others' within
-  40 ms. Of WasmBox's 346 ms, about 230 are the CLI's (#83).
-- **Memory:** a WasmBox run holds as much as a Firecracker microVM (57 MiB, mostly the guest's
-  touched RAM and QEMU), three times a container or gVisor (19–20 MiB). 64 MiB in use costs every
-  subject about 64 MiB; WasmBox somewhat less (52–54 MiB), not explained yet.
+  40 ms. Of WasmBox's 346 ms, about 225 are likely the CLI's own: that is #83's measurement
+  (pooled, after #86, at a lower CPU clock), not this run's.
+- **Memory:** a WasmBox run holds as much as a Firecracker microVM (57 MiB; for a pooled run, 48
+  of them are the slot's QEMU and guest), three times a container or gVisor (19–20 MiB). 64 MiB
+  in use costs the others 64–70 MiB; WasmBox less (52–54 MiB), not explained yet.
+- **Firecracker on the Pi's GICv2:** it booted and ran every round. The JSON's `gic` is the
+  host's (GICv2 only, so Firecracker can't have created a GICv3), not read from Firecracker.
 - **Compute:** on `cpu_work`, WasmBox takes 2.07 s where wasmtime takes 82–94 ms, isolated or
   not: about 22–25 times slower. WAMR's interpreter, not the isolation, is the cost. WasmBox's WAMR is faster than iwasm on Linux (2.07 s against 2.84 s), with the
   same WAMR commit and configuration but different compilers and flags (the unikernel's gcc-14,
   iwasm's host gcc 13 at `MinSizeRel`), not compared yet.
+- **Spread:** only the result line and memory are shown with quartiles here; the JSON has them
+  for every time and memory number.
 - **Size:** WasmBox's kernel, QEMU and CLI take 31.7 MiB; wasmtime alone 64.8 MiB. These are not
   like for like (METHOD).
-- The JSON's METHOD says Firecracker's `t_done` is fc-init's exit line: that sentence predates
-  #88's review. The code that ran times every subject's own result line and requires fc-init's
+- The JSON's METHOD says Firecracker's `t_done` is fc-init's exit line: that sentence was
+  already wrong when #88 merged. The code that ran times every subject's own result line and requires fc-init's
   `exit 0` besides; the script's METHOD now says so.
