@@ -160,7 +160,7 @@ The split between the first two rows of the phase table assumes that the virtual
 From `m2-coldstart-20261218T135415Z-156c03afe95d.json` (before) and `m2-coldstart-20261218T142724Z-3ba84b49f776.json` (after); all times in ms.
 
 - **#86 saves 121 ms cold and 130 ms pooled.** With the CLI's bytecode cached, Python starts 32–33 ms sooner and imports take 64 ms less; and the 40 ms teardown is gone.
-- **What is left around a pooled run** is mostly Python itself (about 175 ms to parsed arguments). Then come the go-to-cont gap of 26 ms, which comes from the pool spawning the replacement slot before reading the go (addressed by #90, not measured yet), and the kernel's SHA-256 at 16 ms.
+- **What is left around a pooled run** is mostly Python itself (about 175 ms to parsed arguments). Then come the go-to-cont gap of 26 ms, which comes from the pool spawning the replacement slot before reading the go (#90: see below), and the kernel's SHA-256 at 16 ms.
 - **#90 removed the go-to-cont gap:** in `m2-coldstart-20261218T180813Z-2363665ca7a9.json` (CI run 50351459486,
   main after #90), the pool resumes the guest 0.8 ms after the CLI's go, against 24.6 ms before
   (medians of each run's own gap), and a pooled `wasmbox run` takes 293.0 ms from spawn to exit
