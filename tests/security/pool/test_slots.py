@@ -451,9 +451,13 @@ try:
     finally:
         a.close()
         b.close()
+    # Wait for what the check asserts, QEMU and directory alike: a killed QEMU leaves /proc's
+    # command lines when it exits, and its directory goes when the pool reaps it, a tick later.
     end = time.monotonic() + 30
-    while time.monotonic() < end and any(sid in slot_qemus() for sid, _ in mine):
-        time.sleep(0.2)
+    while time.monotonic() < end and any(
+            sid in slot_qemus() or os.path.exists(os.path.join(POOL, "slot-" + sid))
+            for sid, _ in mine):
+        time.sleep(0.05)
     check("taken slots whose clients disconnect: their QEMUs are gone, never handed out again",
           mine and not any(sid in slot_qemus() or os.path.exists(os.path.join(POOL, "slot-" + sid))
                            for sid, _ in mine), (mine, slot_qemus()))
