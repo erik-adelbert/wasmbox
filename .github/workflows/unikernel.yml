@@ -117,10 +117,10 @@ jobs:
             echo "::error::the runner's service cgroup is not delegated to it (design/erika.md 6d)"
             exit 1
           fi
-          grep -qw memory "$svc/cgroup.subtree_control" ||
-            echo "+cpu +memory +pids" > "$svc/cgroup.subtree_control"
-          mkdir -p "$svc/wasmbox-pool"
-          echo "WASMBOX_POOL_CGROUP=$svc/wasmbox-pool" >> "$GITHUB_ENV"
+          echo "+cpu +memory +pids" > "$svc/cgroup.subtree_control"
+          pool="$svc/wasmbox-pool-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"  # job-cleanup.sh removes it
+          mkdir "$pool"
+          echo "WASMBOX_POOL_CGROUP=$pool" >> "$GITHUB_ENV"
           echo "WASMBOX_POOL_REQUIRE_CGROUP=1" >> "$GITHUB_ENV"
       - name: Behaviour tests (KVM)
         run: SKIP_MODULE_BUILD=1 unikernel/tests/run-tests.sh

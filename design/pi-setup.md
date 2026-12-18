@@ -199,8 +199,8 @@ workspace, and only trusted events (see `design/erika.md` §0b) are routed to th
 | sysctl | restricted BPF, `ptrace`, `dmesg`, kernel pointers and kexec |
 | Wi-Fi/BT | disabled in firmware (`dtoverlay`); avahi, bluetooth and ModemManager off |
 | updates | unattended upgrades with automatic reboot at 04:00 |
-| runner service | systemd sandbox: `NoNewPrivileges`, read-only OS, other homes invisible, private `/tmp`, devices limited to `/dev/kvm`, no capabilities; caps: 6 GB RAM, 3.5 cores, 1024 tasks; its own cgroup delegated to the runner (cpu, memory, pids), for the guest pool's per-slot cgroups under those caps |
-| job cleanup | the workspace and the runner's temp files are wiped after every job |
+| runner service | systemd sandbox: `NoNewPrivileges`, read-only OS, other homes invisible, private `/tmp`, devices limited to `/dev/kvm`, no capabilities; caps: 6 GB RAM, 3.5 cores, 1024 tasks; its own cgroup (only) delegated to the runner (cpu, memory, pids), for the guest pool's per-slot cgroups under those caps; `/run/user` hidden, so a job can't reach the runner's user manager |
+| job cleanup | the workspace, the runner's temp files and the cgroups a job made are wiped after every job |
 
 Keep a second SSH session open, and have the serial console (§1, step 5) or a keyboard and
 HDMI screen ready: a wrong admin IP locks SSH out. Read both addresses on the Pi rather than

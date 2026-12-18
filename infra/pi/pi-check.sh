@@ -26,12 +26,18 @@ tcp() { timeout 3 bash -c "</dev/tcp/$1/$2"; }
 # The runner's service cgroup: the job runs in its "runner" leaf (harden.sh: DelegateSubgroup).
 svc_cg() { local own; own="$(sed -n 's/^0:://p' /proc/self/cgroup)"
   [[ "${own##*/}" == runner ]] && echo "/sys/fs/cgroup${own%/*}"; }
-mem_capped() { local d; d="$(svc_cg)" || d="/sys/fs/cgroup$(sed -n 's/^0:://p' /proc/self/cgroup)"
-  ! grep -qx max "$d/memory.max"; }
+own_cg() { echo "/sys/fs/cgroup$(sed -n 's/^0:://p' /proc/self/cgroup)"; }
+mem_capped() { local d; d="$(svc_cg)" || d="$(own_cg)"
+  [[ -r "$d/memory.max" && "$(<"$d/memory.max")" != max ]]; }
 cg_delegated() { local d; d="$(svc_cg)" && [[ -w "$d/cgroup.subtree_control" ]] &&
   for c in cpu memory pids; do grep -qw "$c" "$d/cgroup.controllers" || return 1; done; }
-cg_rest_writable() { local d; d="$(svc_cg)" && d="${d%/*}" &&
-  { [[ -w "$d/cgroup.procs" ]] || [[ -w /sys/fs/cgroup/cgroup.procs ]] || [[ -w "$d/cgroup.subtree_control" ]]; }; }
+# Anything writable in cgroupfs but the service's subtree and the files Delegate= hands over
+# (*.pressure: only PSI triggers).
+cg_rest_writable() { local s; s="$(svc_cg)" || s="$(own_cg)"
+  [[ -n "$(find /sys/fs/cgroup -path "$s/*" -type d -prune -o -writable ! -path "$s" \
+    ! -path "$s/cgroup.procs" ! -path "$s/cgroup.subtree_control" ! -path "$s/cgroup.threads" \
+    ! -path "$s/memory.oom.group" ! -path "$s/memory.reclaim" ! -path "$s/*.pressure" \
+    -print -quit 2>/dev/null)" ]]; }
 bpf_off() { [[ "$(cat /proc/sys/kernel/unprivileged_bpf_disabled)" != 0 ]]; }
 sysctl_is() { [[ "$(cat "/proc/sys/${1//.//}" 2>/dev/null)" == "$2" ]]; }
 ipv6_off_everywhere() { # every interface and the default for new ones, not only "all"
@@ -61,6 +67,7 @@ if [[ "${1:-}" != admin ]]; then
   check  "memory is capped by the service cgroup"      mem_capped
   check  "the service cgroup is delegated (cpu memory pids)" cg_delegated
   refuse "the rest of the cgroup tree is not writable" cg_rest_writable
+  refuse "/run/user is hidden (no user manager's bus)" ls /run/user
   fi
 fi
 

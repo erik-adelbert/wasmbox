@@ -206,28 +206,39 @@ Full instructions: [`design/pi-setup.md`](pi-setup.md) (Ubuntu Server 24.04, KVM
 
 The pool puts each slot's QEMU in its own cgroup: a memory limit, so a guest that blows up
 takes down only its slot, never the pool or the other slots (ADR 0006). An unprivileged pool
-needs a cgroup delegated to it. The runner's service sandbox had `ProtectControlGroups=yes`
-(cgroupfs read-only) and no delegation. The `harness` PR for this changes `harden.sh`:
+needs a cgroup delegated to it; the runner's service had none, and cgroupfs read-only. The
+`harness` PR for this changes `harden.sh`'s drop-in:
 - **`Delegate=cpu memory pids`, `DelegateSubgroup=runner`:** systemd gives the runner its own
   service cgroup; the runner starts in its `runner` leaf, and a job makes the pool's cgroup
   beside it. The service's caps (6G, 3.5 cores, 1024 tasks) stay above everything.
-- **`ProtectControlGroups=no`:** needed to write to the delegated cgroup. The runner still
-  can't write any cgroup it doesn't own; `pi-check` now checks both.
+- **`ReadWritePaths=` that cgroup only:** `ProtectControlGroups=yes` stays, so the rest of
+  cgroupfs is read-only to the runner, including its own user manager's tree (linger, 6c).
+- **`InaccessiblePaths=-/run/user`:** with linger on, a job could reach the runner's user
+  manager through its bus and start processes outside the caps (`systemd-run --user`). This
+  closes that. #45 sets `XDG_RUNTIME_DIR` to a job directory for rootless Podman.
+- **The runner restart kills what's left in its cgroup first** (`KillMode=process` leaves a
+  job's processes behind, and they would block the delegation). It ends a running job.
+- **`job-cleanup.sh`** removes the cgroups a job made, after killing what's in them.
 
-Tested before asking: Ubuntu 24.04's systemd 255 in a container, the same drop-in, and
-`test_pool` run as that service with QEMU 8.2: 33/33, cgroup checks required.
+Tested before asking, in a container with Ubuntu 24.04's systemd 255, the runner's user
+manager running (linger), and the drop-in `harden.sh` writes: `pi-check`'s new checks pass
+(and fail on the old drop-in); then, as the service, the `kvm` job's new step and `test_pool`
+with QEMU 8.2: 33/33, cgroup checks required; `job-cleanup.sh` then killed and removed the
+job's cgroup. Only the Pi itself is the real evidence: the PR's `ci` pi-check job.
 
-- [ ] **Before** that PR merges (or the `kvm` job goes red), on the Pi as your admin user, with
-  the PR's `harden.sh` and `pi-check.sh` (from the Mac, `git show` them from its branch):
+- [ ] **Before** that PR merges (or the `kvm` job goes red), while the runner is idle (the
+  restart ends a running job), on the Pi as your admin user, with the PR's `harden.sh` and
+  `pi-check.sh` (from the Mac, `git show` them from its branch):
   ```bash
   sudo ./harden.sh <ADMIN_IP> <ROUTER_IP>       # values from infra/pi/site.env
   sudo install -m 0755 pi-check.sh /usr/local/bin/pi-check
-  sudo pi-check admin | tail -1                 # expect 0 failed
-  systemctl show 'actions.runner.*' -p Delegate -p DelegateSubgroup -p ProtectControlGroups
+  systemctl show 'actions.runner.*' -p Delegate -p DelegateSubgroup -p DelegateControllers -p ProtectControlGroups
   ```
-  Expected: `Delegate=yes`, `DelegateSubgroup=runner`, `ProtectControlGroups=no`. No reboot
-  needed: `harden.sh` restarts the runner. Then re-run the PR's checks; `ci`'s pi-check job
-  checks the delegation from inside a job.
+  Expected: no `WARNING: processes left` from `harden.sh`, then `Delegate=yes`,
+  `DelegateControllers=cpu memory pids`, `DelegateSubgroup=runner`, `ProtectControlGroups=yes`.
+  No reboot needed. Then re-run the PR's checks (`ci`'s pi-check job checks the delegation
+  from inside a job; `sudo pi-check admin` can't) and merge it soon: until it merges, main's
+  older pi-check reads the memory cap from the job's own leaf and fails there.
 
 ## 7. Your recurring role
 
