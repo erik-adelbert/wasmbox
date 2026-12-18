@@ -105,13 +105,16 @@ the `harness` PR test/44-pool-security:
    code is a module (`host/wbcli.py`, `host/wasmbox` a launcher), bytecode cached, os._exit
    once everything is written; the bench runs the CLI with its bytecode cached, as an install
    would. Next, if the Pi's numbers call for it: the kernel's hash, the go round trip.
-   #45 (baselines, `needs-erika`): where they run is Erika's call (issue comment). Podman
-   inside the runner's sandbox can't mount a container's /proc (it runs only sharing the
-   host's PID and UTS namespaces); gVisor and Firecracker can't be tried in this sandbox
-   (16 KiB pages, no KVM). Pins, checked: gVisor 20261214.0 is now `aarch64/gvisor.tar.bz2`
-   (sha512), Firecracker v1.19.0 (sha256), its CI kernel v1.13 vmlinux-6.1.141 (no upstream
-   checksum: our sha256 in the comment; built in: virtio-blk/mmio, ext4, devtmpfs, GICv2 and
-   v3). Firecracker supports only Graviton officially, but has a GICv2 backend.
+   #45 (baselines): option 1, Erika's choice: `bench/m2_baselines.py`, run by Erika on the Pi
+   outside CI (design/erika.md 6e), from CI's `unikernel` artifact (which now carries
+   mem_touch.wasm and fc-init, #87). Subjects: wasmbox cold and pooled, iwasm, wasmtime
+   natively, in rootless Podman (--cgroups split), under gVisor (runsc do) and in Firecracker
+   (its CI kernel, a read-only ext4 root, bench/fc-init.c); workloads hello, cpu_work, mem_touch;
+   memory is each run's own cgroup's memory.peak. Checked end to end in a systemd 255 / Podman
+   4.9.3 / Python 3.12 rig under TCG (not a result): gVisor (16 KiB pages) and Firecracker (no
+   KVM) can only be tried on the Pi. Why not CI: a container can't mount its own /proc in the
+   runner's sandbox. Pins in unikernel/pins.sh (gVisor's tarball sha512 upstream, Firecracker's
+   sha256 upstream, its guest kernel's sha256 ours).
 2. M1: the product build lives in `unikernel/` (#15, done): `make m1-build`/`m1-run`/`m1-test`,
    16 behaviour tests, the `unikernel` workflow (TCG, then KVM on the Pi). Paging and W^X are on,
    with `tests/security/wx/` (#24, done); host allocations can't crash the guest (#28, done).
