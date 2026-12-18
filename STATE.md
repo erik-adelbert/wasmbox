@@ -104,7 +104,7 @@ the `harness` PR test/44-pool-security:
    (pooled), the go to cont 26 ms; the run's own steps a few ms. Fix 1 (#86): the CLI's
    code is a module (`host/wbcli.py`, `host/wasmbox` a launcher), bytecode cached, os._exit
    once everything is written: on the Pi cold 580 -> 458 ms, pooled 458 -> 328 ms (Python's
-   start 70, imports 99, teardown 4 ms; bench/README.md, the before/after JSONs). Fix 2
+   start 70, imports 99, teardown 4-5 ms; bench/README.md, the before/after JSONs). Fix 2
    (#90, draft): the pool reads a go before spawning a replacement (the 26 ms); it waits on
    #89 (harness: test_slots' dropped-slot wait raced the slot directory's removal). Left:
    the kernel's SHA-256 (16 ms), and Python itself (~175 ms to parsed arguments).
