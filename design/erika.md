@@ -202,7 +202,8 @@ stays as it is.
   The pinned guest kernel has `CONFIG_ARM_GIC=y`.
 - **Its tested platforms** (v1.19.0 README) are AWS metal instances only; on arm64, Graviton 2
   to 5, all GICv3. Nothing tests GICv2 or the Pi upstream.
-- **So:** the baseline records which GIC Firecracker created, as our bench does for QEMU. If it
+- **So:** the baseline records the host's GIC (GICv2 only on the Pi, so that is what Firecracker
+  gets; read from the host, as our bench does for QEMU). If it
   doesn't boot, or runs only through a path we can't confirm, the PR says so with the evidence,
   and the comparison is reported without it.
 
@@ -290,8 +291,9 @@ What it needs, and why:
   ```
   Expected: `kvm-ok`, two ranges, `userns-ok`. If `grep` prints nothing:
   `sudo usermod --add-subuids 300000-365535 --add-subgids 300000-365535 "$USER"`.
-- [ ] Each time (the latest green `main` run; one command per line):
+- [x] Each time (the latest green `main` run; one command per line):
   ```bash
+  cd ~
   R=erik-adelbert/wasmbox
   read -r RUN SHA < <(gh run list -R $R -w unikernel -b main -s success -L 1 --json databaseId,headSha -q '.[0]|"\(.databaseId) \(.headSha)"')
   rm -rf ~/wb-bench ~/wb-artifact && git clone -q https://github.com/$R ~/wb-bench && git -C ~/wb-bench checkout -q "$SHA"
@@ -301,12 +303,25 @@ What it needs, and why:
   It prints one line per subject at the end. A baseline that can't run here is reported as
   `unavailable` with its error, and the others are measured anyway.
   - **If `wasmtime-gvisor` is unavailable** (rootless gVisor needs user namespaces that
-    Ubuntu's AppArmor may refuse it): paste its error. Claude will say whether to re-run with
-    `--gvisor-sudo` (gVisor as root, its usual deployment), which needs a narrow sudoers rule
-    for that `runsc` (the runs have no terminal to ask a password on), and give it to you.
+    Ubuntu's AppArmor refuses by default: `fork/exec /proc/self/exe: permission denied`): the
+    first run hit this. The fix is a profile for that one `runsc`, letting it create user
+    namespaces. Add it for a run and remove it after: the binary is in a directory your account
+    can write, so while the profile is loaded anything running as you could put another program
+    at that path and get user namespaces. Add (for the default cache, no `XDG_CACHE_HOME`):
+    ```bash
+    RUNSC=$HOME/.cache/wasmbox/baselines/gvisor-20261214.0/runsc
+    printf 'abi <abi/4.0>,\ninclude <tunables/global>\nprofile wasmbox-runsc %s flags=(unconfined) {\n  userns,\n}\n' "$RUNSC" |
+      sudo tee /etc/apparmor.d/wasmbox-runsc >/dev/null
+    sudo apparmor_parser -r /etc/apparmor.d/wasmbox-runsc
+    ```
+    Remove, once the run is done (`-R` takes the file, so it goes first):
+    ```bash
+    sudo apparmor_parser -R /etc/apparmor.d/wasmbox-runsc && sudo rm /etc/apparmor.d/wasmbox-runsc
+    ```
+    A new gVisor pin changes that path: the profile follows it.
   - **If `wasmtime-firecracker` is unavailable:** paste its error; that is a finding (the Pi 4's
     GICv2 is untested upstream, 6c), and the results are reported without it.
-- [ ] Copy `~/m2-baselines.json` into this repo's working tree on your Mac (for example
+- [x] Copy `~/m2-baselines.json` into this repo's working tree on your Mac (for example
   `scp pi:m2-baselines.json bench/results/`) and tell Claude, who commits it with a summary.
 
 ## 7. Your recurring role

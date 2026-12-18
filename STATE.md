@@ -117,7 +117,13 @@ the `harness` PR test/44-pool-security:
    4.9.3 / Python 3.12 rig under TCG (not a result): gVisor (16 KiB pages) and Firecracker (no
    KVM) can only be tried on the Pi. Why not CI: a container can't mount its own /proc in the
    runner's sandbox. Pins in unikernel/pins.sh (gVisor's tarball sha512 upstream, Firecracker's
-   sha256 upstream, its guest kernel's sha256 ours).
+   sha256 upstream, its guest kernel's sha256 ours). First results on the Pi (KVM,
+   m2-baselines-20261218T164401Z-2101ddc1eca9.json, all 7 subjects): hello to its result line,
+   wasmbox pooled 346 ms, cold 469, Podman 449 (exit 707), gVisor 545, Firecracker 551; memory
+   per hello run 57 MiB for WasmBox and Firecracker, 19-20 MiB Podman and gVisor; cpu_work
+   2.07 s in WasmBox against 82-94 ms for wasmtime anywhere (the interpreter, 22-25x). Open:
+   WasmBox's WAMR beats iwasm on Linux (2.07 against 2.84 s; compilers and flags differ), and
+   64 MiB in use costs WasmBox 52-54 MiB, not 64. gVisor needed an AppArmor profile (erika.md 6e).
 2. M1: the product build lives in `unikernel/` (#15, done): `make m1-build`/`m1-run`/`m1-test`,
    16 behaviour tests, the `unikernel` workflow (TCG, then KVM on the Pi). Paging and W^X are on,
    with `tests/security/wx/` (#24, done); host allocations can't crash the guest (#28, done).

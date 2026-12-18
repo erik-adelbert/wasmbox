@@ -87,7 +87,8 @@ METHOD = {
     },
     "times": "From just before the spawn (monotonic clock): t_first_ms, the first output byte "
              "(stdout and stderr merged); t_done_ms, the end of the workload's own result line "
-             "(for Firecracker, fc-init's exit line); t_exit_ms, the process's exit. Every run "
+             "(Firecracker's runs must also show fc-init's exit 0); t_exit_ms, the process's "
+             "exit. Every run "
              "goes through bench/rusage (fork, exec, wait4), as in m1.",
     "memory": "peak_kib: memory.peak of a cgroup made for the run, which every one of the subject's "
               "process joins before exec (the CLI, QEMU, Podman, conmon and the container, "
@@ -535,7 +536,7 @@ def build(a, tmp, cg, want, pools):
                                        "is_root_device": True, "is_read_only": True}],
                            "machine-config": {"vcpu_count": 1, "mem_size_mib": GUEST_MIB}}, f)
         versions["firecracker"] = (m1.sh([fc, "--version"]) or "").split("\n")[0]
-        # Its result line is checked too; fc-init's exit line says the guest's command ended.
+        # Besides the workload's result line, fc-init's "exit 0": the guest's command ended.
         return {"cmd": lambda w: [fc, "--no-api", "--config-file", cfgs[w], "--level",
                                   "Warning"],
                 "size_files": [fc, fc_kernel, imgs[0]],
