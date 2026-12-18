@@ -54,7 +54,12 @@ wasmbox pool --dir DIR [--size N] [--memory SIZE] [--max-output BYTES] [--dir-ou
   Keeps N (default 2) paused QEMUs of one class, the product kernel, for `wasmbox run --pool
   DIR/pool.sock`: each slot offers at most those limits, and is used once. DIR is the pool's
   own (0700; an earlier pool's slots there are deleted). Serves clients of its own uid only.
-  Host QEMU on Linux only; runs until SIGTERM or SIGINT, which take its QEMUs down.
+  Host QEMU on Linux only; runs until SIGTERM, SIGINT or SIGHUP, which take its QEMUs down.
+  Each slot's QEMU runs in its own cgroup (memory.max: guest RAM + --memory-overhead, no swap,
+  killed whole on OOM; pids.max; a CPU weight below the pool's). The pool needs a cgroup v2
+  delegated to its user with the cpu, memory and pids controllers, by default its own:
+  `systemd-run --user --scope -p Delegate=yes wasmbox pool ...` gives one. --cgroup none runs
+  without, for a host that can't delegate.
 
 The module's stdout and stderr go to this process's stdout and stderr, as written by the module
 (up to the cap). Exit status:
@@ -309,7 +314,9 @@ def qemu_command(accel, kernel, rootfs, tmp, timeout, tag, ram_mib, memory, fuel
     if accel == "kvm":
         machine = ["-machine", "virt,gic-version=host", "-accel", "kvm", "-cpu", "host"]
     else:
-        machine = ["-machine", "virt", "-accel", "tcg", "-cpu", "cortex-a72"]
+        # tb-size: TCG's code buffer, 1 GiB by default; 128 MiB keeps QEMU inside a pool slot's
+        # memory.max (guest RAM + --memory-overhead).
+        machine = ["-machine", "virt", "-accel", "tcg,tb-size=128", "-cpu", "cortex-a72"]
     fstab = 'vfs.fstab=[ "none:/:ramfs" "initrd0:/:extract" "none:/dev:devfs" ]'
 
     def args(k, r, d):
@@ -572,7 +579,8 @@ def run_pooled(opts, module, argv):
                   "truncated": False, "error": None, "accel": desc["accel"], "path": "pooled",
                   "slot": desc["slot"], "slot_age_ms": desc["age_ms"], "memory": opts.memory,
                   "guest_ram_mib": lim["guest_ram_mib"], "tree_bytes": len(opts.tree or b""),
-                  "kernel": desc["kernel"], "kernel_sha256": desc["kernel_sha256"]}
+                  "kernel": desc["kernel"], "kernel_sha256": desc["kernel_sha256"],
+                  "slot_cgroup": desc.get("cgroup", False)}
         console = Console(opts.console, tag)
         start = time.monotonic()
         done = None
@@ -590,7 +598,8 @@ def run_pooled(opts, module, argv):
         result.update(seconds=done["seconds"], qemu_cpu_ms=done["cpu_ms"],
                       qemu_cpu_at_cont_ms=done["cpu_at_cont_ms"],
                       qemu_peak_rss_kib=done["maxrss_kib"],
-                      console_dropped=done.get("console_dropped", 0))
+                      console_dropped=done.get("console_dropped", 0),
+                      slot_memory_peak_kib=done.get("cgroup_memory_peak_kib"))
         stopped = done["stopped"] if done["stopped"] in ("timeout", "cpu-limit") else None
         result, stdout, stderr = finish(opts, result, out_path, lim["out_size"],
                                         _Gone(done["returncode"]), None, stopped, console, None)
@@ -711,12 +720,26 @@ def pool_main(opts):
 
     if not 1 <= opts.max_age <= 86400:
         die("--max-age must be 1..86400 seconds")
+    if opts.cgroup == "none":
+        cgroup = None
+        sys.stderr.write("wasmbox pool: no cgroups (--cgroup none): a running guest's QEMU can "
+                         "take memory from the paused slots and the pool\n")
+    else:
+        try:
+            cgroup = wbpool.Cgroups.own() if opts.cgroup == "auto" else \
+                os.path.abspath(opts.cgroup)
+        except (OSError, RuntimeError) as e:
+            die("cgroup: %s" % e)
+    if not 16 << 20 <= opts.memory_overhead <= 16 << 30:
+        die("--memory-overhead must be 16M..16G")
     pool = wbpool.Pool(root, opts.size, make_cmd, lambda path: wbio.make_output(path, cap),
-                       limits, kernel, accel, opts.max_age)
+                       limits, kernel, accel, opts.max_age, cgroup=cgroup,
+                       memory_overhead=opts.memory_overhead)
     try:
         pool.open()  # creates root (0700), kills an earlier pool's QEMUs, clears its slots
     except (OSError, RuntimeError) as e:
-        die(str(e))
+        die("%s%s" % (e, "\n  a delegated cgroup: systemd-run --user --scope -p Delegate=yes "
+                      "wasmbox pool ...; or --cgroup none" if cgroup else ""))
     old = os.umask(0o077)
     try:
         wbio.write_rootfs(rootfs)
@@ -778,6 +801,11 @@ def main():
                    help="each slot's input disk, sparse (default 64M)")
     p.add_argument("--accel", choices=["kvm", "tcg"], default=os.environ.get("WASMBOX_ACCEL"))
     p.add_argument("--kernel")
+    p.add_argument("--cgroup", default="auto",
+                   help="the delegated cgroup v2 directory the pool puts its slots in (auto: "
+                   "its own; none: no cgroups, for a host without delegation)")
+    p.add_argument("--memory-overhead", type=parse_size, default="256M",
+                   help="each slot's memory.max above its guest RAM, for QEMU (default 256M)")
     p.add_argument("--max-age", type=float, default=3600.0,
                    help="seconds a slot may wait paused before it is replaced (default 3600)")
     if len(sys.argv) > 1 and sys.argv[1] == "pool":
