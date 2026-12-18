@@ -295,6 +295,40 @@ try:
           r.get("path") == "cold" and "fuel" in r.get("pool_fallback", "") and
           r["status"] == "exit", r)
 
+    # The kernel matched by its stat, not its hash (#83): only the very file the pool hashed.
+    import wbcli  # noqa: E402
+    kernel = os.path.join(wbcli.work_dir(), "out", "product", "wasmbox_qemu-arm64")
+    copy = os.path.join(SCRATCH, "kernel-copy")
+    shutil.copyfile(kernel, copy)
+    small = {"memory": 1 << 16}
+
+    def take_by(match):
+        wait_paused(1)
+        c = wbpool.PoolClient(SOCK)
+        try:
+            got, why = c.take(small, match)
+            if got:
+                os.close(got[1])
+                os.close(got[2])
+            return got[0]["kernel_sha256"] if got else why
+        finally:
+            c.close()
+    sha = wbpool.file_sha256(kernel)
+    by_stat = take_by({"kernel_sha256": None, "kernel_stat": wbpool.stat_key(os.stat(kernel))})
+    by_copy = take_by({"kernel_sha256": None, "kernel_stat": wbpool.stat_key(os.stat(copy))})
+    stale = wbpool.stat_key(os.stat(kernel))
+    stale[4] -= 1  # another ctime: the file was rewritten since
+    by_stale = take_by({"kernel_sha256": None, "kernel_stat": stale})
+    by_none = take_by({"kernel_sha256": None})
+    by_hash = take_by({"kernel_sha256": wbpool.file_sha256(copy)})
+    check("a take matches the kernel by its stat only when it is the file the pool hashed",
+          by_stat == sha and by_hash == sha and all(
+              isinstance(w, str) and w.endswith("of that kernel")
+              for w in (by_copy, by_stale, by_none)), (by_stat, by_copy, by_stale, by_none))
+    p, r = run("io_args.wasm", "a")
+    check("a pooled run sends the kernel's stat, and reports the pool's hash of it",
+          r.get("path") == "pooled" and r.get("kernel_sha256") == sha, r)
+
     p, r = run("io_args.wasm", sock=os.path.join(SCRATCH, "none.sock"), wait=False)
     check("no pool: cold", r.get("path") == "cold" and "no pool" in r.get("pool_fallback", "")
           and r["status"] == "exit", r)
