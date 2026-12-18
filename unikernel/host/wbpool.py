@@ -29,11 +29,13 @@ A slot's states go one way: spawned -> paused -> taken -> running -> dead. A cli
 disconnects before its run ends, or doesn't send go in time, gets its slot killed. Each QEMU
 dies with the pool (PR_SET_PDEATHSIG); a running one also has the kernel's CPU backstop
 (RLIMIT_CPU, set at cont). A pool that starts kills the QEMUs an earlier one left in its
-directory. The client checks that the pool runs as its own uid. Not yet: a cgroup per slot.
+directory, by its cgroup (each slot has one: Cgroups) or, without, by command line. The client
+checks that the pool runs as its own uid.
 """
 
 import array
 import ctypes
+import fcntl
 import hashlib
 import json
 import os
@@ -108,9 +110,168 @@ def rusage_fields(ru):
     return int((ru.ru_utime + ru.ru_stime) * 1000), rss
 
 
-def _slot_child(parent):
-    """In the QEMU child, before exec: no core dump of guest RAM; killed if the pool dies."""
+CGROUP_FS = "/sys/fs/cgroup"
+CGROUP_CONTROLLERS = ("cpu", "memory", "pids")
+POOL_CPU_WEIGHT = 10000  # the pool's own leaf: enforcement runs first under load (max 10000)
+SLOT_CPU_WEIGHT = 100
+SLOT_PIDS_MAX = 512  # QEMU's threads
+QEMU_OOM_SCORE_ADJ = 500  # raised in each QEMU (unprivileged): the OOM killer prefers them
+
+
+def _write(path, text):
+    with open(path, "w") as f:
+        f.write(text)
+
+
+def _read(path):
+    with open(path) as f:
+        return f.read()
+
+
+class Cgroups:
+    """The pool's delegated cgroup v2 (ADR 0006): the pool moves itself into DIR/pool, and each
+    slot's QEMU runs in DIR/slot-ID, with memory.max (guest RAM plus QEMU's overhead, no swap,
+    the whole slot killed on OOM), pids.max and a CPU weight below the pool's. A slot is
+    killed with cgroup.kill, every thread of it; an earlier pool's slots are found the same
+    way. The pool needs DIR delegated to its uid, with the cpu, memory and pids controllers
+    (systemd: Delegate= on the pool's unit, or `systemd-run --user --scope -p Delegate=yes`),
+    and DIR to itself: one pool per DIR.
+
+    These limits hold against the guest, not against a QEMU the guest escaped into: that QEMU
+    runs as the pool's uid, so it could rewrite its own slot's limits or move itself into
+    DIR/pool (seccomp doesn't stop open/write). A uid per slot is ADR 0006's stronger fix."""
+
+    def __init__(self, path, log):
+        self.path = path
+        self.log = log
+        self.warned_swap = False
+
+    @staticmethod
+    def own():
+        with open("/proc/self/cgroup") as f:
+            for line in f:
+                if line.startswith("0::"):
+                    return CGROUP_FS + line[3:].strip().rstrip("/")
+        raise RuntimeError("no cgroup v2 for this process")
+
+    def setup(self):
+        p = self.path
+        if os.statvfs(p).f_flag & os.ST_RDONLY:
+            raise RuntimeError("cgroupfs is read-only here (systemd's ProtectControlGroups=?)")
+        if not os.path.exists(os.path.join(p, "cgroup.kill")):
+            raise RuntimeError("no cgroup.kill in %s (needs Linux 5.14 or later)" % p)
+        missing = set(CGROUP_CONTROLLERS) - set(_read(os.path.join(p, "cgroup.controllers"))
+                                                .split())
+        if missing:
+            raise RuntimeError("cgroup %s lacks the %s controller(s)" % (
+                p, " ".join(sorted(missing))))
+        for name in ("cgroup.procs", "cgroup.subtree_control"):
+            if not os.access(os.path.join(p, name), os.W_OK):
+                raise RuntimeError("cgroup %s is not delegated to this user" % p)
+        leaf = os.path.join(p, "pool")
+        os.makedirs(leaf, exist_ok=True)
+        _write(os.path.join(leaf, "cgroup.procs"), str(os.getpid()))
+        others = _read(os.path.join(p, "cgroup.procs")).split()
+        if others:
+            raise RuntimeError("cgroup %s holds other processes (%s): run the pool alone in it"
+                               % (p, " ".join(others[:5])))
+        mates = [q for q in _read(os.path.join(leaf, "cgroup.procs")).split()
+                 if q != str(os.getpid())]
+        if mates:  # another pool: its slots are not leftovers
+            raise RuntimeError("cgroup %s already has a pool (pid %s)" % (p, mates[0]))
+        _write(os.path.join(p, "cgroup.subtree_control"),
+               " ".join("+" + c for c in CGROUP_CONTROLLERS))
+        _write(os.path.join(leaf, "cpu.weight"), str(POOL_CPU_WEIGHT))
+
+    def slot_path(self, sid):
+        return os.path.join(self.path, "slot-" + sid)
+
+    def new_slot(self, sid, memory_max):
+        d = self.slot_path(sid)
+        os.mkdir(d)
+        try:
+            _write(os.path.join(d, "memory.max"), str(memory_max))
+            _write(os.path.join(d, "memory.oom.group"), "1")
+            try:
+                _write(os.path.join(d, "memory.swap.max"), "0")
+            except FileNotFoundError:  # swap accounting is off: the slot can't be kept off swap
+                if not self.warned_swap:
+                    self.warned_swap = True
+                    self.log("no memory.swap.max (swap accounting off): slots may swap")
+            _write(os.path.join(d, "pids.max"), str(SLOT_PIDS_MAX))
+            _write(os.path.join(d, "cpu.weight"), str(SLOT_CPU_WEIGHT))
+        except BaseException:
+            self.remove(sid)
+            raise
+        return os.path.join(d, "cgroup.procs")
+
+    def kill(self, sid):
+        try:
+            _write(os.path.join(self.slot_path(sid), "cgroup.kill"), "1")
+        except FileNotFoundError:
+            pass
+
+    def oom(self, sid):
+        """None, "slot" (QEMU passed the slot's memory.max) or "host" (the host ran out and
+        its OOM killer picked this slot)."""
+        ev = {}
+        try:
+            for line in _read(os.path.join(self.slot_path(sid), "memory.events")).splitlines():
+                k, v = line.split()
+                ev[k] = int(v)
+        except (OSError, ValueError):
+            return None
+        if ev.get("oom", 0):
+            return "slot"
+        if ev.get("oom_kill", 0):
+            return "host"
+        return None
+
+    def memory_peak(self, sid):
+        try:
+            return int(_read(os.path.join(self.slot_path(sid), "memory.peak")))
+        except (OSError, ValueError):
+            return None
+
+    def remove(self, sid):
+        """rmdir once empty; False while it still holds a process."""
+        try:
+            os.rmdir(self.slot_path(sid))
+        except FileNotFoundError:
+            pass
+        except OSError:
+            return False
+        return True
+
+    def kill_leftovers(self):
+        """Every slot cgroup an earlier pool left: killed whole, then removed."""
+        for name in os.listdir(self.path):
+            if not name.startswith("slot-"):
+                continue
+            sid = name[5:]
+            self.log("killing an earlier pool's slot %s (cgroup)" % sid)
+            self.kill(sid)
+            end = time.monotonic() + 10
+            while not self.remove(sid):
+                if time.monotonic() > end:
+                    raise RuntimeError("an earlier pool's slot cgroup %s won't empty"
+                                       % self.slot_path(sid))
+                time.sleep(0.05)
+
+
+def _slot_child(parent, cgroup_procs):
+    """In the QEMU child, before exec: into the slot's cgroup first (everything after is
+    accounted there), no core dump of guest RAM, preferred by the OOM killer, killed if the
+    pool dies."""
     def setup():
+        if cgroup_procs is not None:  # raises: Popen fails in the pool, which backs off
+            _write(cgroup_procs, str(os.getpid()))
+        try:  # only raised: never below what it inherited
+            cur = int(_read("/proc/self/oom_score_adj"))
+            if cur < QEMU_OOM_SCORE_ADJ:
+                _write("/proc/self/oom_score_adj", str(QEMU_OOM_SCORE_ADJ))
+        except (OSError, ValueError):
+            pass
         resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
         libc = ctypes.CDLL(None, use_errno=True)
         if libc.prctl(PR_SET_PDEATHSIG, signal.SIGKILL, 0, 0, 0) != 0:
@@ -198,11 +359,15 @@ class Slot:
                     out_size, pool.limits["out_size"]))
             cmd = pool.make_cmd(self.dir, self.id) + [
                 "-S", "-qmp", "unix:%s,server=on,wait=off" % self.qmp_path]
+            procs = pool.cgroups.new_slot(self.id, pool.slot_memory_max) \
+                if pool.cgroups else None
             self.proc = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                                          stderr=subprocess.STDOUT, start_new_session=True,
-                                         preexec_fn=_slot_child(os.getpid()))
+                                         preexec_fn=_slot_child(os.getpid(), procs))
         except BaseException:
             shutil.rmtree(self.dir, ignore_errors=True)
+            if pool.cgroups:
+                pool.cgroups.remove(self.id)
             raise
         os.set_blocking(self.proc.stdout.fileno(), False)
         self.state = "spawned"
@@ -244,8 +409,12 @@ class Pool:
     spawned or paused, size taken or running. max_age: a paused slot older is replaced."""
 
     def __init__(self, root, size, make_cmd, make_output, limits, kernel, accel,
-                 max_age=3600.0, log=None):
+                 max_age=3600.0, log=None, cgroup=None, memory_overhead=256 << 20):
         self.root = root
+        self.cgroup_path = cgroup  # a delegated cgroup v2 directory, or None: no cgroups
+        self.cgroups = None
+        self.slot_memory_max = limits["guest_ram_mib"] * (1 << 20) + memory_overhead
+        self.cgroup_pending = []  # slot ids whose cgroup still held a process at finish
         self.size = size
         self.make_cmd = make_cmd
         self.make_output = make_output
@@ -278,6 +447,16 @@ class Pool:
         if not os.path.isdir(self.root) or os.path.islink(self.root) or \
                 st.st_uid != os.getuid() or st.st_mode & 0o077:
             raise RuntimeError("%s must be a directory of this user's, mode 0700" % self.root)
+        self.lock = os.open(os.path.join(self.root, "pool.lock"),
+                            os.O_RDWR | os.O_CREAT | os.O_CLOEXEC, 0o600)
+        try:
+            fcntl.flock(self.lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise RuntimeError("another pool runs in %s" % self.root)
+        if self.cgroup_path:
+            self.cgroups = Cgroups(self.cgroup_path, self.log)
+            self.cgroups.setup()
+            self.cgroups.kill_leftovers()
         self.kill_leftovers()
         for name in os.listdir(self.root):  # an earlier pool's slots hold earlier runs' data
             p = os.path.join(self.root, name)
@@ -416,6 +595,8 @@ class Pool:
 
     def tick(self):
         now = time.monotonic()
+        if self.cgroup_pending:
+            self.cgroup_pending = [i for i in self.cgroup_pending if not self.cgroups.remove(i)]
         if self.listen_paused_until is not None and now >= self.listen_paused_until:
             self.listen_paused_until = None
             self.sel.register(self.listener, selectors.EVENT_READ, ("listen", None))
@@ -596,6 +777,8 @@ class Pool:
                 states = [s.state for s in self.slots]
                 st = {k: states.count(k) for k in ("spawned", "paused", "taken", "running")}
                 st.update(accel=self.accel, kernel_sha256=self.kernel_sha256,
+                          cgroup=self.cgroups.path if self.cgroups else None,
+                          slot_memory_max=self.slot_memory_max if self.cgroups else None,
                           limits=self.limits)
                 self.send(c, jframe(st))
             elif op == "go" and c.slot is not None and c.slot.state == "taken" and \
@@ -632,6 +815,7 @@ class Pool:
             msg = jframe({"ok": True, "slot": s.id, "limits": self.limits, "accel": self.accel,
                           "kernel": os.path.basename(os.path.dirname(self.kernel)),
                           "kernel_sha256": s.kernel_sha256,
+                          "cgroup": bool(self.cgroups),
                           "age_ms": round((s.taken_at - s.paused_at) * 1000, 1)})
             self.flush(c)
             if c.out:
@@ -750,8 +934,10 @@ class Pool:
             del s.pre[:-PRE_RUN_KEEP]
 
     def kill_proc(self, s):
-        """SIGKILL; never waits: tick() reaps and finishes the slot."""
+        """SIGKILL, the whole slot's cgroup too; never waits: tick() reaps and finishes it."""
         s.killed = True
+        if self.cgroups:
+            self.cgroups.kill(s.id)
         if s.proc.returncode is None:
             try:
                 os.killpg(s.proc.pid, signal.SIGKILL)
@@ -786,6 +972,11 @@ class Pool:
                 pass
             s.qmp.close()
             s.qmp = None
+        oom = self.cgroups.oom(s.id) if self.cgroups else None
+        if oom and not (s.killed and s.stopped):  # the cause: what followed (QMP closed) isn't
+            s.error = ("QEMU passed the slot's memory limit (%d MiB)" % (
+                self.slot_memory_max >> 20) if oom == "slot" else
+                "the host ran out of memory and killed this slot")
         if was in ("spawned", "paused") and s.stopped != "pool":
             expected = s.killed and s.error is None  # replaced: too old, or a new kernel
             if not expected:
@@ -799,11 +990,13 @@ class Pool:
             ru = getattr(s.proc, "rusage", None)
             cpu, rss = rusage_fields(ru) if ru is not None else (None, None)
             rc = s.proc.returncode
-            if s.stopped is None and s.backstop_s and (rc == -signal.SIGXCPU or (
+            if s.stopped is None and not oom and s.backstop_s and (rc == -signal.SIGXCPU or (
                     rc == -signal.SIGKILL and not s.killed and cpu is not None and
                     cpu >= s.backstop_s * 1000)):
                 s.stopped = "cpu-limit"  # the kernel's backstop fired
+            peak = self.cgroups.memory_peak(s.id) if self.cgroups else None
             done = {"op": "done", "returncode": s.proc.returncode, "stopped": s.stopped,
+                    "cgroup_memory_peak_kib": None if peak is None else peak >> 10,
                     "seconds": round(time.monotonic() - s.t0, 3) if s.t0 else None,
                     "cpu_ms": None if cpu is None else max(cpu - (s.cpu0 or 0), 0),
                     "cpu_at_cont_ms": s.cpu0, "maxrss_kib": rss,
@@ -811,6 +1004,9 @@ class Pool:
             self.send(c, jframe(done))
         shutil.rmtree(s.dir, ignore_errors=True)
         self.slots.remove(s)
+        if self.cgroups and not self.cgroups.remove(s.id):
+            self.cgroups.kill(s.id)  # a thread still exiting: removed by a later tick
+            self.cgroup_pending.append(s.id)
 
 
 # --- the client ------------------------------------------------------------------------------

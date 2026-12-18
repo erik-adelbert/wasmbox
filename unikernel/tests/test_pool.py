@@ -54,12 +54,33 @@ def check(name, cond, detail=""):
 LOG = os.path.join(SCRATCH, "pool.log")
 
 
+OVERHEAD = 256 << 20
+
+
+# The pool's delegated cgroup: WASMBOX_POOL_CGROUP names one (the Pi's runner unit delegates
+# one; a privileged container can set one up). Without it the cgroup checks are skipped, unless
+# WASMBOX_POOL_REQUIRE_CGROUP is set: then that is a failure.
+CGROUP = os.environ.get("WASMBOX_POOL_CGROUP") or "none"
+if CGROUP == "none" and os.environ.get("WASMBOX_POOL_REQUIRE_CGROUP"):
+    print("  FAIL  a delegated cgroup is required here (WASMBOX_POOL_REQUIRE_CGROUP), and "
+          "WASMBOX_POOL_CGROUP names none")
+    sys.exit(1)
+
+
 def start_pool(*flags):
+    cmd = [sys.executable, WASMBOX, "pool", "--dir", POOL, "--size", str(SIZE),
+           "--cgroup", CGROUP, "--memory-overhead", str(OVERHEAD), *flags]
     with open(LOG, "ab") as log:  # a file: a pipe nobody reads could fill and stall the pool
-        p = subprocess.Popen([sys.executable, WASMBOX, "pool", "--dir", POOL, "--size",
-                              str(SIZE), *flags], stdout=subprocess.DEVNULL, stderr=log)
+        p = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=log)
     wait_paused(SIZE, p)
     return p
+
+
+def cgroup_of(pid):
+    with open("/proc/%d/cgroup" % pid) as f:
+        for line in f:
+            if line.startswith("0::"):
+                return "/sys/fs/cgroup" + line[3:].strip()
 
 
 def status():
@@ -122,6 +143,31 @@ try:
           os.stat(POOL).st_mode & 0o777 == 0o700 and os.stat(SOCK).st_mode & 0o777 == 0o600,
           status())
 
+    st = status()
+    if CGROUP == "none":
+        print("  cgroup checks skipped: no delegated cgroup (set WASMBOX_POOL_CGROUP)")
+    else:
+        cg = st["cgroup"]
+        want = st["limits"]["guest_ram_mib"] * (1 << 20) + OVERHEAD
+        rows = []
+        for pid in qemus():
+            d = cgroup_of(pid)
+            with open(os.path.join(d, "memory.max")) as f:
+                mx = f.read().strip()
+            with open(os.path.join(d, "memory.oom.group")) as f:
+                grp = f.read().strip()
+            with open(os.path.join(d, "pids.max")) as f:
+                pids = f.read().strip()
+            rows.append((os.path.dirname(d) == cg and os.path.basename(d).startswith("slot-"),
+                         mx == str(want), grp == "1", pids != "max"))
+        with open(os.path.join(cg, "pool", "cpu.weight")) as f:
+            weight = f.read().strip()
+        own = {cgroup_of(q) for q in qemus()}
+        check("each paused QEMU in its own slot cgroup: memory.max guest RAM + overhead, "
+              "memory.oom.group set, pids.max", cg and len(rows) == SIZE and len(own) == SIZE
+              and all(all(x) for x in rows) and st["slot_memory_max"] == want, (cg, rows, st))
+        check("the pool's own leaf outweighs the slots for CPU", weight == "10000", weight)
+
     seen = set()
     p, r = run("io_args.wasm", "a b", "é", flags=["--env", "A=1"])
     seen.add(r.get("slot"))
@@ -131,7 +177,14 @@ try:
           and p.returncode == 0, (p.stdout, p.stderr[-300:], r))
     check("the JSON reports the slot", isinstance(r.get("slot"), str) and
           r.get("slot_age_ms", -1) >= 0 and r.get("qemu_cpu_ms") is not None and
-          r.get("qemu_peak_rss_kib", 0) > 0, r)
+          r.get("qemu_peak_rss_kib", 0) > 0 and r.get("slot_cgroup") is (CGROUP != "none") and
+          (CGROUP == "none" or (r.get("slot_memory_peak_kib") or 0) > 0), r)
+    if CGROUP != "none":
+        end = time.monotonic() + 10
+        gone = os.path.join(status()["cgroup"], "slot-" + str(r.get("slot")))
+        while os.path.exists(gone) and time.monotonic() < end:
+            time.sleep(0.05)
+        check("a slot's cgroup is removed after its run", not os.path.exists(gone), gone)
 
     data = bytes(range(256)) * 1024
     path = os.path.join(SCRATCH, "stdin")
@@ -290,8 +343,55 @@ try:
     check("SIGTERM: no QEMU and no slot left", rc == 0 and not qemus() and not left,
           (rc, qemus(), left))
 
-    # SIGKILL: no clean-up runs; each QEMU dies with the pool (PR_SET_PDEATHSIG).
+    # An earlier pool's slot cgroup, with a process in it: the next pool in the same cgroup kills
+    # it whole. (A pool in a fresh cgroup each time has none: there PR_SET_PDEATHSIG does this.)
     pool = start_pool()
+    if CGROUP != "none":
+        cg = status()["cgroup"]
+        stale = os.path.join(cg, "slot-" + "f" * 16)
+        os.mkdir(stale)
+        sleeper = subprocess.Popen(["sleep", "600"])
+        with open(os.path.join(stale, "cgroup.procs"), "w") as f:
+            f.write(str(sleeper.pid))
+        pool.send_signal(signal.SIGTERM)
+        pool.wait(60)
+        pool = start_pool()
+        try:
+            sleeper.wait(30)
+        except subprocess.TimeoutExpired:
+            sleeper.kill()
+            sleeper.wait()
+        check("a starting pool kills an earlier pool's slot cgroup whole, then removes it",
+              sleeper.returncode == -signal.SIGKILL and not os.path.exists(stale),
+              (sleeper.returncode, os.path.exists(stale)))
+
+    # A slot whose QEMU passes its memory limit: OOM-killed whole, and the pool says why.
+    # (A paused QEMU is small: the test lowers one slot's memory.max below its use.)
+    if CGROUP != "none":
+        wait_paused(SIZE)
+        with open(LOG, "ab") as f:  # the slot between the markers dies on purpose
+            f.write(b"\n-- OOM test --\n")
+        size = os.path.getsize(LOG)
+        victim = qemus()[0]
+        vcg = cgroup_of(victim)
+        with open(os.path.join(vcg, "memory.max"), "w") as f:
+            f.write(str(1 << 20))
+        end = time.monotonic() + 60
+        said = ""
+        while time.monotonic() < end and "memory limit" not in said:
+            time.sleep(0.2)
+            with open(LOG, "rb") as f:
+                f.seek(size)
+                said = f.read().decode("utf-8", "replace")
+        gone = victim not in qemus()
+        ok = wait_paused(SIZE, pool, 120)
+        with open(LOG, "ab") as f:
+            f.write(b"\n-- end of the OOM test --\n")
+        check("a QEMU over its slot's memory.max is OOM-killed whole, the pool says so and "
+              "replaces it", "memory limit" in said and gone and ok and
+              not os.path.exists(vcg), (said[-600:], gone, ok))
+
+    # SIGKILL: no clean-up runs; each QEMU dies with the pool (PR_SET_PDEATHSIG).
     had = len(qemus())
     pool.kill()
     pool.wait()
@@ -313,6 +413,9 @@ try:
               b"0700" in q.stderr, q.stderr[-300:])
     with open(LOG, "rb") as f:
         log = f.read().decode("utf-8", "replace")
+    if "-- OOM test --" in log:  # those slots die on purpose: everything else is checked
+        head, rest = log.split("-- OOM test --", 1)
+        log = head + rest.split("-- end of the OOM test --", 1)[-1]
     check("the pool logged no failure", "failed" not in log and "Traceback" not in log,
           log[-1500:])
 finally:

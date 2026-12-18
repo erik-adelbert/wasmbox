@@ -73,7 +73,13 @@ TCG, `-cpu cortex-a72`:
    `cont`, per-pid rusage, QEMU under `-sandbox on`, PR_SET_PDEATHSIG and an RLIMIT_CPU
    backstop at `cont`; a run that doesn't fit, `--fuel`, or stdin that isn't a regular file
    goes cold. Tests: unikernel/tests/test_pool.py (needs a host QEMU: the Pi's kvm job, not the
-   build job). Next: a cgroup per slot, then the `harness` PR with tests/security/pool
+   build job). Each slot has its own cgroup (memory.max: guest RAM + overhead, no swap, OOM kills
+   the whole slot; pids.max; the pool's leaf outweighs the slots for CPU; cgroup.kill), in a
+   cgroup v2 delegated to the pool (`--cgroup DIR`; `--cgroup none` opts out). The limits hold
+   against the guest, not against an escaped QEMU (same uid). The Pi's runner unit has
+   ProtectControlGroups=yes and no delegation: a `harness` PR (harden.sh, pi-check.sh, the kvm
+   job) delegates the service cgroup, and the kvm job then requires the cgroup checks. Then
+   the `harness` PR with tests/security/pool
    (isolation across slots, `random_get` per run), then pooled against cold on the Pi.
    #45 (baselines) is unblocked: rootless Podman works for the Pi's runner (2026-12-18:
    rootless=true, `podman unshare` OK, no AppArmor change). Firecracker v1.19.0 has a GICv2
