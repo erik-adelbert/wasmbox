@@ -77,18 +77,21 @@ TCG, `-cpu cortex-a72`:
    the whole slot; pids.max; the pool's leaf outweighs the slots for CPU; cgroup.kill), in a
    cgroup v2 delegated to the pool (`--cgroup DIR`; `--cgroup none` opts out). The limits hold
    against the guest, not against an escaped QEMU (same uid). The Pi's runner unit has
-   ProtectControlGroups=yes and no delegation: the `harness` PR ci/44-pi-pool-cgroup (harden.sh:
+   ProtectControlGroups=yes and no delegation: #80 delegates the service cgroup (harden.sh:
    Delegate=cpu memory pids, DelegateSubgroup=runner, ReadWritePaths= on that cgroup only, 256
    cgroups at most, linger off and /run/user hidden; pi-check checks all of it; the kvm job
-   makes a per-run pool cgroup and requires the cgroup checks; job-cleanup.sh removes it)
-   waits for Erika (erika.md 6d: re-run harden.sh first). Tested on systemd 255 with the same
-   drop-in: test_pool as the service 33/33. For #45: in the runner's sandbox rootless Podman
-   gets no subuid range (NoNewPrivileges) and can't mount /proc for a container
-   (ProtectKernelTunables): the container baseline needs another way. Then
-   the `harness` PR with tests/security/pool
-   (isolation across slots, `random_get` per run), then pooled against cold on the Pi.
-   #45 (baselines) is unblocked: rootless Podman works for the Pi's runner (2026-12-18:
-   rootless=true, `podman unshare` OK, no AppArmor change). Firecracker v1.19.0 has a GICv2
+   makes a per-run pool cgroup and requires the cgroup checks). On the Pi: test_pool 33/33
+   under KVM with cgroups. For #45: in the runner's sandbox rootless Podman gets no subuid
+   range (NoNewPrivileges) and can't mount /proc for a container (ProtectKernelTunables): the
+   container baseline needs another way. Then
+the `harness` PR test/44-pool-security:
+   tests/security/pool/test_slots.py (26 checks with cgroups: v2 headers above a slot's
+   ceilings refused for that reason, a v1 disk gets the slot's limits, output/CPU/timeout limits
+   on the pooled path, a run needing more goes cold, a :rw write doesn't reach the next run,
+   random_get differs between slots, each slot used once, a take's descriptors are its slot's,
+   a client dropping its slot or killed mid-run leaves no QEMU, the client refuses an open
+   socket directory) in the kvm job, plus harden.sh's graceful runner restart; waits for Erika. Then pooled against cold on
+   the Pi. #45 (baselines): rootless Podman works outside the runner's sandbox only (above). Firecracker v1.19.0 has a GICv2
    fallback but is tested on GICv3 hosts only (design/erika.md §6c). Every baseline is fetched by CI, pinned by version and checksum:
    - gVisor: release 20261214.0, aarch64;
    - Firecracker: v1.19.0, with its v1.13 CI guest kernel and rootfs.

@@ -236,7 +236,7 @@ there's no subuid range; with a single-uid mapping Podman builds an image, but c
 container: it can't mount `/proc`, which `ProtectKernelTunables` covers with read-only mounts.
 #45 needs another way to run the container baseline; Claude will propose it there.
 
-- [ ] **Before** that PR merges (or the `kvm` job goes red), while the runner is idle (the
+- [x] **Before** that PR merges (or the `kvm` job goes red), while the runner is idle (the
   restart ends a running job), on the Pi as your admin user, with the PR's `harden.sh` and
   `pi-check.sh` (from the Mac, `git show` them from its branch):
   ```bash
@@ -250,6 +250,12 @@ container: it can't mount `/proc`, which `ProtectKernelTunables` covers with rea
   No reboot needed. Then re-run the PR's checks (`ci`'s pi-check job checks the delegation
   from inside a job; `pi-check admin` can't) and merge it soon: once its `kvm` job has run,
   main's older pi-check reads the memory cap from the job's own leaf and fails until it merges.
+  > result (2026-12-18): `pi-check admin` 23 passed, 0 failed; `Delegate=yes`,
+  > `DelegateControllers=cpu memory pids`, `DelegateSubgroup=runner`,
+  > `ProtectControlGroups=yes`. #80's `kvm` job: `test_pool` 33/33 with cgroups required;
+  > `kvm-smoke` pi-check all ok. The restart SIGKILLed the runner, and GitHub refused its new
+  > session for about 3 minutes ("A session for this runner already exists"): the next
+  > `harden.sh` stops it gracefully first.
 
 ## 7. Your recurring role
 
