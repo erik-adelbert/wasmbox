@@ -41,7 +41,7 @@ Runs use two virtio-blk disks (ADR 0004), specified in `io-format.md`:
   `-m BYTES` on its command line and passes it to WAMR, and refuses a module whose initial
   memory is over it. Guest RAM is 2 x limit + 1.5 x module + 17 x code section + 32 MiB,
   measured: a grow reallocates, so old and new memory coexist, and fast-interp code is about
-  16 x its bytecode (see `host/wasmbox`). Guest RAM, not `--memory`, bounds tables, code and
+  16 x its bytecode (see `host/wbcli.py`). Guest RAM, not `--memory`, bounds tables, code and
   WASI buffers: they fail cleanly when it runs out. A run needing more RAM than the machine
   has is a host-error.
 - CPU (#40, ADR 0005): `--cpu-ms N` limits QEMU's CPU time (status `cpu-limit`), for any

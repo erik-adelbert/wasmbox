@@ -523,13 +523,8 @@ class Reap(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
-        import importlib.machinery
-        import importlib.util
-        path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "wasmbox")
-        loader = importlib.machinery.SourceFileLoader("wasmbox_cli", path)
-        spec = importlib.util.spec_from_loader("wasmbox_cli", loader)
-        cls.wb = importlib.util.module_from_spec(spec)
-        loader.exec_module(cls.wb)
+        import wbcli
+        cls.wb = wbcli
 
     def child(self, code):
         import subprocess

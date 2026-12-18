@@ -98,10 +98,13 @@ the `harness` PR test/44-pool-security:
    larger cost (#83). A paused slot: 27 MiB anon, 35 MiB PSS; refill of 2 slots 265 ms.
    #83: `wasmbox run --json` now carries a timeline (each step's end on CLOCK_MONOTONIC, the
    pool's cont and reap included), and the bench's `cli` section turns it into steps_ms from
-   the spawn. Locally (not a Pi number), nearly all of the CLI's own time is Python's start,
-   the imports (wbio and wbpool compiled from source every run: `sys.dont_write_bytecode`)
-   and argparse; the run's own steps take under 2 ms. The Pi's breakdown comes from the next
-   `bench` run on main; the fixes follow it.
+   the spawn. On the Pi (#85's bench, Python 3.12): Python's start 101 ms (the 880-line
+   script compiled every run), imports 163 ms (wbio, wbpool compiled every run:
+   `sys.dont_write_bytecode`), teardown after the output 40 ms, the kernel's SHA-256 16 ms
+   (pooled), the go to cont 26 ms; the run's own steps a few ms. Fix 1 (this PR): the CLI's
+   code is a module (`host/wbcli.py`, `host/wasmbox` a launcher), bytecode cached, os._exit
+   once everything is written; the bench runs the CLI with its bytecode cached, as an install
+   would. Next, if the Pi's numbers call for it: the kernel's hash, the go round trip.
    #45 (baselines, `needs-erika`): where they run is Erika's call (issue comment). Podman
    inside the runner's sandbox can't mount a container's /proc (it runs only sharing the
    host's PID and UTS namespaces); gVisor and Firecracker can't be tried in this sandbox

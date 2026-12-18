@@ -36,7 +36,7 @@ METHOD = {
     "rss": "QEMU's peak resident set (its own rusage from wait4, KiB), from wasmbox run --json "
            "qemu_peak_rss_kib: guest RAM the guest touched, plus QEMU itself.",
     "guest_ram": "wasmbox sizes guest RAM as 32 MiB + 2 x limit + 1.5 x module + 17 x code "
-                 "section (unikernel/host/wasmbox GUEST_RAM_*).",
+                 "section (unikernel/host/wbcli.py GUEST_RAM_*).",
 }
 
 
