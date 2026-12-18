@@ -95,13 +95,20 @@ the `harness` PR test/44-pool-security:
    m2-coldstart-20261218T125830Z-4ddffad54e4a.json): the pooled path takes 63 ms to the
    module's exit where M1 measured 277 ms (#44 done); through the CLI, cold 577 ms against
    pooled 455 ms (the run 260 against 94 ms): `wasmbox run`'s own ~320-360 ms is now the
-   larger cost (#83). A paused slot: 27 MiB anon, 35 MiB PSS; refill of 2 slots 265 ms. #45 (baselines): rootless Podman works outside the runner's sandbox only (above). Firecracker v1.19.0 has a GICv2
-   fallback but is tested on GICv3 hosts only (design/erika.md §6c). Every baseline is fetched by CI, pinned by version and checksum:
-   - gVisor: release 20261214.0, aarch64;
-   - Firecracker: v1.19.0, with its v1.13 CI guest kernel and rootfs.
-
-   Firecracker supports only Graviton officially. It has a GICv2 backend and its guest kernel
-   has the GICv2 driver, so the Pi 4 is worth a try.
+   larger cost (#83). A paused slot: 27 MiB anon, 35 MiB PSS; refill of 2 slots 265 ms.
+   #83: `wasmbox run --json` now carries a timeline (each step's end on CLOCK_MONOTONIC, the
+   pool's cont and reap included), and the bench's `cli` section turns it into steps_ms from
+   the spawn. Locally (not a Pi number), nearly all of the CLI's own time is Python's start,
+   the imports (wbio and wbpool compiled from source every run: `sys.dont_write_bytecode`)
+   and argparse; the run's own steps take under 2 ms. The Pi's breakdown comes from the next
+   `bench` run on main; the fixes follow it.
+   #45 (baselines, `needs-erika`): where they run is Erika's call (issue comment). Podman
+   inside the runner's sandbox can't mount a container's /proc (it runs only sharing the
+   host's PID and UTS namespaces); gVisor and Firecracker can't be tried in this sandbox
+   (16 KiB pages, no KVM). Pins, checked: gVisor 20261214.0 is now `aarch64/gvisor.tar.bz2`
+   (sha512), Firecracker v1.19.0 (sha256), its CI kernel v1.13 vmlinux-6.1.141 (no upstream
+   checksum: our sha256 in the comment; built in: virtio-blk/mmio, ext4, devtmpfs, GICv2 and
+   v3). Firecracker supports only Graviton officially, but has a GICv2 backend.
 2. M1: the product build lives in `unikernel/` (#15, done): `make m1-build`/`m1-run`/`m1-test`,
    16 behaviour tests, the `unikernel` workflow (TCG, then KVM on the Pi). Paging and W^X are on,
    with `tests/security/wx/` (#24, done); host allocations can't crash the guest (#28, done).

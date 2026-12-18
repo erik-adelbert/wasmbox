@@ -75,7 +75,11 @@ only distinguishable there.
 QEMU: qemu-system-aarch64 on the host if present, else the pinned build image (tcg only).
 Python standard library only.
 """
-import argparse
+import time  # first: the timeline's origin is before every other import
+
+T_START = time.monotonic()  # CLOCK_MONOTONIC on Linux: one clock for every process
+
+import argparse  # noqa: E402
 import json
 import os
 import re
@@ -87,7 +91,6 @@ import stat
 import subprocess
 import sys
 import tempfile
-import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
@@ -97,6 +100,13 @@ import wbpool  # noqa: E402
 from wbpool import cpu_ms, reap, stop  # noqa: E402,F401
 
 UNIKERNEL = os.path.dirname(HERE)
+TIMELINE = {}  # step -> ms since T_START, in the JSON's "timeline" (#83)
+
+
+def mark(step, at=None):
+    """Note when a step of the run ended (at: a time.monotonic() from elsewhere: the pool)."""
+    TIMELINE[step] = round(((time.monotonic() if at is None else at) - T_START) * 1000, 2)
+
 EXIT_TIMEOUT, EXIT_CRASH, EXIT_HOST = 124, 125, 126
 CONSOLE_KEEP = 64 * 1024  # bytes of guest console kept in memory (the tail)
 CONSOLE_FILE_MAX = 16 << 20  # at most this much of it goes to --console
@@ -545,6 +555,7 @@ def run_pooled(opts, module, argv):
         stdin_size = st.st_size
     needs = pool_needs(opts, module, argv, stdin_size)
     match = {"accel": opts.accel, "kernel_sha256": wbpool.file_sha256(opts.kernel)}
+    mark("pool_needs")
     try:
         client = wbpool.PoolClient(opts.pool)
     except OSError as e:
@@ -557,6 +568,7 @@ def run_pooled(opts, module, argv):
             return None, "the pool: %s" % e, None
         if got is None:
             return None, why, None
+        mark("pool_taken")
         desc, in_fd, out_fd = got
         fds = [in_fd, out_fd]
         lim = desc["limits"]
@@ -575,6 +587,7 @@ def run_pooled(opts, module, argv):
                 write_input(opts, module, argv, in_path, tag, size=lim["in_size"])
         except (ValueError, OSError) as e:  # stdin is a regular file: it can be read again
             return None, "writing the slot's input failed: %s" % e, None
+        mark("pool_input")
         result = {"status": "host-error", "code": None, "stdout_bytes": 0, "stderr_bytes": 0,
                   "truncated": False, "error": None, "accel": desc["accel"], "path": "pooled",
                   "slot": desc["slot"], "slot_age_ms": desc["age_ms"], "memory": opts.memory,
@@ -593,8 +606,12 @@ def run_pooled(opts, module, argv):
                     done = data
         finally:
             console.close()
+        mark("pool_done")
         if done.get("op") != "done":
             raise RuntimeError("unexpected message from the pool")
+        for step in ("cont", "reaped"):  # the pool's own times, on the same clock
+            if isinstance(done.get("t_" + step), (int, float)):
+                mark("pool_" + step, done["t_" + step])
         result.update(seconds=done["seconds"], qemu_cpu_ms=done["cpu_ms"],
                       qemu_cpu_at_cont_ms=done["cpu_at_cont_ms"],
                       qemu_peak_rss_kib=done["maxrss_kib"],
@@ -603,6 +620,7 @@ def run_pooled(opts, module, argv):
         stopped = done["stopped"] if done["stopped"] in ("timeout", "cpu-limit") else None
         result, stdout, stderr = finish(opts, result, out_path, lim["out_size"],
                                         _Gone(done["returncode"]), None, stopped, console, None)
+        mark("pool_finished")
         # The pool stopped the run, or failed it: never the module's fault.
         if (done["stopped"] == "pool" or done.get("error")) and \
                 result["status"] in ("crash", "host-error"):
@@ -636,6 +654,7 @@ def run(opts, module, argv):
                 wbio.write_rootfs(rootfs)
         finally:
             os.umask(old)
+        mark("cold_input")
         ram = run_ram_mib(opts, module)
         result.update(memory=opts.memory, guest_ram_mib=ram, tree_bytes=len(opts.tree or b""),
                       kernel=os.path.basename(os.path.dirname(opts.kernel)))
@@ -644,7 +663,9 @@ def run(opts, module, argv):
                                       opts.max_output, opts.tree_cap)
         console = Console(opts.console, tag)
         start = time.monotonic()
+        mark("cold_spawn", start)  # the spawn begins
         proc, backstop_s = spawn(cmd, opts.cpu_ms, container)
+        mark("cold_spawned")
         try:
             stopped = watch(proc, console, start + opts.timeout,
                             opts.cpu_ms if not container else None)
@@ -652,8 +673,10 @@ def run(opts, module, argv):
             stop(proc, container)
             console.close()
         result["seconds"] = round(time.monotonic() - start, 3)
+        mark("cold_reaped")
         result, stdout, stderr = finish(opts, result, out_path, out_size, proc, container,
                                         stopped, console, backstop_s)
+        mark("cold_finished")
         if opts.input_disk:
             with open(opts.input_disk, "rb") as a, open(in_path, "rb") as b:
                 result["input_disk_unchanged"] = a.read() == b.read()
@@ -760,6 +783,7 @@ def pool_main(opts):
 
 
 def main():
+    mark("imported")
     ap = argparse.ArgumentParser(prog="wasmbox", description=__doc__.split("\n")[0],
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -846,6 +870,7 @@ def main():
             ap.error("--dir: %s" % e)
     opts.rw = [i for i, g in enumerate(opts.grants) if g[2]]
     opts.tree_cap = opts.dir_out_max if opts.rw else 0
+    mark("parsed")
     try:
         for f in (opts.kernel, opts.rootfs or opts.kernel, opts.module):
             if not os.path.isfile(f):
@@ -868,6 +893,10 @@ def main():
         sys.stderr.write("wasmbox: %s%s\n" % (result["status"],
                                               ": " + result["error"] if result.get("error") else ""))
     if opts.json:
+        mark("output")
+        # When each step ended, in ms from this process's first statement; "start" is that
+        # moment on CLOCK_MONOTONIC (seconds), so a caller can place the steps on its own clock.
+        result["timeline"] = {"start": T_START, "ms": TIMELINE}
         text = json.dumps(result, indent=2, sort_keys=True) + "\n"
         if opts.json == "-":
             sys.stderr.write(text)
