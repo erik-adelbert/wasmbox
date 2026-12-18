@@ -38,9 +38,7 @@ checks that the pool runs as its own uid.
 """
 
 import array
-import ctypes
 import fcntl
-import hashlib
 import json
 import os
 import resource
@@ -269,7 +267,11 @@ class Cgroups:
 def _slot_child(parent, cgroup_procs):
     """In the QEMU child, before exec: into the slot's cgroup first (everything after is
     accounted there), no core dump of guest RAM, preferred by the OOM killer, killed if the
-    pool dies."""
+    pool dies. Runs in the pool, and the returned setup in the child: imports and libc's
+    loading happen here (the CLI never imports ctypes: #83)."""
+    import ctypes
+    libc = ctypes.CDLL(None, use_errno=True)
+
     def setup():
         if cgroup_procs is not None:  # raises: Popen fails in the pool, which backs off
             _write(cgroup_procs, str(os.getpid()))
@@ -280,7 +282,6 @@ def _slot_child(parent, cgroup_procs):
         except (OSError, ValueError):
             pass
         resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
-        libc = ctypes.CDLL(None, use_errno=True)
         if libc.prctl(PR_SET_PDEATHSIG, signal.SIGKILL, 0, 0, 0) != 0:
             os._exit(127)
         if os.getppid() != parent:  # the pool died before prctl
@@ -294,6 +295,7 @@ def stat_key(st):
 
 
 def file_sha256(path):
+    import hashlib  # only when hashing: wasmbox run's start-up doesn't pay for it (#83)
     h = hashlib.sha256()
     with open(path, "rb") as f:
         for chunk in iter(lambda: f.read(1 << 20), b""):

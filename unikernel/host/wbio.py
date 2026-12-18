@@ -11,7 +11,6 @@ Python standard library only (it runs as is on the Pi and on macOS).
 import mmap
 import os
 import re
-import secrets
 import shutil
 import signal
 import stat
@@ -793,6 +792,7 @@ def copy_back(disk, spans, host_dir, limit):
         staging = tempfile.mkdtemp(prefix=".%s.wasmbox-new-" % base, dir=parent)
     except OSError as e:
         raise GrantError("cannot stage beside %s: %s" % (host_dir, e.strerror))
+    import secrets  # here only: wasmbox run's start-up doesn't pay for it (#83)
     old = os.path.join(parent, ".%s.wasmbox-old-%s" % (base, secrets.token_hex(8)))
     try:
         top = os.open(staging, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
