@@ -60,6 +60,7 @@ CLIENT_BUF_MAX = 1 << 20  # console bytes queued for a slow client; past this th
 MAX_CLIENTS = 256
 PRE_RUN_KEEP = 4096  # QEMU's own output before cont, kept for the pool's log
 SPAWN_BACKOFF = 1.0  # seconds before respawning after a slot died before its run
+RACY_S = 2  # seconds a kernel's ctime must be old before its stat stands for its hash
 TAKEN_HOLD = 0.1  # seconds the refill waits for a taken slot's go (#83)
 KILLED_HOLD = 1.0  # seconds the refill waits for a killed slot to be reaped and removed
 SPAWN_TIMEOUT = 120.0  # spawned to paused, or the slot is killed
@@ -575,9 +576,13 @@ class Pool:
         key = stat_key(os.stat(self.kernel))
         if key != self.kernel_stat:
             sha = file_sha256(self.kernel)
-            # The hash is that stat's only if the file didn't change while it was read; else
-            # the next check hashes it again, and no client matches by stat meanwhile.
-            self.kernel_stat = key if stat_key(os.stat(self.kernel)) == key else None
+            # The hash is that stat's only if the file didn't change while it was read, and
+            # only once its ctime is RACY_S old: a rewrite within a coarse timestamp's tick
+            # could leave the same stat. Until then the next check hashes it again, and no
+            # client matches by stat (they send the hash).
+            stable = stat_key(os.stat(self.kernel)) == key and \
+                time.time_ns() - key[4] >= RACY_S * 10**9
+            self.kernel_stat = key if stable else None
             if self.kernel_sha256 is not None and sha != self.kernel_sha256:
                 self.log("the kernel changed: replacing paused slots")
             self.kernel_sha256 = sha

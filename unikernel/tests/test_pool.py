@@ -326,8 +326,18 @@ try:
               isinstance(w, str) and w.endswith("of that kernel")
               for w in (by_copy, by_stale, by_none)), (by_stat, by_copy, by_stale, by_none))
     p, r = run("io_args.wasm", "a")
-    check("a pooled run sends the kernel's stat, and reports the pool's hash of it",
-          r.get("path") == "pooled" and r.get("kernel_sha256") == sha, r)
+    check("a pooled run matches the kernel by its stat, and reports the pool's hash of it",
+          r.get("path") == "pooled" and r.get("kernel_match") == "stat" and
+          r.get("kernel_sha256") == sha, r)
+    if os.access(kernel, os.W_OK):
+        # A new ctime, same contents and times: the pool trusts the stat again only once that
+        # ctime is RACY_S old; until then the CLI sends the hash, which still matches.
+        st = os.stat(kernel)
+        os.utime(kernel, ns=(st.st_atime_ns, st.st_mtime_ns))
+        p, r = run("io_args.wasm", "a")
+        check("a kernel changed less than RACY_S ago: the CLI matches it by its hash",
+              r.get("path") == "pooled" and r.get("kernel_match") == "sha256" and
+              r.get("kernel_sha256") == sha, r)
 
     p, r = run("io_args.wasm", sock=os.path.join(SCRATCH, "none.sock"), wait=False)
     check("no pool: cold", r.get("path") == "cold" and "no pool" in r.get("pool_fallback", "")
