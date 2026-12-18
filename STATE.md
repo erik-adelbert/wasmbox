@@ -101,10 +101,13 @@ the `harness` PR test/44-pool-security:
    the spawn. On the Pi (#85's bench, Python 3.12): Python's start 101 ms (the 880-line
    script compiled every run), imports 163 ms (wbio, wbpool compiled every run:
    `sys.dont_write_bytecode`), teardown after the output 40 ms, the kernel's SHA-256 16 ms
-   (pooled), the go to cont 26 ms; the run's own steps a few ms. Fix 1 (this PR): the CLI's
+   (pooled), the go to cont 26 ms; the run's own steps a few ms. Fix 1 (#86): the CLI's
    code is a module (`host/wbcli.py`, `host/wasmbox` a launcher), bytecode cached, os._exit
-   once everything is written; the bench runs the CLI with its bytecode cached, as an install
-   would. Next, if the Pi's numbers call for it: the kernel's hash, the go round trip.
+   once everything is written: on the Pi cold 580 -> 458 ms, pooled 458 -> 328 ms (Python's
+   start 70, imports 99, teardown 4-5 ms; bench/README.md, the before/after JSONs). Fix 2
+   (#90, draft): the pool reads a go before spawning a replacement (the 26 ms); it waits on
+   #89 (harness: test_slots' dropped-slot wait raced the slot directory's removal). Left:
+   the kernel's SHA-256 (16 ms), and Python itself (~175 ms to parsed arguments).
    #45 (baselines): option 1, Erika's choice: `bench/m2_baselines.py`, run by Erika on the Pi
    outside CI (design/erika.md 6e), from CI's `unikernel` artifact (which now carries
    mem_touch.wasm and fc-init, #87). Subjects: wasmbox cold and pooled, iwasm, wasmtime
@@ -114,7 +117,13 @@ the `harness` PR test/44-pool-security:
    4.9.3 / Python 3.12 rig under TCG (not a result): gVisor (16 KiB pages) and Firecracker (no
    KVM) can only be tried on the Pi. Why not CI: a container can't mount its own /proc in the
    runner's sandbox. Pins in unikernel/pins.sh (gVisor's tarball sha512 upstream, Firecracker's
-   sha256 upstream, its guest kernel's sha256 ours).
+   sha256 upstream, its guest kernel's sha256 ours). First results on the Pi (KVM,
+   m2-baselines-20261218T164401Z-2101ddc1eca9.json, all 7 subjects): hello to its result line,
+   wasmbox pooled 346 ms, cold 469, Podman 449 (exit 707), gVisor 545, Firecracker 551; memory
+   per hello run 57 MiB for WasmBox and Firecracker, 19-20 MiB Podman and gVisor; cpu_work
+   2.07 s in WasmBox against 82-94 ms for wasmtime anywhere (the interpreter, 22-25x). Open:
+   WasmBox's WAMR beats iwasm on Linux (2.07 against 2.84 s; compilers and flags differ), and
+   64 MiB in use costs WasmBox 52-54 MiB, not 64. gVisor needed an AppArmor profile (erika.md 6e).
 2. M1: the product build lives in `unikernel/` (#15, done): `make m1-build`/`m1-run`/`m1-test`,
    16 behaviour tests, the `unikernel` workflow (TCG, then KVM on the Pi). Paging and W^X are on,
    with `tests/security/wx/` (#24, done); host allocations can't crash the guest (#28, done).
