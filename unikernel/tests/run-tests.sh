@@ -85,6 +85,9 @@ expect() {
 }
 # run.sh exits with the module's status, or 125 when WAMR reports an exception.
 expect product hello 0 '^hello from wasm$' '^@: /hello.wasm exited with 0$'
+# #45: the baselines' memory workload, at its default 16 MiB (16 x 32640).
+expect product mem_touch 0 '^mem_touch: 16 MiB touched, checksum 522240$' \
+  '^@: /mem_touch.wasm exited with 0$'
 expect product exit3 3 '^@: /exit3.wasm exited with 3$'
 expect product exit256 125 '^@: /exit256.wasm exited with 256$'
 expect product nonl 3 '^@: /nonl.wasm exited with 3$'
