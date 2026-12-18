@@ -66,7 +66,15 @@ TCG, `-cpu cortex-a72`:
    output and tree caps, fuel), with the kernel command line's values as ceilings. `wasmbox run`
    writes it on the cold path too. Step 2, measured on the Pi (bench `paused`): a paused slot
    gives the result 62.1 ms after its input is written and `cont` sent, against 239.8 ms cold
-   (ADR estimate: about 56 ms); refilling a slot takes 182 ms. Next: the pool itself.
+   (ADR estimate: about 56 ms); refilling a slot takes 182 ms. The Pi's runs use KVM's
+   in-kernel GICv2 (`kvm-arm-gic`, the GIC-400's virtualization interface; the bench records
+   it as `gic`). Step 3, the pool (`wasmbox pool`, `wasmbox run --pool`, unikernel/host/wbpool.py):
+   slots used once, descriptors over SCM_RIGHTS to clients of the pool's uid, limits from
+   `cont`, per-pid rusage, QEMU under `-sandbox on`, PR_SET_PDEATHSIG and an RLIMIT_CPU
+   backstop at `cont`; a run that doesn't fit, `--fuel`, or stdin that isn't a regular file
+   goes cold. Tests: unikernel/tests/test_pool.py (needs a host QEMU: the Pi's kvm job, not the
+   build job). Next: a cgroup per slot, then the `harness` PR with tests/security/pool
+   (isolation across slots, `random_get` per run), then pooled against cold on the Pi.
    #45 (baselines) waits on Erika: rootless Podman on the Pi for the container baselines
    (design/erika.md §6c). Every baseline is fetched by CI, pinned by version and checksum:
    - gVisor: release 20261214.0, aarch64;

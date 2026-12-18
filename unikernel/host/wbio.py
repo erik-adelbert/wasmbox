@@ -331,14 +331,7 @@ def unpack_params(data):
             "fuel": fuel}
 
 
-def build_input(path, module, argv, env=(), stdin=None, tree=None, params=None, size=None):
-    """Write the input disk to `path`. module: path of the .wasm; argv: argv[0] first (at least
-    one entry); env: "NAME=value" strings; stdin: a binary file object (copied in chunks) or
-    None; tree: a tree region (bytes, from build_tree) or None; params: a parameter block
-    (pack_params) for a version 2 header, or None for version 1. size: write in place into an
-    existing disk of exactly this many bytes (a pooled slot's, ADR 0006: QEMU already has it
-    open, so its size can't change), all zero; else the disk is created at the size it needs.
-    Returns the disk size."""
+def _check_args(argv, env):
     argv = [_bytes(a) for a in argv]
     env = [_bytes(e) for e in env]
     if not argv:
@@ -351,6 +344,30 @@ def build_input(path, module, argv, env=(), stdin=None, tree=None, params=None, 
             raise ValueError("env entry is not NAME=value: %r" % (e,))
     if len(_strings(argv)) > MAX_STRINGS or len(_strings(env)) > MAX_STRINGS:
         raise ValueError("argv or env larger than %d bytes" % MAX_STRINGS)
+    return argv, env
+
+
+def input_size(module, argv, env=(), stdin_size=0, tree=None):
+    """The size build_input gives this input's disk; raises as build_input would for argv,
+    env, the module and the tree."""
+    argv, env = _check_args(argv, env)
+    if os.path.getsize(module) > MAX_MODULE:
+        raise ValueError("module of 4 GiB or more")
+    if tree is not None and len(tree) > MAX_TREE:
+        raise ValueError("tree region of more than %d bytes" % MAX_TREE)
+    return (SECTOR + _up(len(_strings(argv))) + _up(len(_strings(env))) + _up(stdin_size)
+            + _up(os.path.getsize(module)) + (_up(len(tree)) if tree is not None else 0))
+
+
+def build_input(path, module, argv, env=(), stdin=None, tree=None, params=None, size=None):
+    """Write the input disk to `path`. module: path of the .wasm; argv: argv[0] first (at least
+    one entry); env: "NAME=value" strings; stdin: a binary file object (copied in chunks) or
+    None; tree: a tree region (bytes, from build_tree) or None; params: a parameter block
+    (pack_params) for a version 2 header, or None for version 1. size: write in place into an
+    existing disk of exactly this many bytes (a pooled slot's, ADR 0006: QEMU already has it
+    open, so its size can't change), all zero; else the disk is created at the size it needs.
+    Returns the disk size."""
+    argv, env = _check_args(argv, env)
     if os.path.getsize(module) > MAX_MODULE:
         raise ValueError("module of 4 GiB or more")
     if size is not None and (os.path.getsize(path) != size or size % SECTOR):

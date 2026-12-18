@@ -43,6 +43,18 @@ Usage: wasmbox run [options] MODULE.wasm [ARG...]
   --accel kvm|tcg      default: kvm if /dev/kvm is usable, else tcg ($WASMBOX_ACCEL overrides)
   --kernel FILE        default: $WASMBOX_WORK/out/product/wasmbox_qemu-arm64
   --rootfs FILE        default: a generated initrd holding only /dev and /tmp
+  --pool SOCKET        run in a paused QEMU from `wasmbox pool` (ADR 0006): the result comes
+                       without QEMU's start. --timeout and --cpu-ms then count from the moment
+                       the guest is released, and the JSON's path is "pooled". With no pool,
+                       no paused slot, --fuel, --kernel or --rootfs, or a run that needs more
+                       than a slot offers, the run goes cold (path "cold", pool_fallback why).
+
+wasmbox pool --dir DIR [--size N] [--memory SIZE] [--max-output BYTES] [--dir-out-max SIZE]
+             [--guest-ram MIB] [--input-size SIZE] [--accel kvm|tcg] [--kernel FILE]
+  Keeps N (default 2) paused QEMUs of one class, the product kernel, for `wasmbox run --pool
+  DIR/pool.sock`: each slot offers at most those limits, and is used once. DIR is the pool's
+  own (0700; an earlier pool's slots there are deleted). Serves clients of its own uid only.
+  Host QEMU on Linux only; runs until SIGTERM or SIGINT, which take its QEMUs down.
 
 The module's stdout and stderr go to this process's stdout and stderr, as written by the module
 (up to the cap). Exit status:
@@ -66,6 +78,7 @@ import resource
 import select
 import shutil
 import signal
+import stat
 import subprocess
 import sys
 import tempfile
@@ -75,6 +88,8 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 sys.dont_write_bytecode = True
 import wbio  # noqa: E402
+import wbpool  # noqa: E402
+from wbpool import cpu_ms, reap, stop  # noqa: E402,F401
 
 UNIKERNEL = os.path.dirname(HERE)
 EXIT_TIMEOUT, EXIT_CRASH, EXIT_HOST = 124, 125, 126
@@ -103,6 +118,7 @@ GUEST_RAM_PER_ENTRY = 10 << 10  # plus the file's data, which wbio counts with b
 GUEST_RAM_PER_NAME = 2
 GUEST_RAM_PER_OUT = 3  # x --dir-out-max, when there is a :rw grant
 MAX_DIR = 1 << 30
+GRANTS_MAX = 8  # as the guest's (uk_grants.h)
 
 
 def work_dir():
@@ -207,10 +223,12 @@ def overlap(grants):
 def tree_room(opts):
     """Output-disk bytes for the copy-out of :rw grants (io-format.md): the budget, a record
     header per guest chunk and per grant's last one, and a skip record per grant."""
-    if not opts.rw:
-        return 0
-    n = len(opts.rw)
-    return (opts.tree_cap + wbio.OUT_RECORD.size * (opts.tree_cap // wbio.COPY_OUT_CHUNK + 2 * n)
+    return tree_room_n(opts.tree_cap, len(opts.rw)) if opts.rw else 0
+
+
+def tree_room_n(tree_cap, n):
+    """tree_room for n :rw grants and a budget of tree_cap bytes."""
+    return (tree_cap + wbio.OUT_RECORD.size * (tree_cap // wbio.COPY_OUT_CHUNK + 2 * n)
             + (wbio.OUT_RECORD.size + wbio.COPY_SKIP.size) * n)
 
 
@@ -357,34 +375,6 @@ class Console:
         return bytes(self.tail[-2048:]).decode("utf-8", "replace")
 
 
-def cpu_ms(pid):
-    """CPU time (user + system, all threads) of a process, in ms; None if unknown."""
-    try:
-        with open("/proc/%d/stat" % pid) as f:
-            fields = f.read().rsplit(")", 1)[1].split()
-        return (int(fields[11]) + int(fields[12])) * 1000 // os.sysconf("SC_CLK_TCK")
-    except (OSError, ValueError, IndexError):
-        return None
-
-
-def reap(proc, block):
-    """Reap QEMU with wait4: its own rusage, never RUSAGE_CHILDREN (which, in a process that
-    reaps many guests, sums them all; ADR 0006). Sets proc.returncode once QEMU is gone; returns
-    its rusage, or None (still running, or no rusage: test proc.returncode)."""
-    if proc.returncode is not None:
-        return getattr(proc, "rusage", None)
-    try:
-        pid, status, ru = os.wait4(proc.pid, 0 if block else os.WNOHANG)
-    except ChildProcessError:  # SIGCHLD ignored (inherited): the kernel reaped it, as Popen
-        proc.returncode, proc.rusage = 0, None  # assumes, with no status or rusage
-        return None
-    if pid == 0:
-        return None
-    proc.returncode = os.waitstatus_to_exitcode(status)
-    proc.rusage = ru
-    return ru
-
-
 def watch(proc, console, deadline, cpu_limit=None):
     """Stream the console until QEMU exits, the deadline passes, or (host QEMU, Linux) its CPU
     time passes cpu_limit ms. Returns None, "timeout" or "cpu-limit"."""
@@ -459,17 +449,6 @@ def spawn(cmd, cpu_ms_limit, container):
     return proc, backstop_s
 
 
-def stop(proc, container):
-    """Make sure QEMU is gone and reaped."""
-    if proc.returncode is None:
-        reap(proc, False)
-    if proc.returncode is None:
-        if container:
-            subprocess.run(["docker", "kill", container], capture_output=True)
-        os.killpg(proc.pid, signal.SIGKILL)
-        reap(proc, True)
-
-
 def finish(opts, result, out_path, out_size, proc, container, stopped, console, backstop_s):
     """After QEMU is gone: read the output disk, copy back :rw grants, and decide the status.
     Returns (result, stdout, stderr)."""
@@ -500,7 +479,7 @@ def finish(opts, result, out_path, out_size, proc, container, stopped, console, 
     rlimit_hit = bool(opts.cpu_ms) and stopped is None and (
         (container and rc == 128 + signal.SIGXCPU) or
         (not container and (rc == -signal.SIGXCPU or (
-            rc == -signal.SIGKILL and
+            rc == -signal.SIGKILL and backstop_s is not None and
             result.get("qemu_cpu_ms", 0) >= backstop_s * 1000))))
     if out.status:  # the module finished: a limit that fired during shutdown doesn't count
         result.update(status=out.status[0], code=out.status[1])
@@ -518,10 +497,123 @@ def finish(opts, result, out_path, out_size, proc, container, stopped, console, 
     return result, stdout, stderr
 
 
+class _Gone:
+    """What finish() needs of a QEMU the pool ran and reaped."""
+
+    def __init__(self, returncode):
+        self.returncode = returncode
+        self.rusage = None
+
+
+def pool_needs(opts, module, argv, stdin_size):
+    """What the run needs of a slot (wbpool's limits), or raises like run_ram_mib."""
+    if opts.input_disk:
+        in_size = os.path.getsize(opts.input_disk)
+    else:
+        in_size = wbio.input_size(module, [os.path.basename(module)] + argv, opts.env,
+                                  stdin_size, opts.tree)
+    return {"guest_ram_mib": run_ram_mib(opts, module), "memory": opts.memory,
+            "out_cap": opts.max_output, "tree_cap": opts.tree_cap, "in_size": in_size,
+            "out_size": wbio._up(opts.max_output + tree_room(opts) + wbio.STATUS_RESERVE)}
+
+
+def run_pooled(opts, module, argv):
+    """The pooled path (ADR 0006): a paused QEMU from the pool at opts.pool. Returns
+    (result, stdout, stderr), or (None, why, None) when the run should go cold instead: no pool,
+    no paused slot, or a run that needs more than a slot offers."""
+    if opts.fuel:
+        return None, "the pool runs the product kernel (no --fuel)", None
+    if opts.kernel != opts.default_kernel or opts.rootfs:
+        return None, "the pool runs its own kernel and rootfs", None
+    # Only a regular file is known to be read whole and can be read again: anything else
+    # (a pipe, a terminal, '-') goes cold, so a fallback never loses stdin.
+    stdin_size = 0
+    if opts.stdin:
+        try:
+            st = os.stat(opts.stdin) if opts.stdin != "-" else os.fstat(0)
+        except OSError as e:
+            raise RuntimeError("--stdin: %s" % e)
+        if opts.stdin == "-" or not stat.S_ISREG(st.st_mode):
+            return None, "stdin is not a regular file", None
+        stdin_size = st.st_size
+    needs = pool_needs(opts, module, argv, stdin_size)
+    match = {"accel": opts.accel, "kernel_sha256": wbpool.file_sha256(opts.kernel)}
+    try:
+        client = wbpool.PoolClient(opts.pool)
+    except OSError as e:
+        return None, "no pool at %s: %s" % (opts.pool, e), None
+    fds = []
+    try:
+        try:
+            got, why = client.take(needs, match)
+        except (OSError, ValueError) as e:
+            return None, "the pool: %s" % e, None
+        if got is None:
+            return None, why, None
+        desc, in_fd, out_fd = got
+        fds = [in_fd, out_fd]
+        lim = desc["limits"]
+        in_path, out_path = "/proc/self/fd/%d" % in_fd, "/proc/self/fd/%d" % out_fd
+        # The slot's own tag: the guest prints under it from boot, before it reads the header,
+        # and the header carries it too, so one tag holds for the whole console.
+        tag = desc["slot"]
+        try:
+            if opts.input_disk:  # test-only: a crafted disk, as is, into the fixed-size slot
+                with open(opts.input_disk, "rb") as f:
+                    crafted = f.read()
+                if len(crafted) > lim["in_size"]:
+                    raise ValueError("the input disk is larger than the slot's")
+                os.pwrite(in_fd, crafted, 0)
+            else:
+                write_input(opts, module, argv, in_path, tag, size=lim["in_size"])
+        except (ValueError, OSError) as e:  # stdin is a regular file: it can be read again
+            return None, "writing the slot's input failed: %s" % e, None
+        result = {"status": "host-error", "code": None, "stdout_bytes": 0, "stderr_bytes": 0,
+                  "truncated": False, "error": None, "accel": desc["accel"], "path": "pooled",
+                  "slot": desc["slot"], "slot_age_ms": desc["age_ms"], "memory": opts.memory,
+                  "guest_ram_mib": lim["guest_ram_mib"], "tree_bytes": len(opts.tree or b""),
+                  "kernel": desc["kernel"], "kernel_sha256": desc["kernel_sha256"]}
+        console = Console(opts.console, tag)
+        start = time.monotonic()
+        done = None
+        try:
+            client.go(opts.timeout, opts.cpu_ms)
+            for kind, data in client.events(start + opts.timeout + 30):
+                if kind == b"C":
+                    console.feed(data)
+                else:
+                    done = data
+        finally:
+            console.close()
+        if done.get("op") != "done":
+            raise RuntimeError("unexpected message from the pool")
+        result.update(seconds=done["seconds"], qemu_cpu_ms=done["cpu_ms"],
+                      qemu_cpu_at_cont_ms=done["cpu_at_cont_ms"],
+                      qemu_peak_rss_kib=done["maxrss_kib"],
+                      console_dropped=done.get("console_dropped", 0))
+        stopped = done["stopped"] if done["stopped"] in ("timeout", "cpu-limit") else None
+        result, stdout, stderr = finish(opts, result, out_path, lim["out_size"],
+                                        _Gone(done["returncode"]), None, stopped, console, None)
+        # The pool stopped the run, or failed it: never the module's fault.
+        if (done["stopped"] == "pool" or done.get("error")) and \
+                result["status"] in ("crash", "host-error"):
+            result.update(status="host-error", code=None,
+                          error="the pool: %s" % (done.get("error") or "stopped"))
+        if opts.input_disk:
+            seen = os.pread(in_fd, lim["in_size"], 0)
+            result["input_disk_unchanged"] = seen[:len(crafted)] == crafted and \
+                not any(seen[len(crafted):])
+        return result, stdout, stderr
+    finally:
+        for fd in fds:
+            os.close(fd)
+        client.close()
+
+
 def run(opts, module, argv):
     """The cold path: a fresh QEMU for this run, in its own 0700 directory."""
     result = {"status": "host-error", "code": None, "stdout_bytes": 0, "stderr_bytes": 0,
-              "truncated": False, "error": None, "accel": opts.accel}
+              "truncated": False, "error": None, "accel": opts.accel, "path": "cold"}
     tag = os.urandom(8).hex()
     with tempfile.TemporaryDirectory(prefix="wasmbox.") as tmp:  # 0700
         in_path, out_path = os.path.join(tmp, "in.img"), os.path.join(tmp, "out.img")
@@ -572,6 +664,78 @@ def exit_status(result):
             "crash": EXIT_CRASH}.get(s, EXIT_HOST)
 
 
+def pool_main(opts):
+    """wasmbox pool: keep --size paused QEMUs of one class for wasmbox run --pool (ADR 0006).
+    Host QEMU on Linux only; runs until SIGTERM or SIGINT."""
+    def die(msg):
+        sys.stderr.write("wasmbox pool: %s\n" % msg)
+        sys.exit(2)
+
+    if not sys.platform.startswith("linux") or not shutil.which("qemu-system-aarch64"):
+        die("needs Linux and qemu-system-aarch64 on the host")
+    if not 1 <= opts.size <= 64:
+        die("--size must be 1..64")
+    if not 64 << 10 <= opts.memory <= MAX_MEMORY or opts.memory % (64 << 10):
+        die("--memory must be a multiple of 64 KiB, from 64K to 4G")
+    if not 0 <= opts.max_output <= MAX_OUTPUT or not 0 <= opts.dir_out_max <= MAX_DIR:
+        die("--max-output must be 0..2^31 and --dir-out-max 0..1G")
+    if not 16 <= opts.guest_ram <= 1 << 20 or not wbio.SECTOR <= opts.input_size <= 1 << 40 \
+            or opts.input_size % wbio.SECTOR:
+        die("--guest-ram must be 16..2^20 MiB, --input-size a multiple of 512")
+    host = host_ram_mib()
+    if host and opts.guest_ram * opts.size > host:
+        die("%d slots of %d MiB are more than this machine's %d MiB" %
+            (opts.size, opts.guest_ram, host))
+    accel = opts.accel or ("kvm" if kvm_usable() else "tcg")
+    kernel = os.path.abspath(opts.kernel or os.path.join(
+        work_dir(), "out", "product", "wasmbox_qemu-arm64"))
+    if not os.path.isfile(kernel):
+        die("missing %s (unikernel/build.sh builds the kernel)" % kernel)
+    root = os.path.abspath(opts.dir)
+    rootfs = os.path.join(root, "rootfs.cpio")
+    cap = opts.max_output + (tree_room_n(opts.dir_out_max, GRANTS_MAX) if opts.dir_out_max else 0)
+    limits = {"guest_ram_mib": opts.guest_ram, "memory": opts.memory,
+              "out_cap": opts.max_output, "tree_cap": opts.dir_out_max,
+              "in_size": opts.input_size, "out_size": wbio._up(cap + wbio.STATUS_RESERVE)}
+
+    def make_cmd(slot_dir, tag):
+        cmd, container = qemu_command(accel, kernel, rootfs, slot_dir, 0, tag, opts.guest_ram,
+                                      opts.memory, None, None, opts.max_output,
+                                      opts.dir_out_max)
+        assert container is None
+        # seccomp (ADR 0006's threat model): an escaped guest's QEMU can't spawn, raise its
+        # privileges or change scheduling and CPU affinity, and obsolete syscalls are refused.
+        # (It can still raise its own soft RLIMIT_CPU up to the hard one: the pool polls too.)
+        return cmd + ["-sandbox", "on,obsolete=deny,elevateprivileges=deny,spawn=deny,"
+                      "resourcecontrol=deny"]
+
+    if not 1 <= opts.max_age <= 86400:
+        die("--max-age must be 1..86400 seconds")
+    pool = wbpool.Pool(root, opts.size, make_cmd, lambda path: wbio.make_output(path, cap),
+                       limits, kernel, accel, opts.max_age)
+    try:
+        pool.open()  # creates root (0700), kills an earlier pool's QEMUs, clears its slots
+    except (OSError, RuntimeError) as e:
+        die(str(e))
+    old = os.umask(0o077)
+    try:
+        wbio.write_rootfs(rootfs)
+    finally:
+        os.umask(old)
+    sys.stderr.write("wasmbox pool: %s, %d slots, %s\n" % (pool.sock_path, opts.size,
+                                                          json.dumps(limits, sort_keys=True)))
+
+    def stop_(*_):
+        pool.running = False
+    for sig in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
+        signal.signal(sig, stop_)
+    try:
+        pool.serve()
+    finally:
+        pool.close()
+    sys.exit(0)
+
+
 def main():
     ap = argparse.ArgumentParser(prog="wasmbox", description=__doc__.split("\n")[0],
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -595,11 +759,33 @@ def main():
     r.add_argument("--accel", choices=["kvm", "tcg"], default=os.environ.get("WASMBOX_ACCEL"))
     r.add_argument("--kernel")
     r.add_argument("--rootfs")
+    r.add_argument("--pool", help="a pool's socket: run in one of its paused QEMUs if one "
+                   "fits (ADR 0006), else cold")
     r.add_argument("module")
     r.add_argument("args", nargs=argparse.REMAINDER)
+    p = sub.add_parser("pool", usage="wasmbox pool --dir DIR [options]",
+                       help="keep paused QEMUs for wasmbox run --pool DIR/pool.sock")
+    p.add_argument("--dir", required=True, help="the pool's 0700 directory (socket, slots)")
+    p.add_argument("--size", type=int, default=2, help="paused slots kept (default 2)")
+    p.add_argument("--memory", type=parse_size, default="64M",
+                   help="the most --memory a run may ask (default 64M)")
+    p.add_argument("--max-output", type=int, default=1 << 20,
+                   help="the most --max-output a run may ask (default 1 MiB)")
+    p.add_argument("--dir-out-max", type=parse_size, default=0,
+                   help="the most a run's :rw grants may bring back (default 0: none)")
+    p.add_argument("--guest-ram", type=int, default=256, help="guest RAM in MiB (default 256)")
+    p.add_argument("--input-size", type=parse_size, default="64M",
+                   help="each slot's input disk, sparse (default 64M)")
+    p.add_argument("--accel", choices=["kvm", "tcg"], default=os.environ.get("WASMBOX_ACCEL"))
+    p.add_argument("--kernel")
+    p.add_argument("--max-age", type=float, default=3600.0,
+                   help="seconds a slot may wait paused before it is replaced (default 3600)")
+    if len(sys.argv) > 1 and sys.argv[1] == "pool":
+        pool_main(ap.parse_args())
     opts = ap.parse_args()
     out = os.path.join(work_dir(), "out")
     # --fuel needs WAMR's instruction metering: the fuel kernel (ADR 0005).
+    opts.default_kernel = os.path.abspath(os.path.join(out, "product", "wasmbox_qemu-arm64"))
     opts.kernel = os.path.abspath(opts.kernel or os.path.join(
         out, "fuel" if opts.fuel else "product", "wasmbox_qemu-arm64"))
     opts.rootfs = os.path.abspath(opts.rootfs) if opts.rootfs else None
@@ -636,7 +822,15 @@ def main():
         for f in (opts.kernel, opts.rootfs or opts.kernel, opts.module):
             if not os.path.isfile(f):
                 raise RuntimeError("missing %s (unikernel/build.sh builds the kernel)" % f)
-        result, stdout, stderr = run(opts, opts.module, opts.args)
+        result = why = None
+        if opts.pool:
+            result, stdout, stderr = run_pooled(opts, opts.module, opts.args)
+            if result is None:
+                why = stdout
+        if result is None:
+            result, stdout, stderr = run(opts, opts.module, opts.args)
+            if opts.pool:
+                result["pool_fallback"] = why
     except (RuntimeError, ValueError, OSError, subprocess.CalledProcessError) as e:
         result, stdout, stderr = {"status": "host-error", "code": None, "error": str(e)}, b"", b""
     sys.stdout.buffer.write(stdout)

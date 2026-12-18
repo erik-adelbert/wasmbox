@@ -504,6 +504,19 @@ class Tree(unittest.TestCase):
             wbio.check_tree(bytes(t) + b"\0\0\0\0")
 
 
+class InputSize(Tmp):
+    def test_matches_build_input(self):
+        mod = self.module(b"\0asm\1\0\0\0" + b"x" * 700)
+        for argv, env, stdin, tree in ((["m"], [], b"", None),
+                                       (["m", "é" * 300], ["A=1"], b"s" * 513, None),
+                                       (["m"], [], b"", b"t" * 1000)):
+            with self.subTest(argv=len(argv), stdin=len(stdin)):
+                p = self.path("size.img")
+                got = wbio.build_input(p, mod, argv, env, io.BytesIO(stdin), tree)
+                self.assertEqual(wbio.input_size(mod, argv, env, len(stdin), tree), got)
+                self.assertEqual(os.path.getsize(p), got)
+
+
 class Reap(unittest.TestCase):
     """wasmbox's reap(): each QEMU's own rusage (wait4), not the sum of every child reaped so
     far, which a long-lived pool would report for every run (ADR 0006)."""

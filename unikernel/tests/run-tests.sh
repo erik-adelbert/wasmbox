@@ -111,6 +111,8 @@ expect product loop 124 '^loop: start$'
 expect tight hello 125 '^@: Exception: native stack overflow$'
 # Run disks (#38): the same modules through `wasmbox run`.
 PYTHONDONTWRITEBYTECODE=1 python3 "$here/tests/test_run.py" "$t/rootfs" "$t/tests.cpio" || fail=$((fail + 1))
+# The guest pool (ADR 0006): `wasmbox pool` and `wasmbox run --pool`; needs a host QEMU.
+PYTHONDONTWRITEBYTECODE=1 python3 "$here/tests/test_pool.py" "$t/rootfs" "$t/tests.cpio" || fail=$((fail + 1))
 
 if ((fail)); then echo "run-tests: FAILED" >&2; else echo "run-tests: all passed"; fi
 exit "$fail"
