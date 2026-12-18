@@ -140,3 +140,77 @@ The split between the first two rows of the phase table assumes that the virtual
 - **A paused slot holds 27.2 MiB of its own memory** (RssAnon, and the slot cgroup's `anon` alike), 35.4 MiB PSS, 48.1 MiB RSS with QEMU's shared pages; the cgroup's file pages are 32 KiB. Of 256 MiB of guest RAM, a slot that ran no guest code has touched about 27 MiB. A pool of N slots costs about 35 MiB × N.
 - **Refill:** 2 slots taken at once are replaced in 264.6 ms [261.8–268.5]. A slot is ready about 182 ms after its spawn; the pool sets slots up one after another.
 - **No pooled run fell back cold** (0 of 15); the slots had waited 0.4–1 s paused.
+
+**The CLI's own cost (#83).** Two runs of the same bench, before and after #86, which cached the CLI's bytecode (the code moved to `unikernel/host/wbcli.py`) and skipped Python's teardown. Medians of 15 rounds; each step is the time since the one before, on the bench's clock from the CLI's spawn:
+
+| Step | cold, before | cold, after | pooled, before | pooled, after |
+|---|---|---|---|---|
+| Python's start | 102.7 | 70.1 | 100.5 | 68.5 |
+| imports | 163.3 | 99.2 | 163.1 | 98.8 |
+| argument parsing | 6.8 | 6.3 | 6.7 | 6.9 |
+| pooled: the kernel's identity (its SHA-256) | | | 16.1 | 16.4 |
+| pooled: take and input | | | 2.7 | 2.6 |
+| pooled: go to the guest's cont | | | 26.8 | 26.0 |
+| cold: input and spawn | 7.8 | 7.9 | | |
+| the run (QEMU to its reaping) | 257.9 | 263.0 | 95.3 | 102.5 |
+| the output | 2.2 | 6.7 | 2.6 | 2.5 |
+| teardown | 38.8 | 4.8 | 44.4 | 3.7 |
+| **CLI, spawn to exit** | **579.5** | **458.1** | **458.3** | **327.9** |
+
+From `m2-coldstart-20261218T135415Z-156c03afe95d.json` (before) and `m2-coldstart-20261218T142724Z-3ba84b49f776.json` (after); all times in ms.
+
+- **#86 saves 121 ms cold and 130 ms pooled.** With the CLI's bytecode cached, Python starts 32–33 ms sooner and imports take 64 ms less; and the 40 ms teardown is gone.
+- **What is left around a pooled run** is mostly Python itself (about 175 ms to parsed arguments). Then come the go-to-cont gap of 26 ms, which comes from the pool spawning the replacement slot before reading the go (addressed by #90, not measured yet), and the kernel's SHA-256 at 16 ms.
+- **Not changes:** the cold output step's 2.2 → 6.7 ms comes from subtracting medians while the late steps vary from run to run; the median of each run's own gap is 1.7 ms in both. The run itself is 5–7 ms slower after, with the CPU at 1.4 → 1.2 GHz (`ondemand`) against 1.6 → 1.4 GHz before; #86 changed nothing in the run.
+
+## M2: baselines (#45)
+
+`bench/m2_baselines.py` compares WasmBox (cold, and pooled) with WAMR's iwasm, and with wasmtime
+natively, in a rootless Podman container, under gVisor and in a Firecracker microVM, on one host,
+taking turns, on three workloads: hello (cold start), `cpu_work` (throughput, net of the start)
+and `mem_touch` (what 64 MiB in use costs). Each run gets its own cgroup; its `memory.peak` is
+the run's memory, whatever processes the subject spreads over (Podman's conmon and container,
+gVisor's sandbox, Firecracker, QEMU). Its METHOD, in the result, says exactly what each number is.
+
+It runs outside CI, on the Pi, from Erika's account (`design/erika.md` 6e): inside the runner's
+sandbox a container can't mount its own `/proc`. It takes CI's `unikernel` artifact of a green
+`main` run, so WasmBox, iwasm and wasmtime are exactly what CI measures; gVisor, Firecracker and
+its guest kernel come pinned from `unikernel/pins.sh`. A baseline that can't run on the host is
+recorded under `unavailable`, with its error.
+
+`m2-baselines-20261218T164401Z-2101ddc1eca9.json`: the Pi 4 under KVM, CI run 50325229136's
+artifact (commit 2101ddc), CPU at 1.8 GHz before and after (`ondemand`); medians of 10 rounds after 2 warm-up
+rounds, middle half in brackets. All seven subjects ran (gVisor rootless, with an AppArmor profile
+allowing `runsc` user namespaces). Times are from the spawn; memory is the run's cgroup peak:
+
+| Subject | hello: result line | hello: exit | hello: memory | `cpu_work` 1000 rounds | 64 MiB in use costs | On disk |
+|---|---|---|---|---|---|---|
+| `wasmbox-cold` | 469 ms [468–471] | 473 ms | 57.4 MiB [57.2–57.4] | 2072 ms | +52.1 MiB | 31.7 MiB |
+| `wasmbox-pooled` | **346 ms** [341–347] | 350 ms | 57.8 MiB [57.7–57.9] | 2070 ms | +54.0 MiB | 31.7 MiB |
+| `iwasm` (no isolation) | 34 ms [33–38] | 36 ms | 0.8 MiB [0.8–0.8] | 2838 ms | +64.2 MiB | 0.3 MiB |
+| `wasmtime` (no isolation) | 83 ms [81–88] | 91 ms | 5.2 MiB [5.2–5.3] | 94 ms | +68.5 MiB | 64.8 MiB |
+| `wasmtime-podman` | 449 ms [435–457] | 707 ms | 19.6 MiB [19.3–19.9] | 85 ms | +65.4 MiB | 67.9 MiB |
+| `wasmtime-gvisor` | 545 ms [538–549] | 581 ms | 18.8 MiB [18.7–19.1] | 92 ms | +69.7 MiB | 214.5 MiB |
+| `wasmtime-firecracker` | 551 ms [549–561] | 579 ms | 56.6 MiB [56.5–56.7] | 82 ms | +67.9 MiB | 120.7 MiB |
+
+- **Start:** through the CLI, a pooled WasmBox run reaches its result 100 ms before rootless
+  Podman, and 200 ms before gVisor and Firecracker. Cold, it is between Podman and those two.
+  Podman's run ends 260 ms after its result (the container's teardown); the others' within
+  40 ms. Of WasmBox's 346 ms, about 225 are likely the CLI's own: that is #83's measurement
+  (pooled, after #86, at a lower CPU clock), not this run's.
+- **Memory:** a WasmBox run holds as much as a Firecracker microVM (57 MiB; for a pooled run, 48
+  of them are the slot's QEMU and guest), three times a container or gVisor (19–20 MiB). 64 MiB
+  in use costs the others 64–70 MiB; WasmBox less (52–54 MiB), not explained yet.
+- **Firecracker on the Pi's GICv2:** it booted and ran every round. The JSON's `gic` is the
+  host's (GICv2 only, so Firecracker can't have created a GICv3), not read from Firecracker.
+- **Compute:** on `cpu_work`, WasmBox takes 2.07 s where wasmtime takes 82–94 ms, isolated or
+  not: about 22–25 times slower. WAMR's interpreter, not the isolation, is the cost. WasmBox's WAMR is faster than iwasm on Linux (2.07 s against 2.84 s), with the
+  same WAMR commit and configuration but different compilers and flags (the unikernel's gcc-14,
+  iwasm's host gcc 13 at `MinSizeRel`), not compared yet.
+- **Spread:** only the result line and memory are shown with quartiles here; the JSON has them
+  for every time and memory number.
+- **Size:** WasmBox's kernel, QEMU and CLI take 31.7 MiB; wasmtime alone 64.8 MiB. These are not
+  like for like (METHOD).
+- The JSON's METHOD says Firecracker's `t_done` is fc-init's exit line: that sentence was
+  already wrong when #88 merged. The code that ran times every subject's own result line and requires fc-init's
+  `exit 0` besides; the script's METHOD now says so.
