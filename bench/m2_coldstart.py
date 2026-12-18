@@ -98,9 +98,11 @@ METHOD = {
            "A pooled run takes a slot, and the pool starts its replacement at once: that "
            "QEMU's start shares the machine with the pooled run (a cold run has nothing "
            "beside it), as it would in use. refill_ms: once per round, every paused slot is "
-           "taken at once, and the time from the first take to the pool reporting --size "
-           "paused slots again: the replacements' spawn to their QMP-ready pause, with the "
-           "pool's own work (slot setup one after the other, its QMP polling) included. A "
+           "taken at once and dropped (killed: the pool holds its refill only for a taken "
+           "slot awaiting its go, up to 100 ms), and the time from the first take to the pool "
+           "reporting --size paused slots again: the replacements' spawn to their QMP-ready "
+           "pause, with the pool's own work (the kills, slot setup one after the other, its "
+           "QMP polling) included. A "
            "pooled run that went cold anyway fails the bench. Paused slot memory, sampled "
            "when settled, per paused QEMU: rss_anon_kib (RssAnon: its own pages, mostly guest "
            "RAM the boot touched), pss_kib (smaps_rollup Pss: QEMU's shared binary and "
@@ -540,8 +542,9 @@ def cli_bench(accel, runs, warmup, rng, tmp):
                                        "guest_ram_mib": res.get("guest_ram_mib"),
                                        "slot_cgroup": res.get("slot_cgroup"),
                                        "steps_ms": steps(res, t_spawn, t_cli)})
-            # Refill: every paused slot taken at once (and dropped: the pool kills them); the
-            # time until the pool is full again is its replacements' spawn to paused.
+            # Refill: every paused slot taken at once, then dropped (the pool kills them, and
+            # holds no refill for a slot being killed, as it does for a taken one awaiting its
+            # go); the time until the pool is full again is its replacements' spawn to paused.
             full()
             takers = [wasmbox.wbpool.PoolClient(sock) for _ in range(size)]
             t0 = time.monotonic()
@@ -551,11 +554,11 @@ def cli_bench(accel, runs, warmup, rng, tmp):
                     m1.die("refill: take failed: %s" % why)
                 os.close(got[1])
                 os.close(got[2])
-            full(settled=False)  # the takers hold their slots: --size paused beside them
+            for c in takers:
+                c.close()
+            full(settled=False)  # --size paused again; the next full() waits for the rest
             if rnd >= warmup:
                 refill.append((time.monotonic() - t0) * 1000)
-            for c in takers:
-                c.close()  # the pool kills those slots; the next full() waits for that
     finally:
         pool.send_signal(2)
         try:

@@ -57,6 +57,8 @@ CLIENT_BUF_MAX = 1 << 20  # console bytes queued for a slow client; past this th
 MAX_CLIENTS = 256
 PRE_RUN_KEEP = 4096  # QEMU's own output before cont, kept for the pool's log
 SPAWN_BACKOFF = 1.0  # seconds before respawning after a slot died before its run
+TAKEN_HOLD = 0.1  # seconds the refill waits for a taken slot's go (#83)
+KILLED_HOLD = 1.0  # seconds the refill waits for a killed slot to be reaped and removed
 SPAWN_TIMEOUT = 120.0  # spawned to paused, or the slot is killed
 TAKE_TIMEOUT = 10.0  # taken to go, or the slot is killed
 QMP_REPLY_TIMEOUT = 10.0  # cont sent to its reply
@@ -389,6 +391,7 @@ class Slot:
         self.stopped = None
         self.error = None
         self.killed = False
+        self.killed_at = None
         self.backstop_s = None
 
 
@@ -551,7 +554,8 @@ class Pool:
             self.tick()
 
     def tick_interval(self):
-        if any(s.state == "spawned" for s in self.slots):
+        # Spawning slots, and killed ones not yet reaped: their end is seen at once.
+        if any(s.state == "spawned" or (s.killed and s.state != "dead") for s in self.slots):
             return 0.005
         if any(s.state == "running" for s in self.slots):
             return 0.02
@@ -581,6 +585,13 @@ class Pool:
             except OSError as e:
                 self.log("kernel: %s" % e)
                 self.next_spawn = now + SPAWN_BACKOFF
+        # Spawning a slot holds this loop (tens of ms on the Pi). Not while a slot just handed
+        # out waits for its client's go (TAKEN_HOLD at most), nor before a killed slot is
+        # reaped and gone (KILLED_HOLD at most): the go, and the end of a slot, come first.
+        if any((s.state == "taken" and not s.killed and now - s.taken_at < TAKEN_HOLD) or
+               (s.killed and s.state != "dead" and now - s.killed_at < KILLED_HOLD)
+               for s in self.slots):
+            return
         live = [s for s in self.slots if s.state != "dead" and not s.killed]
         while sum(s.state in ("spawned", "paused") for s in live) < self.size and \
                 len(live) < 2 * self.size and now >= self.next_spawn:
@@ -936,6 +947,8 @@ class Pool:
 
     def kill_proc(self, s):
         """SIGKILL, the whole slot's cgroup too; never waits: tick() reaps and finishes it."""
+        if not s.killed:
+            s.killed_at = time.monotonic()
         s.killed = True
         if self.cgroups:
             self.cgroups.kill(s.id)
