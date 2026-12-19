@@ -41,8 +41,9 @@ METHOD = {
     "overhead": "work(fuel kernel) / work(product) - 1, without and with --fuel (the check "
                 "runs on every instruction either way).",
     "native": "#94: cpu_work under iwasm on the host, no VM, in turn with the rest: iwasm "
-              "(the unikernel's WAMR configuration, CMake MinSizeRel: -Os), iwasm-O2 (the same "
-              "at -O2, the unikernel's CONFIG_OPTIMIZE_PERF), iwasm-O2-a72 (also "
+              "(the unikernel's WAMR configuration at -O2, as Unikraft's CONFIG_OPTIMIZE_PERF "
+              "compiles it), iwasm-Os (the same at CMake MinSizeRel's -Os, iwasm before #94), "
+              "iwasm-O2-a72 (-O2 and "
               "-mcpu=cortex-a72, as the unikernel), iwasm-O2-a72-bare (also without the "
               "compiler's default FORTIFY, stack protector and stack-clash protection, which "
               "the unikernel lacks, and -fno-semantic-interposition for its -fPIC). Built by "
@@ -100,7 +101,7 @@ def main():
             f.write(files["cpu_work.wasm"])
         samples = {c: {0: [], a.rounds: []} for c in configs}
         builds = {}
-        for name in ("iwasm", "iwasm-O2", "iwasm-O2-a72", "iwasm-O2-a72-bare"):
+        for name in ("iwasm", "iwasm-Os", "iwasm-O2-a72", "iwasm-O2-a72-bare"):
             path = os.path.join(out, "bench", name)
             if not os.path.isfile(path):
                 print("bench: no %s in this artifact: not measured" % name, file=sys.stderr)
