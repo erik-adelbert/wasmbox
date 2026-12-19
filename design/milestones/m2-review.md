@@ -114,7 +114,8 @@ in the latest run.
    threat model.
 4. **AOT (ADR 0003):** its M2 trigger is met (the interpreter dominates compute). Keep the
    interpreter for M3, or plan AOT under ADR 0003's conditions.
-5. **Still optional:** make `unikernel / kvm` a required check. Not decided since M1.
+5. **`unikernel / kvm` stays optional:** Erika decided on 2026-12-19 not to make it a required
+   check. Claude watches the Pi jobs after merge and fixes forward.
 6. **#100 (Go CLI):** yours to schedule.
 7. **Housekeeping:** `STATE.md` still lists `www.musl-libc.org`'s approval rule, unused, to remove;
    `design/erika.md` 6e's one-time Pi setup box is unticked though the baselines ran.
