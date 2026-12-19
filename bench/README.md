@@ -383,8 +383,8 @@ What it means for ADR 0009 (#123):
 - **Memory:** 3.1 GiB for one compile is half the runner service's `MemoryMax=6G` and 40% of
   the Pi's RAM: compiles need a limit and a queue of their own.
 - **AOT ran in the guest RAM sized for the interpreter** (726 MiB for CPython; the script sets
-  both modes to it). QEMU's peak RSS was lower under AOT: 141 against 319 MiB for CPython, 55
-  against 77 MiB for QuickJS (medians of the work runs).
+  both modes to it). QEMU's peak RSS was lower under AOT: 142 against 320 MiB for CPython, 56
+  against 78 MiB for QuickJS (medians of the work runs).
 
 ## M2: baselines (#45)
 
