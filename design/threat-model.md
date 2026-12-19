@@ -116,16 +116,23 @@ container and reads the disk through the bind mount without waiting for it to ex
   scheduling. It doesn't stop it opening files or sockets: the jail below does.
 - **The jail** (#135, `unikernel/host/wbjail.py`), on every run whose QEMU runs on a Linux
   host, cold or pooled, applied just before exec; a kernel without Landlock fails the run:
-  - **Landlock:** QEMU reads only its installation (`/usr`, `/lib`), `/etc`, `/sys`,
-    `/proc/sys`, its own `/proc` entry, the kernel and the initrd; it reads and writes only
-    the run's directory (the disks; it can't create files there) and `/dev/kvm` and
-    `/dev/null`. ABI 4 (the Pi's 6.8) also denies every TCP bind and connect; ABI 6 (6.12+)
-    scopes signals and abstract Unix sockets.
+  - **Landlock:** QEMU reads and executes only its installation (`/usr`, `/lib`, `/lib64`,
+    `/bin`, `/sbin`); reads `/etc`, `/sys`, `/proc/sys`, its own `/proc` entry,
+    `/proc/{filesystems,meminfo,cpuinfo}`, `/dev/urandom`, the kernel and the initrd; reads
+    and writes `/dev/kvm`, `/dev/null` and the run's directory, where it can write its disks
+    and bind the pool's QMP socket but neither create nor remove a file. ABI 3 (6.2+) also
+    denies truncating; ABI 4 (the Pi's 6.8) every TCP bind and connect; ABI 6 (6.12+) scopes
+    signals and abstract Unix sockets. **Accepted:** `/etc` and `/sys` stay readable, and
+    what QEMU reads it can write to the output disk, so to the caller.
   - **WasmBox's seccomp filter**, under QEMU's own: `connect()` fails (the network and Unix
     sockets: Docker's, ssh-agent's), `socket()` only for `AF_UNIX` (the pool's QMP socket,
-    which QEMU serves), and `io_uring_setup`, `ptrace` and `process_vm_readv`/`writev` fail.
-  - Evidence: `tests/security/qemu/test_confine.py`; `unikernel/tests/test_pool.py` checks
-    the filters of cold and pooled QEMUs. Building it costs about 0.1 ms a run.
+    which QEMU serves), and `io_uring_setup`, `ptrace`, `process_vm_readv`/`writev` fail, and
+    so do the metadata calls Landlock doesn't mediate (chmod, chown, utimes, xattrs, truncate
+    by path). A foreign syscall ABI, x32 included, is killed.
+  - Evidence: `tests/security/qemu/test_confine.py`, each escape failing with the errno of
+    the layer meant to stop it; `unikernel/tests/test_pool.py` checks pooled QEMUs carry the
+    filter. Building the jail costs about 0.1 ms a run; its `preexec_fn` also costs Python's
+    vfork fast path (fork instead).
   - **Not on macOS** (no Landlock or seccomp; a development host) **nor in the Docker
     fallback** (its own box, G10).
 - **Pool slots:** a cgroup per slot with a memory ceiling and a pids limit (unless `--cgroup
@@ -241,11 +248,12 @@ blessed run once such a check is missing. With AOT:
 - **G1. Seccomp on cold runs:** closed (#126, PR #128).
 - **G2. An escaped QEMU runs as the user (cold) or the pool's uid (pooled).** Tier 1 (#135):
   on a Linux host the jail (§2 L4) confines it to its allowlist, with no network, Unix socket
-  connects or ptrace. Left for tier 2 (M3: a uid per slot or user and network namespaces,
-  which need root setup; M2 review, gap 1): `kill()` on the user's processes below Linux 6.12;
-  a datagram to a Unix datagram socket it can reach by path; what its allowlist holds (`/etc`,
-  `/sys`, its own disks); the cgroup, which doesn't hold it. macOS and the Docker fallback have
-  no jail.
+  connects, ptrace, or changes to the user's files' metadata. Left for tier 2 (M3: a uid per
+  slot or user and network namespaces, which need root setup; M2 review, gap 1): `kill()` on
+  the user's processes and datagrams to abstract Unix sockets below Linux 6.12; a datagram to a
+  Unix datagram socket it can name by path (`sendto` needs no connect); `stat()` of any path
+  (what exists, sizes); what its allowlist holds (`/etc`, `/sys`, its own disks); the cgroup,
+  which doesn't hold it. macOS and the Docker fallback have no jail.
 - **G3. Grants over WasmBox's own state aren't refused** (§3). ADR 0009 decision 4.
 - **G4. W^X on heap memory rests on an assertion** (M1 review, gap 1). Assertions stay on; an
   upstream report is on hold (Erika).

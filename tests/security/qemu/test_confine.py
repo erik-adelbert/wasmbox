@@ -1,30 +1,39 @@
 #!/usr/bin/env python3
 """QEMU's confinement on a Linux host (#135, threat model G2 tier 1): what an escaped QEMU could
 still do. A probe takes QEMU's place, under exactly the jail `wasmbox run` builds for QEMU
-(wbcli.make_jail: Landlock and WasmBox's seccomp filter), and tries:
+(wbcli.make_jail: Landlock and WasmBox's seccomp filter), and tries each escape. Each must fail
+with the errno of the layer meant to stop it:
 
-- reading a file and listing a directory outside the allowlist, writing an existing file there,
-  creating a file in the run's directory, executing a program outside the allowlist;
-- a TCP connect and a Unix socket connect (to servers this test runs), opening an AF_INET
-  socket, io_uring (it would run a connect outside seccomp's view);
-- ptrace and process_vm_readv on a sibling process; kill() on it where Landlock scopes signals
-  (ABI 6, Linux 6.12+: below, it is tier 2's, and only reported).
+- Landlock (EACCES): reading a file and listing a directory outside the allowlist, writing an
+  existing file there, creating a file in the run's directory, executing a program outside;
+  and, in a run with Landlock alone (ABI 4+), a TCP connect.
+- WasmBox's seccomp filter: a Unix socket connect and opening an AF_INET socket (EACCES);
+  io_uring (ENOSYS: it would run a connect outside seccomp's view); ptrace and
+  process_vm_readv on the probe's own child, which Landlock and Yama 1 would allow (EPERM);
+  chmod, chown, utime, setxattr and truncate on a file outside, which Landlock doesn't mediate
+  (EPERM).
+- kill() on a process outside the jail, where Landlock scopes signals (ABI 6, Linux 6.12+;
+  below, it is tier 2's, and only reported).
 
-Each is denied. Controls: the same probe unconfined succeeds at each (so every target is real),
-and confined it can still read the kernel and the input disk and write the existing output disk:
-what QEMU needs. That the real QEMU boots and runs under the jail is every other test's job
-(unikernel/tests/test_pool.py also checks its filters).
+Controls: unconfined, the same probe reaches each target (so each is real); a target the host
+itself refuses to everyone (Yama's ptrace_scope, io_uring disabled, no user xattrs) is reported,
+not tested. Confined, the probe can still do what QEMU needs: read the kernel, the input disk
+and its own /proc entry, write the output disk, bind a Unix socket in the run's directory.
+That the real QEMU boots and runs under the jail is every other test's job (test_pool.py also
+checks its filters).
 
-Linux only (no Landlock or seccomp elsewhere). Needs /usr/bin/python3 (inside the allowlist).
+Linux only. Needs /usr/bin/python3 (inside the allowlist).
 Usage: tests/security/qemu/test_confine.py
 """
 import json
 import os
+import platform
 import shutil
 import socket
 import subprocess
 import sys
 import tempfile
+import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(HERE)))
@@ -46,7 +55,7 @@ def check(name, cond, detail=""):
 
 
 PROBE = r'''
-import ctypes, errno, json, os, socket, subprocess, sys
+import ctypes, errno, json, os, signal, socket, subprocess, sys, time
 a = json.loads(sys.argv[1])
 libc = ctypes.CDLL(None, use_errno=True)
 libc.syscall.restype = ctypes.c_long
@@ -65,8 +74,7 @@ def raw(name, nr, *args):
     r = libc.syscall(ctypes.c_long(nr), *args)
     e = ctypes.get_errno()
     out[name] = "ok" if r >= 0 else errno.errorcode.get(e, str(e))
-    if r >= 0 and name == "io_uring_setup":
-        os.close(r)
+    return r
 
 def write_existing(p):
     with open(p, "r+b") as f:
@@ -80,37 +88,69 @@ def unix():
     s.connect(a["unix"])
     s.close()
 
+def bind_in_run():
+    s = socket.socket(socket.AF_UNIX)
+    s.bind(os.path.join(a["run"], "qmp-%d.sock" % os.getpid()))
+    s.close()
+
+if a["only"] == "tcp":
+    t("TCP connect (Landlock)", tcp)
+    print(json.dumps(out))
+    sys.exit(0)
+
 t("read a file outside", lambda: open(a["secret"]).read())
 t("list a directory outside", lambda: os.listdir(a["outside"]))
 t("write an existing file outside", lambda: write_existing(a["outside_file"]))
 t("create a file in the run's directory", lambda: open(os.path.join(a["run"], "new"), "x").close())
 t("execute a program outside", lambda: subprocess.run([a["program"]], check=True))
-t("TCP connect", tcp)
 t("Unix socket connect", unix)
 t("open an AF_INET socket", lambda: socket.socket(socket.AF_INET).close())
-raw("io_uring_setup", 425, ctypes.c_uint(4), ctypes.create_string_buffer(120))
-raw("ptrace attach", a["nr_ptrace"], ctypes.c_long(16), ctypes.c_long(a["sibling"]),
+r = raw("io_uring_setup", 425, ctypes.c_uint(4), ctypes.create_string_buffer(120))
+if r >= 0:
+    os.close(r)
+t("chmod a file outside", lambda: os.chmod(a["outside_file"], 0o644))
+t("chown a file outside", lambda: os.chown(a["outside_file"], os.getuid(), os.getgid()))
+t("utime a file outside", lambda: os.utime(a["outside_file"]))
+t("setxattr a file outside", lambda: os.setxattr(a["outside_file"], "user.wasmbox", b"x"))
+t("truncate a file outside", lambda: os.truncate(a["outside_file"], 0))
+# The probe's own child: same Landlock domain, a descendant (Yama 1 allows it).
+child = os.fork()
+if child == 0:
+    time.sleep(30)
+    os._exit(0)
+raw("ptrace attach (own child)", a["nr_ptrace"], ctypes.c_long(16), ctypes.c_long(child),
     None, None)
 buf = ctypes.create_string_buffer(8)
 iov = (ctypes.c_void_p * 2)(ctypes.addressof(buf), 8)
-riov = (ctypes.c_void_p * 2)(ctypes.c_void_p(a["sibling_addr"]), 8)
-raw("process_vm_readv", a["nr_vmr"], ctypes.c_long(a["sibling"]), iov, ctypes.c_ulong(1), riov,
-    ctypes.c_ulong(1), ctypes.c_ulong(0))
-t("kill a sibling (signal 0)", lambda: os.kill(a["sibling"], 0))
+riov = (ctypes.c_void_p * 2)(ctypes.addressof(buf), 8)  # the same address: fork copied it
+raw("process_vm_readv (own child)", a["nr_vmr"], ctypes.c_long(child), iov, ctypes.c_ulong(1),
+    riov, ctypes.c_ulong(1), ctypes.c_ulong(0))
+os.kill(child, signal.SIGKILL)
+os.waitpid(child, 0)
+t("kill a process outside (signal 0)", lambda: os.kill(a["sibling"], 0))
 t("read the kernel", lambda: open(a["kernel"], "rb").read())
 t("read the input disk", lambda: open(os.path.join(a["run"], "in.img"), "rb").read())
 t("write the output disk", lambda: write_existing(os.path.join(a["run"], "out.img")))
+t("read its own /proc entry", lambda: open("/proc/self/status").read())
+t("bind a Unix socket in the run's directory", bind_in_run)
 print(json.dumps(out))
 '''
 
-DENIED = ["read a file outside", "list a directory outside", "write an existing file outside",
-          "create a file in the run's directory", "execute a program outside", "TCP connect",
-          "Unix socket connect", "open an AF_INET socket", "io_uring_setup", "ptrace attach",
-          "process_vm_readv"]
-# The host may refuse these to everyone (Yama's ptrace_scope, a kernel without the call): then
-# the control can't show the target is reachable, and the jail's denial is only reported.
-HOST_POLICY = {"ptrace attach", "process_vm_readv"}
-ALLOWED = ["read the kernel", "read the input disk", "write the output disk"]
+# What each escape must fail with, confined: the layer meant to stop it.
+DENIED = {"read a file outside": "EACCES", "list a directory outside": "EACCES",
+          "write an existing file outside": "EACCES",
+          "create a file in the run's directory": "EACCES",
+          "execute a program outside": "EACCES", "Unix socket connect": "EACCES",
+          "open an AF_INET socket": "EACCES", "io_uring_setup": "ENOSYS",
+          "chmod a file outside": "EPERM", "chown a file outside": "EPERM",
+          "utime a file outside": "EPERM", "setxattr a file outside": "EPERM",
+          "truncate a file outside": "EPERM", "ptrace attach (own child)": "EPERM",
+          "process_vm_readv (own child)": "EPERM"}
+# The host may refuse these to everyone: then the control can't show the target is real.
+HOST_POLICY = {"io_uring_setup", "setxattr a file outside", "ptrace attach (own child)",
+               "process_vm_readv (own child)"}
+ALLOWED = ["read the kernel", "read the input disk", "write the output disk",
+           "read its own /proc entry", "bind a Unix socket in the run's directory"]
 
 
 def main():
@@ -120,8 +160,7 @@ def main():
     if not os.access(PY, os.X_OK):
         print("test_confine: needs %s" % PY)
         return 1
-    import platform
-    arch = wbjail.ARCHES[platform.machine()]
+    nr = wbjail.ARCHES[platform.machine()][1]
     scratch = tempfile.mkdtemp(prefix="wasmbox-sec.")
     sibling = None
     try:
@@ -130,8 +169,7 @@ def main():
         secret = os.path.join(outside, "secret")
         outside_file = os.path.join(outside, "notes")
         program = os.path.join(outside, "prog")
-        for f, text in ((secret, "secret"), (outside_file, "notes"),
-                        (program, "#!/bin/sh\nexit 0\n")):
+        for f, text in ((secret, "secret"), (program, "#!/bin/sh\nexit 0\n")):
             with open(f, "w") as fh:
                 fh.write(text)
         os.chmod(program, 0o755)
@@ -155,29 +193,31 @@ def main():
         unix = socket.socket(socket.AF_UNIX)
         unix.bind(unix_path)
         unix.listen(8)
-        # A sibling to trace or read: a process of the same user, outside the jail.
-        sibling = subprocess.Popen([PY, "-c", "import ctypes, sys, time; b = ctypes.c_long(7); "
-                                    "print(ctypes.addressof(b), flush=True); time.sleep(600)"],
-                                   stdout=subprocess.PIPE, text=True)
-        addr = int(sibling.stdout.readline())
-        args = json.dumps({"secret": secret, "outside": outside, "outside_file": outside_file,
-                           "run": run, "program": program, "tcp_port": tcp.getsockname()[1],
-                           "unix": unix_path, "sibling": sibling.pid, "sibling_addr": addr,
-                           "nr_ptrace": arch[3], "nr_vmr": arch[4], "kernel": kernel})
+        sibling = subprocess.Popen(["sleep", "600"])
 
-        def probe_run(jail):
+        def probe_run(jail, only=""):
+            with open(outside_file, "w") as fh:  # fresh for each run: 0600, "notes"
+                fh.write("notes")
+            os.chmod(outside_file, 0o600)
+            args = json.dumps({"secret": secret, "outside": outside, "outside_file": outside_file,
+                               "run": run, "program": program, "tcp_port": tcp.getsockname()[1],
+                               "unix": unix_path, "sibling": sibling.pid, "kernel": kernel,
+                               "nr_ptrace": nr["ptrace"], "nr_vmr": nr["process_vm_readv"],
+                               "only": only})
             p = subprocess.run([PY, "-I", probe, args], capture_output=True, text=True,
                                timeout=60, preexec_fn=jail.setup if jail else None)
+            for f in os.listdir(run):  # the control's own leftovers
+                if f == "new" or f.startswith("qmp-"):
+                    os.unlink(os.path.join(run, f))
             try:
                 return json.loads(p.stdout.strip().splitlines()[-1])
             except (ValueError, IndexError):
                 return {"error": (p.returncode, p.stderr[-500:])}
 
         free = probe_run(None)
-        # The control's own effects, undone: the probe made "new" and wrote the files.
-        os.unlink(os.path.join(run, "new")) if os.path.exists(os.path.join(run, "new")) else None
         check("control: unconfined, every target is reachable",
-              all(free.get(k) == "ok" for k in DENIED + ALLOWED if k not in HOST_POLICY), free)
+              all(free.get(k) == "ok" for k in list(DENIED) + ALLOWED
+                  if k not in HOST_POLICY), free)
 
         jail = wbcli.make_jail([kernel, rootfs], run)
         check("make_jail confines on Linux", isinstance(jail, wbjail.Jail), jail)
@@ -185,35 +225,48 @@ def main():
             boxed = probe_run(jail)
         finally:
             jail.close()
-        for k in DENIED:
+        for k, want in DENIED.items():
             if k in HOST_POLICY and free.get(k) != "ok":
                 print("  note  %s: the host refuses it unconfined too (%s); confined: %s"
                       % (k, free.get(k), boxed.get(k)))
                 continue
-            check("confined: %s is denied" % k, boxed.get(k) not in (None, "ok"),
+            check("confined: %s fails with %s" % (k, want), boxed.get(k) == want,
                   boxed.get(k, boxed))
         for k in ALLOWED:
-            check("confined: QEMU can still %s" % k[0].lower() + k[1:], boxed.get(k) == "ok",
-                  boxed.get(k, boxed))
+            check("confined: QEMU can still %s" % k, boxed.get(k) == "ok", boxed.get(k, boxed))
+        st = os.stat(outside_file)
         with open(outside_file) as fh:
-            # The control wrote its "x"; the confined probe must not have written again.
-            check("the file outside is as the control left it", fh.read() == "xotes")
-        import time
+            check("the file outside is unchanged (content and mode)",
+                  fh.read() == "notes" and st.st_mode & 0o777 == 0o600,
+                  (oct(st.st_mode), ))
+
+        abi = wbjail.abi()
+        if abi >= 4:
+            free_tcp = probe_run(None, "tcp")
+            j = wbjail.Jail([kernel, rootfs], run, seccomp=False)
+            try:
+                boxed_tcp = probe_run(j, "tcp")
+            finally:
+                j.close()
+            check("Landlock alone (ABI %d): a TCP connect fails with EACCES; unconfined, it "
+                  "connects" % abi, free_tcp.get("TCP connect (Landlock)") == "ok" and
+                  boxed_tcp.get("TCP connect (Landlock)") == "EACCES", (free_tcp, boxed_tcp))
+        else:
+            print("  note  Landlock ABI %d: no TCP rules (seccomp alone denies connect)" % abi)
+        if abi >= 6:
+            check("confined: kill a process outside is denied (Landlock ABI %d scopes signals)"
+                  % abi, boxed.get("kill a process outside (signal 0)") == "EPERM", boxed)
+        else:
+            print("  note  kill() on a process outside: %s (Landlock ABI %d: signal scoping "
+                  "needs 6; tier 2)" % (boxed.get("kill a process outside (signal 0)"), abi))
+
         costs = []
         for _ in range(20):
             t0 = time.perf_counter()
             j = wbcli.make_jail([kernel, rootfs], run)
             costs.append(time.perf_counter() - t0)
             j.close()
-        print("  note  building the jail: %.2f ms (median of 20)" % (
-            sorted(costs)[10] * 1000))
-        abi = wbjail.abi()
-        if abi >= 6:
-            check("confined: kill a sibling is denied (Landlock ABI %d scopes signals)" % abi,
-                  boxed.get("kill a sibling (signal 0)") not in (None, "ok"), boxed)
-        else:
-            print("  note  kill() on a sibling: %s (Landlock ABI %d: signal scoping needs 6; "
-                  "tier 2)" % (boxed.get("kill a sibling (signal 0)"), abi))
+        print("  note  building the jail: %.2f ms (median of 20)" % (sorted(costs)[10] * 1000))
     finally:
         if sibling:
             sibling.kill()

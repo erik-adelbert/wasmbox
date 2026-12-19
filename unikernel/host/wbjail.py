@@ -10,16 +10,19 @@ network or Unix sockets. So, in the child before QEMU is exec'd:
   every TCP bind and connect; ABI 6 (6.12+) also scopes signals and abstract Unix sockets.
 - seccomp, stacked under QEMU's own filter: connect() fails (the network and Unix sockets:
   Docker's, ssh-agent's), socket() only for AF_UNIX (the pool's QMP socket, which QEMU
-  serves and never connects to), and io_uring_setup, ptrace and process_vm_readv/writev fail.
-  io_uring would run a connect outside seccomp's view; QEMU falls back without it.
+  serves and never connects to), and io_uring_setup, ptrace, process_vm_readv/writev and the
+  metadata calls Landlock doesn't mediate (chmod, chown, utimes, xattrs, truncate by path)
+  fail. io_uring would run a connect outside seccomp's view; QEMU falls back without it. A
+  foreign syscall ABI, x32 included, is killed.
 
-Left (tier 2, M3): kill() on the user's other processes below Linux 6.12, a datagram to a
-Unix datagram socket QEMU may reach by path (sendto needs no connect), and whatever QEMU's
-allowlist itself holds. A kernel without Landlock fails the run rather than running QEMU
-unconfined.
+Left (tier 2, M3): kill() on the user's other processes below Linux 6.12; a datagram to a Unix
+datagram socket QEMU can name (by path; abstract ones too below 6.12), since sendto needs no
+connect; stat() of any path; and what the allowlist itself holds. A kernel without Landlock
+fails the run rather than running QEMU unconfined.
 
-Everything that can fail is done in the parent (Ruleset, Filter): the child only calls
-landlock_restrict_self and prctl, async-signal-safe enough for a preexec_fn.
+Most of the work is done in the parent. The child adds one rule (its own /proc entry: only it
+knows its pid), then restricts itself: Python code after fork, safe because neither the CLI nor
+the pool runs threads.
 """
 import ctypes
 import errno
@@ -41,17 +44,39 @@ FS_ABI1 = (1 << 13) - 1
 FILE_ONLY = FS_EXECUTE | FS_WRITE_FILE | FS_READ_FILE | FS_TRUNCATE
 READ = FS_READ_FILE | FS_READ_DIR
 READ_EXEC = READ | FS_EXECUTE
-RUN_DIR = READ | FS_WRITE_FILE | FS_TRUNCATE | FS_MAKE_SOCK | FS_REMOVE_FILE
+# The run's directory: its disks (read, write), and the pool's QMP socket (QEMU binds it).
+# Nothing can be removed or created there but a socket.
+RUN_DIR = READ | FS_WRITE_FILE | FS_TRUNCATE | FS_MAKE_SOCK
 
 # seccomp (include/uapi/linux/seccomp.h, filter.h, audit.h)
 PR_SET_NO_NEW_PRIVS, PR_SET_SECCOMP, SECCOMP_MODE_FILTER = 38, 22, 2
 RET_ALLOW, RET_ERRNO, RET_KILL_PROCESS = 0x7fff0000, 0x00050000, 0x80000000
-BPF_LD_W_ABS, BPF_JEQ_K, BPF_RET_K = 0x20, 0x15, 0x06
+BPF_LD_W_ABS, BPF_JEQ_K, BPF_JGE_K, BPF_RET_K = 0x20, 0x15, 0x35, 0x06
 AF_UNIX = 1
-# arch: (AUDIT_ARCH, socket, connect, ptrace, process_vm_readv, process_vm_writev,
-# io_uring_setup)
-ARCHES = {"aarch64": (0xC00000B7, 198, 203, 117, 270, 271, 425),
-          "x86_64": (0xC000003E, 41, 42, 101, 310, 311, 425)}
+X32_BIT = 0x40000000
+# Per arch: AUDIT_ARCH, socket, and what fails with which errno. Metadata calls fail too:
+# Landlock doesn't mediate chmod, chown, utimes or xattrs, and QEMU needs none of them.
+EACCES_CALLS = ("connect",)
+EPERM_CALLS = ("ptrace", "process_vm_readv", "process_vm_writev", "chmod", "fchmod",
+               "fchmodat", "fchmodat2", "chown", "fchown", "lchown", "fchownat", "setxattr",
+               "lsetxattr", "fsetxattr", "removexattr", "lremovexattr", "fremovexattr", "utime",
+               "utimes", "futimesat", "utimensat", "truncate")
+ENOSYS_CALLS = ("io_uring_setup",)
+ARCHES = {
+    "aarch64": (0xC00000B7, {
+        "socket": 198, "connect": 203, "ptrace": 117, "process_vm_readv": 270,
+        "process_vm_writev": 271, "io_uring_setup": 425, "fchmod": 52, "fchmodat": 53,
+        "fchmodat2": 452, "fchownat": 54, "fchown": 55, "setxattr": 5, "lsetxattr": 6,
+        "fsetxattr": 7, "removexattr": 14, "lremovexattr": 15, "fremovexattr": 16,
+        "utimensat": 88, "truncate": 45}),
+    "x86_64": (0xC000003E, {
+        "socket": 41, "connect": 42, "ptrace": 101, "process_vm_readv": 310,
+        "process_vm_writev": 311, "io_uring_setup": 425, "chmod": 90, "fchmod": 91,
+        "fchmodat": 268, "fchmodat2": 452, "chown": 92, "fchown": 93, "lchown": 94,
+        "fchownat": 260, "setxattr": 188, "lsetxattr": 189, "fsetxattr": 190,
+        "removexattr": 197, "lremovexattr": 198, "fremovexattr": 199, "utime": 132,
+        "utimes": 235, "futimesat": 261, "utimensat": 280, "truncate": 76}),
+}
 
 _libc = ctypes.CDLL(None, use_errno=True)
 _libc.syscall.restype = ctypes.c_long
@@ -75,8 +100,9 @@ class Ruleset:
     def __init__(self):
         self.abi = abi()
         if self.abi < 1:
-            raise Unsupported("this kernel has no Landlock (Linux 5.13+, 'landlock' in lsm=): "
-                              "QEMU isn't run unconfined (threat model G2)")
+            raise Unsupported("no Landlock here (Linux 5.13+ with 'landlock' in lsm=, and no "
+                              "syscall filter hiding it): QEMU isn't run unconfined (threat "
+                              "model G2)")
         fs = FS_ABI1 | (FS_REFER if self.abi >= 2 else 0) | (FS_TRUNCATE if self.abi >= 3 else 0)
         self.fs = fs
         net = NET_BIND_TCP | NET_CONNECT_TCP if self.abi >= 4 else 0
@@ -117,42 +143,53 @@ def _bpf(code, jt, jf, k):
 
 
 def seccomp_program(machine=None):
-    """The BPF program: errno for connect, ptrace, process_vm_*, io_uring_setup and socket()
-    other than AF_UNIX; a foreign syscall ABI is killed."""
-    arch = ARCHES.get(machine or platform.machine())
-    if arch is None:
-        raise Unsupported("no seccomp filter for %s" % (machine or platform.machine()))
-    audit, nr_socket, nr_connect, nr_ptrace, nr_vmr, nr_vmw, nr_uring = arch
-    eacces, eperm, enosys = (RET_ERRNO | errno.EACCES, RET_ERRNO | errno.EPERM,
-                             RET_ERRNO | errno.ENOSYS)
-    p = [
-        _bpf(BPF_LD_W_ABS, 0, 0, 4),            # 0 arch
-        _bpf(BPF_JEQ_K, 1, 0, audit),           # 1
-        _bpf(BPF_RET_K, 0, 0, RET_KILL_PROCESS),  # 2
-        _bpf(BPF_LD_W_ABS, 0, 0, 0),            # 3 nr
-        _bpf(BPF_JEQ_K, 7, 0, nr_connect),      # 4 -> 12
-        _bpf(BPF_JEQ_K, 7, 0, nr_ptrace),       # 5 -> 13
-        _bpf(BPF_JEQ_K, 6, 0, nr_vmr),          # 6 -> 13
-        _bpf(BPF_JEQ_K, 5, 0, nr_vmw),          # 7 -> 13
-        _bpf(BPF_JEQ_K, 5, 0, nr_uring),        # 8 -> 14
-        _bpf(BPF_JEQ_K, 0, 5, nr_socket),       # 9 -> 10, else 15
-        _bpf(BPF_LD_W_ABS, 0, 0, 16),           # 10 args[0], low word (little-endian)
-        _bpf(BPF_JEQ_K, 3, 0, AF_UNIX),         # 11 -> 15
-        _bpf(BPF_RET_K, 0, 0, eacces),          # 12 connect, socket other than AF_UNIX
-        _bpf(BPF_RET_K, 0, 0, eperm),           # 13 ptrace, process_vm_*
-        _bpf(BPF_RET_K, 0, 0, enosys),          # 14 io_uring_setup
-        _bpf(BPF_RET_K, 0, 0, RET_ALLOW),       # 15
-    ]
-    return b"".join(p)
+    """The BPF program: a foreign syscall ABI (and x32) is killed; the calls above fail with
+    their errno; socket() fails unless AF_UNIX; everything else is allowed (QEMU's own filter
+    comes after)."""
+    m = machine or platform.machine()
+    if m not in ARCHES:
+        raise Unsupported("no seccomp filter for %s" % m)
+    audit, nr = ARCHES[m]
+    rets = [RET_KILL_PROCESS, RET_ERRNO | errno.EACCES, RET_ERRNO | errno.EPERM,
+            RET_ERRNO | errno.ENOSYS, RET_ALLOW]
+    KILL, EACCES, EPERM, ENOSYS, ALLOW = range(5)
+    calls = [(nr[c], EACCES) for c in EACCES_CALLS] + \
+        [(nr[c], EPERM) for c in EPERM_CALLS if c in nr] + \
+        [(nr[c], ENOSYS) for c in ENOSYS_CALLS]
+    # Instructions as (code, jt, jf, k), where a jump target is ("ret", i) or ("at", label).
+    prog = [(BPF_LD_W_ABS, 0, 0, 4),
+            (BPF_JEQ_K, None, ("ret", KILL), audit),
+            (BPF_LD_W_ABS, 0, 0, 0),
+            (BPF_JGE_K, ("ret", KILL), None, X32_BIT)]
+    for n, r in calls:
+        prog.append((BPF_JEQ_K, ("ret", r), None, n))
+    prog += [(BPF_JEQ_K, None, ("ret", ALLOW), nr["socket"]),
+             (BPF_LD_W_ABS, 0, 0, 16),  # args[0], low word (little-endian)
+             (BPF_JEQ_K, ("ret", ALLOW), ("ret", EACCES), AF_UNIX)]
+    base = len(prog)
+    out = []
+    for i, (code, jt, jf, k) in enumerate(prog):
+        def off(t):
+            if t is None or isinstance(t, int):
+                return t or 0
+            o = base + t[1] - (i + 1)
+            if not 0 <= o <= 255:
+                raise ValueError("BPF jump out of range")
+            return o
+        out.append(_bpf(code, off(jt), off(jf), k))
+    out += [_bpf(BPF_RET_K, 0, 0, r) for r in rets]
+    return b"".join(out)
 
 
 class Jail:
     """QEMU's confinement for one run: reads (directories or files), the run's directory, and
     devices. setup() goes in the child before exec; close() in the parent after the spawn."""
 
-    def __init__(self, files_ro, run_dir, devices=("/dev/kvm",)):
+    def __init__(self, files_ro, run_dir, devices=("/dev/kvm",), seccomp=True):
+        """seccomp=False: Landlock alone, for tests of that layer (never in the product)."""
         self.rules = Ruleset()
         try:
+            self.prog = ctypes.create_string_buffer(seccomp_program()) if seccomp else None
             for d in ("/usr", "/lib", "/lib64", "/bin", "/sbin"):
                 self.rules.allow_if_exists(d, READ_EXEC)
             for d in ("/etc", "/sys", "/proc/sys"):
@@ -167,10 +204,10 @@ class Jail:
         except BaseException:
             self.rules.close()
             raise
-        self.prog = ctypes.create_string_buffer(seccomp_program())
-        n = len(self.prog.raw) // 8
-        self.fprog = ctypes.create_string_buffer(
-            struct.pack("=HxxxxxxQ", n, ctypes.addressof(self.prog)), 16)
+        if self.prog is not None:
+            n = len(self.prog.raw) // 8
+            self.fprog = ctypes.create_string_buffer(
+                struct.pack("=HxxxxxxQ", n, ctypes.addressof(self.prog)), 16)
         self.fd = self.rules.fd
         self.prctl = _libc.prctl
         self.restrict = _libc.syscall
@@ -185,7 +222,8 @@ class Jail:
             os._exit(126)
         if self.restrict(SYS_RESTRICT_SELF, ctypes.c_int(self.fd), ctypes.c_uint32(0)) != 0:
             os._exit(126)
-        if self.prctl(PR_SET_SECCOMP, SECCOMP_MODE_FILTER, self.fprog, 0, 0) != 0:
+        if self.prog is not None and \
+                self.prctl(PR_SET_SECCOMP, SECCOMP_MODE_FILTER, self.fprog, 0, 0) != 0:
             os._exit(126)
 
     def close(self):

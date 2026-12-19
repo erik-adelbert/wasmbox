@@ -531,7 +531,9 @@ def finish(opts, result, out_path, out_size, proc, container, stopped, console, 
         result.update(status="cpu-limit", error="QEMU used more than %d ms of CPU" % opts.cpu_ms)
     elif not console.booted:
         result.update(status="host-error", console_tail=console.text(),
-                      error="the guest never started (QEMU exit %s)" % rc)
+                      error="the guest never started (QEMU exit %s%s)" % (
+                          rc, ": its jail couldn't be applied" if rc == 126 and
+                          result.get("confined") and not console.text() else ""))
     else:
         result.update(status="crash", error=out.error, console_tail=console.text())
     if result["status"] == "refused":
@@ -703,8 +705,9 @@ def run(opts, module, argv):
                                       ram, opts.memory, opts.fuel, opts.cpu_ms,
                                       opts.max_output, opts.tree_cap)
         # ADR 0008: off by default where it applies (host QEMU on Linux), else the host's. Set
-        # in this process before the spawn: QEMU inherits it, and the spawn keeps Python's
-        # fast path. An explicit --thp off that can't apply is an error.
+        # in this process before the spawn: QEMU inherits it (the jail's preexec_fn, on Linux,
+        # costs Python's vfork fast path anyway). An explicit --thp off that can't apply is an
+        # error.
         thp = opts.thp
         if thp == "off" and container:  # it would run with the host's THP while the JSON said off
             raise RuntimeError("--thp off needs QEMU on the host, not in a container")
