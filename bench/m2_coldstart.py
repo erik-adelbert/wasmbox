@@ -109,8 +109,9 @@ METHOD = {
            "(file pages are charged to the cgroup that read them first, often another, so "
            "file is small and order-dependent). slot_age_ms: how long the slot a pooled run "
            "got had waited paused. cli is all of this with the host's transparent huge pages "
-           "(QEMU asks for them on guest RAM); cli_thp_off the same again, after it, with "
-           "--thp off for the pool and the CLI (#105): QEMU without them. Each cold run's "
+           "(QEMU asks for them on guest RAM); cli_thp_off the same again with --thp off for "
+           "the pool and the CLI (#105): QEMU without them. The two run one after the other, "
+           "in a seeded random order (cli_order), each with the cpufreq after it. Each cold run's "
            "qemu_peak_rss_kib is kept too.",
     "qemu-alone": "The base machine and devices with -S (no guest code runs) and -qmp stdio. "
                   "t_first_ms is the QMP greeting, which QEMU sends before it builds the board; "
@@ -718,8 +719,13 @@ def main():
                 if "t_ready_ms" in res else ""), file=sys.stderr)
         sizes = {"product": os.path.getsize(product),
                  "image-16M": os.path.getsize(padded)}
-        cli_result = cli_bench(accel, a.runs, a.warmup, rng, tmp)
-        cli_thp_off = cli_bench(accel, a.runs, a.warmup, rng, tmp, "off")
+        cli_order = ["host", "off"]
+        rng.shuffle(cli_order)  # neither always second (a warmer cache, cpufreq drift)
+        clis = {}
+        for thp in cli_order:
+            clis[thp] = cli_bench(accel, a.runs, a.warmup, rng, tmp, thp)
+            clis[thp]["cpufreq_after"] = m1.cpufreq()
+        cli_result, cli_thp_off = clis["host"], clis["off"]
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
 
@@ -748,6 +754,7 @@ def main():
         "variants": results,
         "cli": cli_result,
         "cli_thp_off": cli_thp_off,
+        "cli_order": cli_order,
     })
     path = a.out or os.path.join(
         ROOT, "bench", "results",

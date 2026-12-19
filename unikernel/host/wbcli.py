@@ -450,12 +450,12 @@ def run_ram_mib(opts, module):
     return ram
 
 
-def spawn(cmd, cpu_ms_limit, container, thp="host"):
+def spawn(cmd, cpu_ms_limit, container, thp_off=None):
     """Start QEMU (or its container) with its console on a pipe. On host QEMU with a CPU
     limit, the kernel's backstop: RLIMIT_CPU in whole seconds (SIGXCPU), and no core dump.
-    thp "off": host QEMU without transparent huge pages (#105)."""
+    thp_off (wbpool.thp_off_fn(), looked up before the run's clock starts): host QEMU without
+    transparent huge pages (#105)."""
     backstop_s = -(-cpu_ms_limit // 1000) + 1 if cpu_ms_limit else None
-    thp_off = wbpool.thp_off_fn() if thp == "off" and not container else None
 
     def setup():
         if thp_off:
@@ -680,10 +680,15 @@ def run(opts, module, argv):
         cmd, container = qemu_command(opts.accel, opts.kernel, rootfs, tmp, opts.timeout, tag,
                                       ram, opts.memory, opts.fuel, opts.cpu_ms,
                                       opts.max_output, opts.tree_cap)
+        thp_off = None
+        if opts.thp == "off":
+            if container:  # it would run with the host's THP while the JSON said off
+                raise RuntimeError("--thp off needs QEMU on the host, not in a container")
+            thp_off = wbpool.thp_off_fn()
         console = Console(opts.console, tag)
         start = time.monotonic()
         mark("cold_spawn", start)  # the spawn begins
-        proc, backstop_s = spawn(cmd, opts.cpu_ms, container, opts.thp)
+        proc, backstop_s = spawn(cmd, opts.cpu_ms, container, thp_off)
         mark("cold_spawned")
         try:
             stopped = watch(proc, console, start + opts.timeout,
@@ -742,6 +747,11 @@ def pool_main(opts):
         work_dir(), "out", "product", "wasmbox_qemu-arm64"))
     if not os.path.isfile(kernel):
         die("missing %s (unikernel/build.sh builds the kernel)" % kernel)
+    if opts.thp == "off":
+        try:  # here, not in every slot's spawn, which would only back off and retry
+            wbpool.thp_off_fn()
+        except OSError as e:
+            die(str(e))
     root = os.path.abspath(opts.dir)
     rootfs = os.path.join(root, "rootfs.cpio")
     cap = opts.max_output + (tree_room_n(opts.dir_out_max, GRANTS_MAX) if opts.dir_out_max else 0)

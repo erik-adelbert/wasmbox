@@ -259,12 +259,13 @@ try:
 
     # THP (#105): the pool's slots run as the host does; a run asking THP off runs cold, and its
     # QEMU is off them (seen while it loops, before its timeout).
-    check("a default pool's slot QEMUs keep the host's THP", qemus() and
-          all(thp_enabled(q) == "1" for q in qemus()), [thp_enabled(q) for q in qemus()])
+    wait_paused(SIZE)
+    ons = [thp_enabled(q) for q in qemus()]
+    check("a default pool's slot QEMUs keep the host's THP", ons == ["1"] * SIZE, ons)
     with tempfile.TemporaryDirectory() as d:
         j = os.path.join(d, "r.json")
         cold = subprocess.Popen([sys.executable, WASMBOX, "run", "--pool", SOCK, "--json", j,
-                                 "--thp", "off", "--timeout", "60",
+                                 "--thp", "off", "--timeout", "8",
                                  os.path.join(MODS, "loop.wasm")],
                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         seen_thp, end = [], time.monotonic() + 120
@@ -280,8 +281,7 @@ try:
                 except (OSError, ValueError, IndexError):
                     continue
             time.sleep(0.05)
-        cold.terminate()
-        cold.wait(60)
+        cold.wait(120)  # its timeout stops it and its QEMU: never killed from here
     p, r = run("io_args.wasm", flags=["--thp", "off"])
     check("THP off against a default pool: cold, its QEMU off THP, and the JSON says so",
           seen_thp == ["0"] and r.get("path") == "cold" and r.get("thp") == "off" and

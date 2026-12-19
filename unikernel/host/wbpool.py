@@ -268,9 +268,13 @@ class Cgroups:
 
 def thp_off_fn():
     """A pre-exec step that keeps the child, and what it execs, off transparent huge pages
-    (#95, #105). Loaded here, in the parent: the child only calls it."""
+    (#95, #105). Loaded here, in the parent: the child only calls it. The CLI imports ctypes
+    for this only, and only with --thp off. OSError where there is no prctl (not Linux)."""
     import ctypes
-    prctl = ctypes.CDLL(None, use_errno=True).prctl
+    try:
+        prctl = ctypes.CDLL(None, use_errno=True).prctl
+    except (AttributeError, OSError):
+        raise OSError("--thp off needs Linux's prctl(PR_SET_THP_DISABLE)") from None
     one, zero = ctypes.c_ulong(1), ctypes.c_ulong(0)
 
     def off():
@@ -283,8 +287,8 @@ def _slot_child(parent, cgroup_procs, thp="host"):
     """In the QEMU child, before exec: into the slot's cgroup first (everything after is
     accounted there), no core dump of guest RAM, preferred by the OOM killer, killed if the
     pool dies. Runs in the pool, and the returned setup in the child: the import, libc's
-    loading and prctl's lookup happen here, not after the fork (the CLI never imports
-    ctypes: #83)."""
+    loading and prctl's lookup happen here, not after the fork (the CLI imports ctypes only
+    for --thp off: #83)."""
     import ctypes
     prctl = ctypes.CDLL(None, use_errno=True).prctl
     thp_off = thp_off_fn() if thp == "off" else None
