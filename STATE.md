@@ -129,8 +129,10 @@ the `harness` PR test/44-pool-security:
    64.0 MiB (KVM; TCG the same); and THP adds ~23 MiB to every VM (hello 69.2 against 46.5
    MiB): running QEMU without it is #105: `wasmbox run`/`pool --thp off`
    (opt-in, default unchanged; the pool matches it like accel), measured on
-   the Pi (bench/README.md #105): off saves 23.2 MiB of a cold run's 70.7 MiB peak and 5.5 of a
-   paused slot's 27.2 MiB, for +6.1 ms pooled (+2.4%), +25.7 ms cold (+6%), compute unchanged.
+   the Pi (bench/README.md #105): off saves 22.6 MiB of a cold run's 69.1 MiB peak (pooled: 23.4
+   of 69.2) and 5.5 of a paused slot's 27.2 MiB, for +6.1 ms pooled (+2.4%) and +25.7 ms cold
+   (+6%, about 14 ms of it the CLI's ctypes load and preexec_fn, avoidable); no compute
+   difference visible.
    ADR 0008 (proposed) makes off the default; waiting for Erika. #94 (done): iwasm's -Os (CMake MinSizeRel) was
    the gap; at -O2 iwasm runs cpu_work within about 1% of WasmBox (4.23 against 4.19 s on
    the Pi); the closest native build (A72, no hardening) is 2.5% faster, so the VM with gcc 14

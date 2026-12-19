@@ -239,23 +239,32 @@ cgroups, no pooled run fell back cold) and `m2-cpu-20261219T034611Z-c00fba83bfa6
 
 | | THP host | THP off | change |
 |---|---|---|---|
-| cold `wasmbox run` hello, end to end | 429.6 ms | 455.3 ms | +25.7 ms (+6%) |
-| cold, QEMU's spawn to its exit | 263 ms | 281 ms | +18 ms |
-| **cold, QEMU's peak RSS** | **70.7 MiB** | **47.5 MiB** | **−23.2 MiB (−33%)** |
-| pooled `wasmbox run` hello, end to end | 257.3 ms | 263.4 ms | +6.1 ms (+2.4%) |
-| pooled, from go to the exit | 91 ms | 99 ms | +8 ms |
+| **cold run, QEMU's peak RSS** | **69.1 MiB** | **46.4 MiB** | **−22.6 MiB (−33%)** |
+| **pooled run, QEMU's peak RSS** | **69.2 MiB** | **45.9 MiB** | **−23.4 MiB (−34%)** |
 | a paused slot, anonymous memory | 27.2 MiB | 21.7 MiB | −5.5 MiB (−20%) |
+| cold `wasmbox run` hello, end to end | 429.6 ms | 455.3 ms | +25.7 ms (+6%) |
+| pooled `wasmbox run` hello, end to end | 257.3 ms | 263.4 ms | +6.1 ms (+2.4%) |
 | refill, 2 slots | 265 ms | 270 ms | +5 ms |
-| `cpu_work`, 2000 rounds | 4.165 s | 4.189 s | +0.6% (within the runs' spread) |
+| `cpu_work`, 2000 rounds | 4.165 s | 4.189 s | +0.6% |
 
-- **Memory:** a running VM is a third smaller (cold peak RSS, the only per-run peak measured);
-  a paused slot a fifth. The guest touches RAM in small pieces, and with THP each piece backs
-  2 MiB.
-- **Time:** 4 KiB pages mean more faults while the guest first touches its RAM: about 18 ms on a
-  cold run, 8 ms on a pooled one (part of the boot is done before the pause). Compute, once the
-  RAM is touched, doesn't change.
-- **Caveat:** one run, and the two sections ran in the order host, then off (`cli_order`, a
-  seeded draw); the quartiles (in the JSON) don't overlap for cold; for pooled they do (host 255–263, off 260–269 ms).
+- **Memory:** a running VM, cold or pooled, is a third smaller; a paused slot a fifth. (Why:
+  #95's `/proc/vmstat` counts, above: the guest's sparse first touches each back 2 MiB.)
+- **Where the cold run's +25.7 ms goes**, from the JSON's step marks (medians of the
+  differences): **+6.7 ms** before the spawn, the CLI loading `ctypes` and libc's `prctl` (#83
+  kept that off the default path); **+7.2 ms** in the spawn itself, because `--thp off` adds a
+  Python `preexec_fn`, which rules out Python's fast spawn path; **+10 ms** while QEMU lives
+  (the two sides' ranges overlap). So about 14 ms is how #107 sets the flag, not THP. Setting
+  it in the CLI's own process before the spawn (QEMU inherits it) would drop the pre-exec
+  step; the `ctypes` load would remain.
+- **Pooled:** +6 to 8 ms from the go to the exit (medians 90.5 against 96.2 ms, `pool_cont` to
+  `pool_reaped`), with overlapping ranges: weak evidence of a cost on the product path.
+- **Compute:** +0.6% is well inside the 5 runs' spread (3–5%), so no difference is visible.
+  `cpu_work`'s working set is small; a module working through a large linear memory may feel
+  4 KiB pages' extra TLB misses, which was not measured.
+- **Caveats:** one run, and the two sections ran in the order host, then off (`cli_order`, a
+  seeded draw); the cpufreq read after each was 1.5 then 1.8 GHz (`ondemand`, one reading
+  each: if the host side ran slower, the off side's cost is understated). For cold the
+  quartiles don't overlap; for pooled they do (host 255–263, off 260–269 ms).
 - Making `off` the default is ADR 0008 (proposed).
 
 ## M2: baselines (#45)
