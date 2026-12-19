@@ -1,0 +1,4462 @@
+{
+ "benchmark": "m2-coldstart",
+ "date": "2026-12-19T03:47:49+00:00",
+ "commit": "c00fba83bfa65f8f7eccae9b4db1ff68e796ba60",
+ "kvm": true,
+ "machine": {
+  "model": "Raspberry Pi 4 Model B Rev 1.5",
+  "cpu": "0xd08",
+  "lscpu_model": "Cortex-A72",
+  "cpus": 4,
+  "ram": "7989308 kB",
+  "arch": "aarch64"
+ },
+ "kernel": "6.8.0-1068-raspi",
+ "toolchain": {
+  "qemu": "QEMU emulator version 8.2.2 (Debian 1:8.2.2+ds-0ubuntu1.20)",
+  "unikernel": "binutils 2.44-3\ngcc-14 14.2.0-19\nqemu-system-arm 1:10.0.13+ds-0+deb13u1",
+  "python": "3.12.3"
+ },
+ "cpufreq": {
+  "before": {
+   "governor": "ondemand",
+   "cur_khz": "1800000",
+   "max_khz": "1800000"
+  },
+  "after": {
+   "governor": "ondemand",
+   "cur_khz": "1500000",
+   "max_khz": "1800000"
+  }
+ },
+ "gic": {
+  "capabilities": [
+   {
+    "emulated": true,
+    "version": 3,
+    "kernel": false
+   },
+   {
+    "emulated": true,
+    "version": 2,
+    "kernel": true
+   }
+  ],
+  "devices": [
+   "arm-gicv2m",
+   "kvm-arm-gic"
+  ]
+ },
+ "module": {
+  "path": "hello.wasm",
+  "size_bytes": 77540,
+  "sha256": "449b205b9b90efeebcfe70a4db9bedf12879c82e81810fc17ae3c87b51d568f4"
+ },
+ "image_bytes": {
+  "product": 1602320,
+  "image-16M": 16777216
+ },
+ "guest_ram_mib": 161,
+ "seed": 2497270003,
+ "method": {
+  "runs": "Each variant runs --warmup rounds (discarded), then the variants take turns, one run each, --runs rounds, in an order shuffled each round (seed recorded). cpufreq records the governor and frequency before and after. A run whose QEMU writes anything to stderr fails the bench.",
+  "t_first_ms": "Spawn to QEMU's first console byte: QEMU's start and the guest's boot up to its first output (the main line: the kernel prints no banner since #43).",
+  "t_main_ms": "Spawn to the end of the guest's 'main at' line (-B 1): the guest reached main().",
+  "guest_main_us": "Unikraft's monotonic clock at main(): it starts at ukplat_time_init, after the early boot, constructors, heap and interrupt setup, so it covers only what follows (vfs, initrd, virtio probe).",
+  "guest_counter_us": "CNTVCT_EL0 / CNTFRQ_EL0 at main(): under KVM the virtual counter starts near the VM's creation, so this is the guest's whole life to main(), early boot included (an assumption: compare with t_main_ms).",
+  "t_done_ms": "Spawn to the end of the 'exited with 0' line: the module ran and its status record is written.",
+  "t_exit_ms": "Spawn to QEMU's exit (waitpid): adds the guest's shutdown and QEMU's teardown.",
+  "paused": "ADR 0006's pooled run, not a one-change variant. QEMU is spawned with -S and QMP on a unix socket, so the machine is built and the kernel loaded but no guest code has run. Once QMP is ready (t_ready_ms, from spawn: the pool's refill time, not part of the run), the clock restarts: the run's input is written in place into the slot's fixed-size in.img (header version 2, with its own tag, which the console must show), QMP cont is sent and its reply awaited, and every other time is from that restart. Compare its t_done_ms with base's. Left out: the client-to-pool handoff (ADR 0006's socket); a slot that waited paused for long (colder caches). Guest RAM is sized for hello, as base's; a real slot is sized before it knows the module, usually larger (see ram-1G). The console is read from after cont's reply, so first and main can lag by under 1 ms.",
+  "cli": "The product path end to end. A `wasmbox pool --size 2` runs beside the bench, in its own cgroup when the runner delegates one (pool_cgroup). Each round, in a shuffled order: `wasmbox run --json hello.wasm` (cold) and the same with --pool (pooled), each with the product's defaults for its path: cold sizes guest RAM for the module, a slot has the pool's --guest-ram (guest_ram_mib per run; pool_limits). t_cli_ms is the CLI process from spawn to exit, so it includes Python's start (both alike). The CLI runs as a user's install would: Python writes its modules' bytecode at its first run and loads it afterwards, even where the bench itself runs with PYTHONDONTWRITEBYTECODE; the bench runs the CLI once, unmeasured, before its rounds, and cli_bytecode_cached says that this interpreter's cache of the CLI's code was there before the first measured run. seconds is the run as the JSON reports it (cold: QEMU's spawn to its exit; pooled: from go). steps_ms: when each step of the CLI ended, in ms from the spawn, from the JSON's timeline (one CLOCK_MONOTONIC for the bench, the CLI and the pool): python_start (the CLI's first statement), imported, parsed; cold: cold_input (input, output and rootfs files written), cold_spawn (QEMU's spawn begins), cold_spawned (Popen returned), cold_reaped (QEMU gone), cold_finished (output read); pooled: pool_needs (the run's needs and the kernel's hash), pool_taken, pool_input, pool_cont (the pool handles the go, just before QMP cont) and pool_reaped (the pool's own times), pool_done (its done received), pool_finished; then output (stdout written) and exit (the bench saw the process end). Before each run the bench waits until the pool is settled: --size paused slots and nothing else (no slot spawning, taken or being killed). A pooled run takes a slot, and the pool starts its replacement at once: that QEMU's start shares the machine with the pooled run (a cold run has nothing beside it), as it would in use. refill_ms: once per round, every paused slot is taken at once, and the time from the first take to the pool reporting --size paused slots again: the replacements' spawn to their QMP-ready pause, with the pool's own work (slot setup one after the other, its QMP polling) included. A pooled run that went cold anyway fails the bench. Paused slot memory, sampled when settled, per paused QEMU: rss_anon_kib (RssAnon: its own pages, mostly guest RAM the boot touched), pss_kib (smaps_rollup Pss: QEMU's shared binary and libraries divided among the processes using them), rss_kib (VmRSS, shared pages counted in full); and, with a cgroup, the slot cgroup's memory.stat anon and file (file pages are charged to the cgroup that read them first, often another, so file is small and order-dependent). slot_age_ms: how long the slot a pooled run got had waited paused. cli is all of this with the host's transparent huge pages (QEMU asks for them on guest RAM); cli_thp_off the same again with --thp off for the pool and the CLI (#105): QEMU without them. The two run one after the other, in a seeded random order (cli_order), each with the cpufreq after it. Each cold run's qemu_peak_rss_kib is kept too.",
+  "qemu-alone": "The base machine and devices with -S (no guest code runs) and -qmp stdio. t_first_ms is the QMP greeting, which QEMU sends before it builds the board; t_main_ms is the reply to qmp_capabilities, which comes from the main loop, so after the board, RAM, kernel and devices: QEMU's own start. t_exit_ms after 'quit'."
+ },
+ "variants": {
+  "base": {
+   "what": "the product run, as wasmbox launches it (-m 161M)",
+   "command": [
+    "qemu-system-aarch64",
+    "-machine",
+    "virt,gic-version=host",
+    "-accel",
+    "kvm",
+    "-cpu",
+    "host",
+    "-m",
+    "161M",
+    "-nodefaults",
+    "-display",
+    "none",
+    "-monitor",
+    "none",
+    "-serial",
+    "stdio",
+    "-no-reboot",
+    "-nic",
+    "none",
+    "-kernel",
+    "$WASMBOX_WORK/out/product/wasmbox_qemu-arm64",
+    "-initrd",
+    "$TMP/rootfs.cpio",
+    "-drive",
+    "file=$TMP/in.img,if=none,id=in,format=raw,readonly=on",
+    "-device",
+    "virtio-blk-device,drive=in,discard=off,write-zeroes=off",
+    "-drive",
+    "file=$TMP/out.img,if=none,id=out,format=raw",
+    "-device",
+    "virtio-blk-device,drive=out,discard=off,write-zeroes=off",
+    "-append",
+    "wasmbox vfs.fstab=[ \"none:/:ramfs\" \"initrd0:/:extract\" \"none:/dev:devfs\" ] -- -B 1 -t da65f24f15efb6d4 -m 67108864 -o 1048576"
+   ],
+   "runs": [
+    {
+     "t_first_ms": 215.6336450134404,
+     "t_main_ms": 219.70639401115477,
+     "t_done_ms": 244.3208729964681,
+     "t_exit_ms": 268.9936660171952,
+     "guest_main_us": 20395,
+     "guest_counter_us": 62717,
+     "t_ready_ms": null
+    },
+    {
+     "t_first_ms": 214.92144602234475,
+     "t_main_ms": 218.74066002783366,
+     "t_done_ms": 237.8717690007761,
+     "t_exit_ms": 259.92345102713443,
+     "guest_main_us": 21437,
+     "guest_counter_us": 67466,
+     "t_ready_ms": null
+    },
+    {
+     "t_first_ms": 211.76804200513288,
+     "t_main_ms": 215.64753400161862,
+     "t_done_ms": 234.7911800025031,
+     "t_exit_ms": 256.1016810068395,
+     "guest_main_us": 20995,
+     "guest_counter_us": 64214,
+     "t_ready_ms": null
+    },
+    {
+     "t_first_ms": 220.89016399695538,
+     "t_main_ms": 224.92772902478464,
+     "t_done_ms": 245.52969800424762,
+     "t_exit_ms": 269.472793006571,
+     "guest_main_us": 21143,
+     "guest_counter_us": 62245,
+     "t_ready_ms": null
+    },
+    {
+     "t_first_ms": 213.94058200530708,
+     "t_main_ms": 218.04049800266512,
+     "t_done_ms": 235.8809309953358,
+     "t_exit_ms": 254.8301890201401,
+     "guest_main_us": 21310,
+     "guest_counter_us": 62936,
+     "t_ready_ms": null
+    },
+    {
+     "t_first_ms": 221.05490299873054,
+     "t_main_ms": 224.97841299627908,
+     "t_done_ms": 242.73038399405777,
+     "t_exit_ms": 272.87389800767414,
+     "guest_main_us": 21072,
+     "guest_counter_us": 68211,
+     "t_ready_ms": null
+    },
+    {
+     "t_first_ms": 212.0372990029864,
+     "t_main_ms": 215.98666100180708,
+     "t_done_ms": 235.35450900089927,
+     "t_exit_ms": 256.0902920085937,
+     "guest_main_us": 21491,
+     "guest_counter_us": 64200,
+     "t_ready_ms": null
+    },
+    {
+     "t_first_ms": 215.16035200329497,
+     "t_main_ms": 219.0648989926558,
+     "t_done_ms": 236.02309700800106,
+     "t_exit_ms": 257.45791199733503,
+     "guest_main_us": 21350,
+     "guest_counter_us": 63353,
+     "t_ready_ms": null
+    },
+    {
+     "t_first_ms": 216.67689699097537,
+     "t_main_ms": 220.77386899036355,
+     "t_done_ms": 240.77828699955717,
+     "t_exit_ms": 263.41881600092165,
+     "guest_main_us": 21234,
+     "guest_counter_us": 63170,
+     "t_ready_ms": null
+    },
+    {
+     "t_first_ms": 216.5806200064253,
+     "t_main_ms": 220.4846670210827,
+     "t_done_ms": 241.09937701723538,
+     "t_exit_ms": 267.56141701480374,
+     "guest_main_us": 21339,
+     "guest_counter_us": 63258,
+     "t_ready_ms": null
+    },
+    {
+     "t_first_ms": 216.8127660115715,
+     "t_main_ms": 220.661683997605,
+     "t_done_ms": 240.20512399147265,
+     "t_exit_ms": 259.71537799341604,
+     "guest_main_us": 21633,
+     "guest_counter_us": 68633,
+     "t_ready_ms": null
+    },
+    {
+     "t_first_ms": 218.6471050081309,
+     "t_main_ms": 222.5328930071555,
+     "t_done_ms": 242.04575901967473,
+     "t_exit_ms": 258.0755560193211,
+     "guest_main_us": 20795,
+     "guest_counter_us": 63641,
+     "t_ready_ms": null
+    },
+    {
+     "t_first_ms": 217.99270299379714,
+     "t_main_ms": 222.53646797616966,
+     "t_done_ms": 241.56157797551714,
+     "t_exit_ms": 266.3139439828228,
+     "guest_main_us": 21522,
+     "guest_counter_us": 63616,
+     "t_ready_ms": null
+    },
+    {
+     "t_first_ms": 213.78804597770795,
+     "t_main_ms": 217.9109989956487,
+     "t_done_ms": 237.29147698031738,
+     "t_exit_ms": 261.16384999477305,
+     "guest_main_us": 20155,
+     "guest_counter_us": 60734,
+     "t_ready_ms": null
+    },
+    {
+     "t_first_ms": 224.19401200022548,
+     "t_main_ms": 228.1415030010976,
+     "t_done_ms": 244.5683160040062,
+     "t_exit_ms": 264.7226399858482,
+     "guest_main_us": 20251,
+     "guest_counter_us": 70681,
+     "t_ready_ms": null
+    }
+   ],
+   "t_first_ms": {
+    "median": 216.5806200064253,
+    "min": 211.76804200513288,
+    "max": 224.19401200022548,
+    "q1": 214.43101401382592,
+    "q3": 218.31990400096402
+   },
+   "t_main_ms": {
+    "median": 220.4846670210827,
+    "min": 215.64753400161862,
+    "max": 228.1415030010976,
+    "q1": 218.3905790152494,
+    "q3": 222.53468049166258
+   },
+   "t_done_ms": {
+    "median": 240.77828699955717,
+    "min": 234.7911800025031,
+    "max": 245.52969800424762,
+    "q1": 236.65728699415922,
+    "q3": 242.38807150686625
+   },
+   "t_exit_ms": {
+    "median": 261.16384999477305,
+    "min": 254.8301890201401,
+    "max": 272.87389800767414,
+    "q1": 257.76673400832806,
+    "q3": 266.9376804988133
+   },
+   "guest_main_us": {
+    "median": 21234,
+    "min": 20155,
+    "max": 21633,
+    "q1": 20895.0,
+    "q3": 21393.5
+   },
+   "guest_counter_us": {
+    "median": 63616,
+    "min": 60734,
+    "max": 70681,
+    "q1": 63053.0,
+    "q3": 65840.0
+   }
+  },
+  "qemu-alone": {
+   "what": "the same machine and devices, no guest code (-S), to the qmp_capabilities reply",
+   "command": [
+    "qemu-system-aarch64",
+    "-machine",
+    "virt,gic-version=host",
+    "-accel",
+    "kvm",
+    "-cpu",
+    "host",
+    "-m",
+    "161M",
+    "-nodefaults",
+    "-display",
+    "none",
+    "-no-reboot",
+    "-nic",
+    "none",
+    "-kernel",
+    "$WASMBOX_WORK/out/product/wasmbox_qemu-arm64",
+    "-initrd",
+    "$TMP/rootfs.cpio",
+    "-drive",
+    "file=$TMP/in.img,if=none,id=in,format=raw,readonly=on",
+    "-device",
+    "virtio-blk-device,drive=in,discard=off,write-zeroes=off",
+    "-drive",
+    "file=$TMP/out.img,if=none,id=out,format=raw",
+    "-device",
+    "virtio-blk-device,drive=out,discard=off,write-zeroes=off",
+    "-append",
+    "wasmbox vfs.fstab=[ \"none:/:ramfs\" \"initrd0:/:extract\" \"none:/dev:devfs\" ] -- -B 1 -t da65f24f15efb6d4 -m 67108864 -o 1048576",
+    "-S",
+    "-qmp",
+    "stdio"
+   ],
+   "runs": [
+    {
+     "t_first_ms": 84.1181610012427,
+     "t_main_ms": 185.10974297532812,
+     "t_done_ms": null,
+     "t_exit_ms": 198.26237499364652,
+     "guest_main_us": null,
+     "guest_counter_us": null,
+     "t_ready_ms": null
+    },
+    {
+     "t_first_ms": 84.57721400191076,
+     "t_main_ms": 178.6089550005272,
+     "t_done_ms": null,
+     "t_exit_ms": 192.56480399053544,
+     "guest_main_us": null,
+     "guest_counter_us": null,
+     "t_ready_ms": null
+    },
+    {
+     "t_first_ms": 86.04411099804565,
+     "t_main_ms": 184.48919200454839,
+     "t_done_ms": null,
+     "t_exit_ms": 196.9042360142339,
+     "guest_main_us": null,
+     "guest_counter_us": null,
+     "t_ready_ms": null
+    },
+    {
+     "t_first_ms": 84.14121699752286,
+     "t_main_ms": 179.2943209875375,
+     "t_done_ms": null,
+     "t_exit_ms": 191.8472339748405,
+     "guest_main_us": null,
+     "guest_counter_us": null,
+     "t_ready_ms": null
+    },
+    {
+     "t_first_ms": 83.2348900148645,
+     "t_main_ms": 184.33023101533763,
+     "t_done_ms": null,
+     "t_exit_ms": 200.4032870172523,
+     "guest_main_us": null,
+     "guest_counter_us": null,
+     "t_ready_ms": null
+    },
+    {
+     "t_first_ms": 82.85939297638834,
+     "t_main_ms": 174.66300097294152,
+     "t_done_ms": null,
+     "t_exit_ms": 187.4286169768311,
+     "guest_main_us": null,
+     "guest_counter_us": null,
+     "t_ready_ms": null
+    },
+    {
+     "t_first_ms": 84.03129101498052,
+     "t_main_ms": 182.91809200309217,
+     "t_done_ms": null,
+     "t_exit_ms": 197.1711050136946,
+     "guest_main_us": null,
+     "guest_counter_us": null,
+     "t_ready_ms": null
+    },
+    {
+     "t_first_ms": 82.73150501190685,
+     "t_main_ms": 183.69443900883198,
+     "t_done_ms": null,
+     "t_exit_ms": 200.27310299337842,
+     "guest_main_us": null,
+     "guest_counter_us": null,
+     "t_ready_ms": null
+    },
+    {
+     "t_first_ms": 85.0515250058379,
+     "t_main_ms": 176.8550970009528,
+     "t_done_ms": null,
+     "t_exit_ms": 195.41250600013882,
+     "guest_main_us": null,
+     "guest_counter_us": null,
+     "t_ready_ms": null
+    },
+    {
+     "t_first_ms": 83.28531601000577,
+     "t_main_ms": 180.92869900283404,
+     "t_done_ms": null,
+     "t_exit_ms": 192.34749098541215,
+     "guest_main_us": null,
+     "guest_counter_us": null,
+     "t_ready_ms": null
+    },
+    {
+     "t_first_ms": 83.21885298937559,
+     "t_main_ms": 178.46823399304412,
+     "t_done_ms": null,
+     "t_exit_ms": 192.53530399873853,
+     "guest_main_us": null,
+     "guest_counter_us": null,
+     "t_ready_ms": null
+    },
+    {
+     "t_first_ms": 83.90814400627278,
+     "t_main_ms": 178.07264399016276,
+     "t_done_ms": null,
+     "t_exit_ms": 193.60742598655634,
+     "guest_main_us": null,
+     "guest_counter_us": null,
+     "t_ready_ms": null
+    },
+    {
+     "t_first_ms": 84.95950800715946,
+     "t_main_ms": 189.1841419856064,
+     "t_done_ms": null,
+     "t_exit_ms": 204.90499699371867,
+     "guest_main_us": null,
+     "guest_counter_us": null,
+     "t_ready_ms": null
+    },
+    {
+     "t_first_ms": 85.2498390013352,
+     "t_main_ms": 180.64627502462827,
+     "t_done_ms": null,
+     "t_exit_ms": 193.60685200081207,
+     "guest_main_us": null,
+     "guest_counter_us": null,
+     "t_ready_ms": null
+    },
+    {
+     "t_first_ms": 83.44085098360665,
+     "t_main_ms": 181.44971298170276,
+     "t_done_ms": null,
+     "t_exit_ms": 196.80849599535577,
+     "guest_main_us": null,
+     "guest_counter_us": null,
+     "t_ready_ms": null
+    }
+   ],
+   "t_first_ms": {
+    "median": 84.03129101498052,
+    "min": 82.73150501190685,
+    "max": 86.04411099804565,
+    "q1": 83.26010301243514,
+    "q3": 84.76836100453511
+   },
+   "t_main_ms": {
+    "median": 180.92869900283404,
+    "min": 174.66300097294152,
+    "max": 189.1841419856064,
+    "q1": 178.53859449678566,
+    "q3": 184.0123350120848
+   },
+   "t_exit_ms": {
+    "median": 195.41250600013882,
+    "min": 187.4286169768311,
+    "max": 204.90499699371867,
+    "q1": 192.55005399463698,
+    "q3": 197.71674000367057
+   }
+  },
+  "ram-64M": {
+   "what": "guest RAM 64 MiB",
+   "command": [
+    "qemu-system-aarch64",
+    "-machine",
+    "virt,gic-version=host",
+    "-accel",
+    "kvm",
+    "-cpu",
+    "host",
+    "-m",
+    "64M",
+    "-nodefaults",
+    "-display",
+    "none",
+    "-monitor",
+    "none",
+    "-serial",
+    "stdio",
+    "-no-reboot",
+    "-nic",
+    "none",
+    "-kernel",
+    "$WASMBOX_WORK/out/product/wasmbox_qemu-arm64",
+    "-initrd",
+    "$TMP/rootfs.cpio",
+    "-drive",
+    "file=$TMP/in.img,if=none,id=in,format=raw,readonly=on",
+    "-device",
+    "virtio-blk-device,drive=in,discard=off,write-zeroes=off",
+    "-drive",
+    "file=$TMP/out.img,if=none,id=out,format=raw",
+    "-device",
+    "virtio-blk-device,drive=out,discard=off,write-zeroes=off",
+    "-append",
+    "wasmbox vfs.fstab=[ \"none:/:ramfs\" \"initrd0:/:extract\" \"none:/dev:devfs\" ] -- -B 1 -t da65f24f15efb6d4 -m 67108864 -o 1048576"
+   ],
+   "runs": [
+    {
+     "t_first_ms": 213.193236006191,
+     "t_main_ms": 217.28330000769347,
+     "t_done_ms": 232.8496930131223,
+     "t_exit_ms": 254.3846369953826,
+     "guest_main_us": 22044,
+     "guest_counter_us": 61924,
+     "t_ready_ms": null
+    },
+    {
+     "t_first_ms": 212.62272101012059,
+     "t_main_ms": 216.74341498874128,
+     "t_done_ms": 237.03418299555779,
+     "t_exit_ms": 267.6336570002604,
+     "guest_main_us": 20690,
+     "guest_counter_us": 60134,
+     "t_ready_ms": null
+    },
+    {
+     "t_first_ms": 209.507391002262,
+     "t_main_ms": 213.36477200384252,
+     "t_done_ms": 233.7580389867071,
+     "t_exit_ms": 257.1966740069911,
+     "guest_main_us": 21610,
+     "guest_counter_us": 63391,
+     "t_ready_ms": null
+    },
+    {
+     "t_first_ms": 208.53208200423978,
+     "t_main_ms": 212.63809100491926,
+     "t_done_ms": 229.6038999920711,
+     "t_exit_ms": 252.26392899639904,
+     "guest_main_us": 21995,
+     "guest_counter_us": 60333,
+     "t_ready_ms": null
+    },
+    {
+     "t_first_ms": 211.84720698511228,
+     "t_main_ms": 215.9236979787238,
+     "t_done_ms": 234.72436500014737,
+     "t_exit_ms": 262.1213979728054,
+     "guest_main_us": 21643,
+     "guest_counter_us": 60454,
+     "t_ready_ms": null
+    },
+    {
+     "t_first_ms": 215.66664398415014,
+     "t_main_ms": 219.73159798653796,
+     "t_done_ms": 242.20418397453614,
+     "t_exit_ms": 265.6852069776505,
+     "guest_main_us": 21857,
+     "guest_counter_us": 60889,
+     "t_ready_ms": null
+    },
+    {
+     "t_first_ms": 213.41277100145817,
+     "t_main_ms": 217.54457600764,
+     "t_done_ms": 239.54592499649152,
+     "t_exit_ms": 266.02281600935385,
+     "guest_main_us": 21725,
+     "guest_counter_us": 62628,
+     "t_ready_ms": null
+    },
+    {
+     "t_first_ms": 204.6889060002286,
+     "t_main_ms": 208.85015500243753,
+     "t_done_ms": 225.5289840104524,
+     "t_exit_ms": 254.00576999527402,
+     "guest_main_us": 21932,
+     "guest_counter_us": 60911,
+     "t_ready_ms": null
+    },
+    {
+     "t_first_ms": 216.80454499437474,
+     "t_main_ms": 220.8658129966352,
+     "t_done_ms": 239.97873699408956,
+     "t_exit_ms": 264.0257929742802,
+     "guest_main_us": 21693,
+     "guest_counter_us": 60735,
+     "t_ready_ms": null
+    },
+    {
+     "t_first_ms": 216.08243801165372,
+     "t_main_ms": 221.2591620045714,
+     "t_done_ms": 242.00922300224192,
+     "t_exit_ms": 263.0714109982364,
+     "guest_main_us": 22273,
+     "guest_counter_us": 61052,
+     "t_ready_ms": null
+    },
+    {
+     "t_first_ms": 210.1351640012581,
+     "t_main_ms": 214.1890990023967,
+     "t_done_ms": 234.15140600991435,
+     "t_exit_ms": 263.18165101110935,
+     "guest_main_us": 20218,
+     "guest_counter_us": 59512,
+     "t_ready_ms": null
+    },
+    {
+     "t_first_ms": 211.6274880245328,
+     "t_main_ms": 215.78086700174026,
+     "t_done_ms": 238.28445200342685,
+     "t_exit_ms": 259.4565470062662,
+     "guest_main_us": 21017,
+     "guest_counter_us": 61319,
+     "t_ready_ms": null
+    },
+    {
+     "t_first_ms": 219.1029539972078,
+     "t_main_ms": 223.17966699483804,
+     "t_done_ms": 246.72400500276126,
+     "t_exit_ms": 274.9152370088268,
+     "guest_main_us": 21029,
+     "guest_counter_us": 61832,
+     "t_ready_ms": null
+    },
+    {
+     "t_first_ms": 212.69935098825954,
+     "t_main_ms": 216.81502598221414,
+     "t_done_ms": 236.22163300751708,
+     "t_exit_ms": 260.2152269973885,
+     "guest_main_us": 22420,
+     "guest_counter_us": 60939,
+     "t_ready_ms": null
+    },
+    {
+     "t_first_ms": 215.3431470214855,
+     "t_main_ms": 219.4269520114176,
+     "t_done_ms": 241.45196701283567,
+     "t_exit_ms": 266.6863120102789,
+     "guest_main_us": 20579,
+     "guest_counter_us": 60979,
+     "t_ready_ms": null
+    }
+   ],
+   "t_first_ms": {
+    "median": 212.69935098825954,
+    "min": 204.6889060002286,
+    "max": 219.1029539972078,
+    "q1": 210.88132601289544,
+    "q3": 215.50489550281782
+   },
+   "t_main_ms": {
+    "median": 216.81502598221414,
+    "min": 208.85015500243753,
+    "max": 223.17966699483804,
+    "q1": 214.98498300206847,
+    "q3": 219.57927499897778
+   },
+   "t_done_ms": {
+    "median": 237.03418299555779,
+    "min": 225.5289840104524,
+    "max": 246.72400500276126,
+    "q1": 233.95472249831073,
+    "q3": 240.7153520034626
+   },
+   "t_exit_ms": {
+    "median": 263.0714109982364,
+    "min": 252.26392899639904,
+    "max": 274.9152370088268,
+    "q1": 258.32661050662864,
+    "q3": 265.8540114935022
+   },
+   "guest_main_us": {
+    "median": 21693,
+    "min": 20218,
+    "max": 22420,
+    "q1": 21023.0,
+    "q3": 21963.5
+   },
+   "guest_counter_us": {
+    "median": 60939,
+    "min": 59512,
+    "max": 63391,
+    "q1": 60594.5,
+    "q3": 61575.5
+   }
+  },
+  "ram-1G": {
+   "what": "guest RAM 1 GiB",
+   "command": [
+    "qemu-system-aarch64",
+    "-machine",
+    "virt,gic-version=host",
+    "-accel",
+    "kvm",
+    "-cpu",
+    "host",
+    "-m",
+    "1024M",
+    "-nodefaults",
+    "-display",
+    "none",
+    "-monitor",
+    "none",
+    "-serial",
+    "stdio",
+    "-no-reboot",
+    "-nic",
+    "none",
+    "-kernel",
+    "$WASMBOX_WORK/out/product/wasmbox_qemu-arm64",
+    "-initrd",
+    "$TMP/rootfs.cpio",
+    "-drive",
+    "file=$TMP/in.img,if=none,id=in,format=raw,readonly=on",
+    "-device",
+    "virtio-blk-device,drive=in,discard=off,write-zeroes=off",
+    "-drive",
+    "file=$TMP/out.img,if=none,id=out,format=raw",
+    "-device",
+    "virtio-blk-device,drive=out,discard=off,write-zeroes=off",
+    "-append",
+    "wasmbox vfs.fstab=[ \"none:/:ramfs\" \"initrd0:/:extract\" \"none:/dev:devfs\" ] -- -B 1 -t da65f24f15efb6d4 -m 67108864 -o 1048576"
+   ],
+   "runs": [
+    {
+     "t_first_ms": 218.4924950124696,
+     "t_main_ms": 222.38480200758204,
+     "t_done_ms": 239.08720500185154,
+     "t_exit_ms": 265.2328959957231,
+     "guest_main_us": 20408,
+     "guest_counter_us": 66695,
+     "t_ready_ms": null
+    },
+    {
+     "t_first_ms": 224.57086099893786,
+     "t_main_ms": 228.67833302007057,
+     "t_done_ms": 248.66175101487897,
+     "t_exit_ms": 271.9638310081791,
+     "guest_main_us": 20805,
+     "guest_counter_us": 71519,
+     "t_ready_ms": null
+    },
+    {
+     "t_first_ms": 211.39695201418363,
+     "t_main_ms": 215.2872399892658,
+     "t_done_ms": 235.42693399940617,
+     "t_exit_ms": 259.5217679918278,
+     "guest_main_us": 20325,
+     "guest_counter_us": 65951,
+     "t_ready_ms": null
+    },
+    {
+     "t_first_ms": 221.341049997136,
+     "t_main_ms": 225.14646800118499,
+     "t_done_ms": 248.09686598018743,
+     "t_exit_ms": 272.93330599786714,
+     "guest_main_us": 23244,
+     "guest_counter_us": 69386,
+     "t_ready_ms": null
+    },
+    {
+     "t_first_ms": 217.78166698641144,
+     "t_main_ms": 221.6051779978443,
+     "t_done_ms": 240.4280850023497,
+     "t_exit_ms": 268.86368499253877,
+     "guest_main_us": 20316,
+     "guest_counter_us": 65474,
+     "t_ready_ms": null
+    },
+    {
+     "t_first_ms": 222.2198769741226,
+     "t_main_ms": 226.05268398183398,
+     "t_done_ms": 247.26950097829103,
+     "t_exit_ms": 275.9726549847983,
+     "guest_main_us": 20662,
+     "guest_counter_us": 65732,
+     "t_ready_ms": null
+    },
+    {
+     "t_first_ms": 223.09679698082618,
+     "t_main_ms": 226.8961230001878,
+     "t_done_ms": 246.207174990559,
+     "t_exit_ms": 273.1503779941704,
+     "guest_main_us": 21407,
+     "guest_counter_us": 65846,
+     "t_ready_ms": null
+    },
+    {
+     "t_first_ms": 204.98118101386353,
+     "t_main_ms": 208.84585799649358,
+     "t_done_ms": 228.91436799545772,
+     "t_exit_ms": 249.2984870041255,
+     "guest_main_us": 20973,
+     "guest_counter_us": 65813,
+     "t_ready_ms": null
+    },
+    {
+     "t_first_ms": 222.59018998011015,
+     "t_main_ms": 226.41971899429336,
+     "t_done_ms": 247.70294298650697,
+     "t_exit_ms": 269.24518297892064,
+     "guest_main_us": 20395,
+     "guest_counter_us": 66369,
+     "t_ready_ms": null
+    },
+    {
+     "t_first_ms": 224.98598700622097,
+     "t_main_ms": 228.86144201038405,
+     "t_done_ms": 247.94714400195517,
+     "t_exit_ms": 271.8757940165233,
+     "guest_main_us": 20332,
+     "guest_counter_us": 65058,
+     "t_ready_ms": null
+    },
+    {
+     "t_first_ms": 214.78313201805577,
+     "t_main_ms": 218.63090200349689,
+     "t_done_ms": 238.88552200514823,
+     "t_exit_ms": 265.0807670142967,
+     "guest_main_us": 20968,
+     "guest_counter_us": 67373,
+     "t_ready_ms": null
+    },
+    {
+     "t_first_ms": 215.6982739979867,
+     "t_main_ms": 219.55519198672846,
+     "t_done_ms": 238.66776400245726,
+     "t_exit_ms": 263.4415939974133,
+     "guest_main_us": 20709,
+     "guest_counter_us": 66294,
+     "t_ready_ms": null
+    },
+    {
+     "t_first_ms": 206.87403899501078,
+     "t_main_ms": 210.7953630038537,
+     "t_done_ms": 231.18720500497147,
+     "t_exit_ms": 251.135789003456,
+     "guest_main_us": 20826,
+     "guest_counter_us": 66116,
+     "t_ready_ms": null
+    },
+    {
+     "t_first_ms": 217.6540020154789,
+     "t_main_ms": 221.48443802143447,
+     "t_done_ms": 241.2187099980656,
+     "t_exit_ms": 269.3500160239637,
+     "guest_main_us": 20315,
+     "guest_counter_us": 65992,
+     "t_ready_ms": null
+    },
+    {
+     "t_first_ms": 214.70202098134905,
+     "t_main_ms": 218.57319798436947,
+     "t_done_ms": 238.04810098954476,
+     "t_exit_ms": 258.7701989978086,
+     "guest_main_us": 20386,
+     "guest_counter_us": 65347,
+     "t_ready_ms": null
+    }
+   ],
+   "t_first_ms": {
+    "median": 217.78166698641144,
+    "min": 204.98118101386353,
+    "max": 224.98598700622097,
+    "q1": 214.7425764997024,
+    "q3": 222.40503347711638
+   },
+   "t_main_ms": {
+    "median": 221.6051779978443,
+    "min": 208.84585799649358,
+    "max": 228.86144201038405,
+    "q1": 218.60204999393318,
+    "q3": 226.23620148806367
+   },
+   "t_done_ms": {
+    "median": 240.4280850023497,
+    "min": 228.91436799545772,
+    "max": 248.66175101487897,
+    "q1": 238.357932496001,
+    "q3": 247.486221982399
+   },
+   "t_exit_ms": {
+    "median": 268.86368499253877,
+    "min": 249.2984870041255,
+    "max": 275.9726549847983,
+    "q1": 261.48168099462055,
+    "q3": 271.9198125123512
+   },
+   "guest_main_us": {
+    "median": 20662,
+    "min": 20315,
+    "max": 23244,
+    "q1": 20359.0,
+    "q3": 20897.0
+   },
+   "guest_counter_us": {
+    "median": 65992,
+    "min": 65058,
+    "max": 71519,
+    "q1": 65772.5,
+    "q3": 66532.0
+   }
+  },
+  "ram-4G": {
+   "what": "guest RAM 4 GiB",
+   "command": [
+    "qemu-system-aarch64",
+    "-machine",
+    "virt,gic-version=host",
+    "-accel",
+    "kvm",
+    "-cpu",
+    "host",
+    "-m",
+    "4096M",
+    "-nodefaults",
+    "-display",
+    "none",
+    "-monitor",
+    "none",
+    "-serial",
+    "stdio",
+    "-no-reboot",
+    "-nic",
+    "none",
+    "-kernel",
+    "$WASMBOX_WORK/out/product/wasmbox_qemu-arm64",
+    "-initrd",
+    "$TMP/rootfs.cpio",
+    "-drive",
+    "file=$TMP/in.img,if=none,id=in,format=raw,readonly=on",
+    "-device",
+    "virtio-blk-device,drive=in,discard=off,write-zeroes=off",
+    "-drive",
+    "file=$TMP/out.img,if=none,id=out,format=raw",
+    "-device",
+    "virtio-blk-device,drive=out,discard=off,write-zeroes=off",
+    "-append",
+    "wasmbox vfs.fstab=[ \"none:/:ramfs\" \"initrd0:/:extract\" \"none:/dev:devfs\" ] -- -B 1 -t da65f24f15efb6d4 -m 67108864 -o 1048576"
+   ],
+   "runs": [
+    {
+     "t_first_ms": 212.51086998381652,
+     "t_main_ms": 216.37924999231473,
+     "t_done_ms": 242.64606897486374,
+     "t_exit_ms": 262.5788029981777,
+     "guest_main_us": 20302,
+     "guest_counter_us": 68347,
+     "t_ready_ms": null
+    },
+    {
+     "t_first_ms": 214.08498799428344,
+     "t_main_ms": 217.96885001822375,
+     "t_done_ms": 237.84526900271885,
+     "t_exit_ms": 265.22632100386545,
+     "guest_main_us": 20278,
+     "guest_counter_us": 66990,
+     "t_ready_ms": null
+    },
+    {
+     "t_first_ms": 219.1289729962591,
+     "t_main_ms": 223.06244599167258,
+     "t_done_ms": 242.94840099173598,
+     "t_exit_ms": 264.99139799852856,
+     "guest_main_us": 20474,
+     "guest_counter_us": 66700,
+     "t_ready_ms": null
+    },
+    {
+     "t_first_ms": 212.0332809863612,
+     "t_main_ms": 215.93516098801047,
+     "t_done_ms": 235.56284100050107,
+     "t_exit_ms": 260.87481499416754,
+     "guest_main_us": 20285,
+     "guest_counter_us": 67529,
+     "t_ready_ms": null
+    },
+    {
+     "t_first_ms": 222.59646700695157,
+     "t_main_ms": 226.46825498668477,
+     "t_done_ms": 245.89525099145249,
+     "t_exit_ms": 275.27599298628047,
+     "guest_main_us": 20906,
+     "guest_counter_us": 70387,
+     "t_ready_ms": null
+    },
+    {
+     "t_first_ms": 224.48813999653794,
+     "t_main_ms": 228.52896398399025,
+     "t_done_ms": 248.68634398444556,
+     "t_exit_ms": 272.0357009966392,
+     "guest_main_us": 20851,
+     "guest_counter_us": 71041,
+     "t_ready_ms": null
+    },
+    {
+     "t_first_ms": 221.90858298563398,
+     "t_main_ms": 225.71914899162948,
+     "t_done_ms": 245.65617900225334,
+     "t_exit_ms": 267.4789729935583,
+     "guest_main_us": 20642,
+     "guest_counter_us": 69468,
+     "t_ready_ms": null
+    },
+    {
+     "t_first_ms": 223.33148098550737,
+     "t_main_ms": 227.24787899642251,
+     "t_done_ms": 248.58843599213287,
+     "t_exit_ms": 271.12372498959303,
+     "guest_main_us": 20514,
+     "guest_counter_us": 67974,
+     "t_ready_ms": null
+    },
+    {
+     "t_first_ms": 224.02604998205788,
+     "t_main_ms": 227.99794899765402,
+     "t_done_ms": 248.29490098636597,
+     "t_exit_ms": 272.9857309896033,
+     "guest_main_us": 20371,
+     "guest_counter_us": 71186,
+     "t_ready_ms": null
+    },
+    {
+     "t_first_ms": 218.5688099998515,
+     "t_main_ms": 222.37198799848557,
+     "t_done_ms": 241.8984829855617,
+     "t_exit_ms": 264.7837879776489,
+     "guest_main_us": 20345,
+     "guest_counter_us": 67859,
+     "t_ready_ms": null
+    },
+    {
+     "t_first_ms": 215.02633398631588,
+     "t_main_ms": 218.87101099127904,
+     "t_done_ms": 238.7220230011735,
+     "t_exit_ms": 259.89045097958297,
+     "guest_main_us": 20366,
+     "guest_counter_us": 68107,
+     "t_ready_ms": null
+    },
+    {
+     "t_first_ms": 227.2184540051967,
+     "t_main_ms": 231.22557401075028,
+     "t_done_ms": 250.1530370209366,
+     "t_exit_ms": 272.32843899400905,
+     "guest_main_us": 22335,
+     "guest_counter_us": 74957,
+     "t_ready_ms": null
+    },
+    {
+     "t_first_ms": 224.17358600068837,
+     "t_main_ms": 227.94950401294045,
+     "t_done_ms": 243.9550980052445,
+     "t_exit_ms": 267.8443780168891,
+     "guest_main_us": 20268,
+     "guest_counter_us": 69154,
+     "t_ready_ms": null
+    },
+    {
+     "t_first_ms": 230.72935600066558,
+     "t_main_ms": 234.61479201796465,
+     "t_done_ms": 256.862305017421,
+     "t_exit_ms": 287.4458910082467,
+     "guest_main_us": 20276,
+     "guest_counter_us": 73970,
+     "t_ready_ms": null
+    },
+    {
+     "t_first_ms": 221.57814100501128,
+     "t_main_ms": 225.4644840140827,
+     "t_done_ms": 242.16214701300487,
+     "t_exit_ms": 265.29491401743144,
+     "guest_main_us": 20400,
+     "guest_counter_us": 68605,
+     "t_ready_ms": null
+    }
+   ],
+   "t_first_ms": {
+    "median": 221.90858298563398,
+    "min": 212.0332809863612,
+    "max": 230.72935600066558,
+    "q1": 216.7975719930837,
+    "q3": 224.09981799137313
+   },
+   "t_main_ms": {
+    "median": 225.71914899162948,
+    "min": 215.93516098801047,
+    "max": 234.61479201796465,
+    "q1": 220.6214994948823,
+    "q3": 227.97372650529724
+   },
+   "t_done_ms": {
+    "median": 243.9550980052445,
+    "min": 235.56284100050107,
+    "max": 256.862305017421,
+    "q1": 242.0303149992833,
+    "q3": 248.44166848924942
+   },
+   "t_exit_ms": {
+    "median": 267.4789729935583,
+    "min": 259.89045097958297,
+    "max": 287.4458910082467,
+    "q1": 264.8875929880887,
+    "q3": 272.1820699953241
+   },
+   "guest_main_us": {
+    "median": 20371,
+    "min": 20268,
+    "max": 22335,
+    "q1": 20293.5,
+    "q3": 20578.0
+   },
+   "guest_counter_us": {
+    "median": 68605,
+    "min": 66700,
+    "max": 74957,
+    "q1": 67916.5,
+    "q3": 70714.0
+   }
+  },
+  "no-disks": {
+   "what": "no virtio-blk devices: hello.wasm in the initrd (M1's path; the module's output goes to the console, and the initrd holds it)",
+   "command": [
+    "qemu-system-aarch64",
+    "-machine",
+    "virt,gic-version=host",
+    "-accel",
+    "kvm",
+    "-cpu",
+    "host",
+    "-m",
+    "161M",
+    "-nodefaults",
+    "-display",
+    "none",
+    "-monitor",
+    "none",
+    "-serial",
+    "stdio",
+    "-no-reboot",
+    "-nic",
+    "none",
+    "-kernel",
+    "$WASMBOX_WORK/out/product/wasmbox_qemu-arm64",
+    "-initrd",
+    "$WASMBOX_WORK/out/hello.cpio",
+    "-append",
+    "wasmbox vfs.fstab=[ \"none:/:ramfs\" \"initrd0:/:extract\" \"none:/dev:devfs\" ] -- -t da65f24f15efb6d4 -B 1 -m 67108864 -o 1048576 /hello.wasm"
+   ],
+   "runs": [
+    {
+     "t_first_ms": 201.61835200269707,
+     "t_main_ms": 205.4121410183143,
+     "t_done_ms": 218.83028899901547,
+     "t_exit_ms": 231.57281300518662,
+     "guest_main_us": 11387,
+     "guest_counter_us": 52530,
+     "t_ready_ms": null
+    },
+    {
+     "t_first_ms": 196.59377599600703,
+     "t_main_ms": 200.38826900417916,
+     "t_done_ms": 213.8071579975076,
+     "t_exit_ms": 229.3029580032453,
+     "guest_main_us": 11405,
+     "guest_counter_us": 51930,
+     "t_ready_ms": null
+    },
+    {
+     "t_first_ms": 208.0549369857181,
+     "t_main_ms": 211.9312809954863,
+     "t_done_ms": 225.3912439919077,
+     "t_exit_ms": 235.13589898357168,
+     "guest_main_us": 10845,
+     "guest_counter_us": 51994,
+     "t_ready_ms": null
+    },
+    {
+     "t_first_ms": 205.81943498109467,
+     "t_main_ms": 209.71581499907188,
+     "t_done_ms": 223.30412900191732,
+     "t_exit_ms": 233.611353993183,
+     "guest_main_us": 10837,
+     "guest_counter_us": 53821,
+     "t_ready_ms": null
+    },
+    {
+     "t_first_ms": 202.56530900951475,
+     "t_main_ms": 206.32491301512346,
+     "t_done_ms": 219.66017299564555,
+     "t_exit_ms": 233.51476300740615,
+     "guest_main_us": 11822,
+     "guest_counter_us": 53510,
+     "t_ready_ms": null
+    },
+    {
+     "t_first_ms": 203.58683899394237,
+     "t_main_ms": 207.43960898835212,
+     "t_done_ms": 223.30074000637978,
+     "t_exit_ms": 234.7350509953685,
+     "guest_main_us": 11791,
+     "guest_counter_us": 52757,
+     "t_ready_ms": null
+    },
+    {
+     "t_first_ms": 205.85961898905225,
+     "t_main_ms": 209.63548199506477,
+     "t_done_ms": 222.97896398231387,
+     "t_exit_ms": 241.19687598431483,
+     "guest_main_us": 11151,
+     "guest_counter_us": 52820,
+     "t_ready_ms": null
+    },
+    {
+     "t_first_ms": 207.37023901892826,
+     "t_main_ms": 211.19876799639314,
+     "t_done_ms": 224.661490006838,
+     "t_exit_ms": 235.40737901930697,
+     "guest_main_us": 10986,
+     "guest_counter_us": 53636,
+     "t_ready_ms": null
+    },
+    {
+     "t_first_ms": 202.25682901218534,
+     "t_main_ms": 206.06654402217828,
+     "t_done_ms": 219.49743301956914,
+     "t_exit_ms": 234.7956050070934,
+     "guest_main_us": 10842,
+     "guest_counter_us": 51446,
+     "t_ready_ms": null
+    },
+    {
+     "t_first_ms": 199.16448000003584,
+     "t_main_ms": 202.9571949969977,
+     "t_done_ms": 216.3188060221728,
+     "t_exit_ms": 227.14630601694807,
+     "guest_main_us": 10841,
+     "guest_counter_us": 53066,
+     "t_ready_ms": null
+    },
+    {
+     "t_first_ms": 204.88655200460926,
+     "t_main_ms": 208.76834000227973,
+     "t_done_ms": 222.34367299824953,
+     "t_exit_ms": 237.57504898821935,
+     "guest_main_us": 11642,
+     "guest_counter_us": 53996,
+     "t_ready_ms": null
+    },
+    {
+     "t_first_ms": 210.60097598819993,
+     "t_main_ms": 214.3998389947228,
+     "t_done_ms": 227.81663600471802,
+     "t_exit_ms": 243.21258498821408,
+     "guest_main_us": 11698,
+     "guest_counter_us": 52828,
+     "t_ready_ms": null
+    },
+    {
+     "t_first_ms": 200.91309800045565,
+     "t_main_ms": 204.770849988563,
+     "t_done_ms": 218.2432199770119,
+     "t_exit_ms": 228.0740589776542,
+     "guest_main_us": 11925,
+     "guest_counter_us": 52906,
+     "t_ready_ms": null
+    },
+    {
+     "t_first_ms": 200.48134098760784,
+     "t_main_ms": 204.3240369821433,
+     "t_done_ms": 217.89035099209286,
+     "t_exit_ms": 232.26636298932135,
+     "guest_main_us": 11841,
+     "guest_counter_us": 53121,
+     "t_ready_ms": null
+    },
+    {
+     "t_first_ms": 207.4600899941288,
+     "t_main_ms": 211.33441498386674,
+     "t_done_ms": 224.86128500895575,
+     "t_exit_ms": 235.20552800619043,
+     "guest_main_us": 11400,
+     "guest_counter_us": 53459,
+     "t_ready_ms": null
+    }
+   ],
+   "t_first_ms": {
+    "median": 203.58683899394237,
+    "min": 196.59377599600703,
+    "max": 210.60097598819993,
+    "q1": 201.26572500157636,
+    "q3": 206.61492900399026
+   },
+   "t_main_ms": {
+    "median": 207.43960898835212,
+    "min": 200.38826900417916,
+    "max": 214.3998389947228,
+    "q1": 205.09149550343864,
+    "q3": 210.4572914977325
+   },
+   "t_done_ms": {
+    "median": 222.34367299824953,
+    "min": 213.8071579975076,
+    "max": 227.81663600471802,
+    "q1": 218.53675448801368,
+    "q3": 223.98280950437766
+   },
+   "t_exit_ms": {
+    "median": 234.7350509953685,
+    "min": 227.14630601694807,
+    "max": 243.21258498821408,
+    "q1": 231.91958799725398,
+    "q3": 235.3064535127487
+   },
+   "guest_main_us": {
+    "median": 11400,
+    "min": 10837,
+    "max": 11925,
+    "q1": 10915.5,
+    "q3": 11744.5
+   },
+   "guest_counter_us": {
+    "median": 52906,
+    "min": 51446,
+    "max": 53996,
+    "q1": 52643.5,
+    "q3": 53484.5
+   }
+  },
+  "nographic": {
+   "what": "-nographic (M1's console) instead of -nodefaults -serial stdio",
+   "command": [
+    "qemu-system-aarch64",
+    "-machine",
+    "virt,gic-version=host",
+    "-accel",
+    "kvm",
+    "-cpu",
+    "host",
+    "-m",
+    "161M",
+    "-no-reboot",
+    "-nic",
+    "none",
+    "-kernel",
+    "$WASMBOX_WORK/out/product/wasmbox_qemu-arm64",
+    "-initrd",
+    "$TMP/rootfs.cpio",
+    "-drive",
+    "file=$TMP/in.img,if=none,id=in,format=raw,readonly=on",
+    "-device",
+    "virtio-blk-device,drive=in,discard=off,write-zeroes=off",
+    "-drive",
+    "file=$TMP/out.img,if=none,id=out,format=raw",
+    "-device",
+    "virtio-blk-device,drive=out,discard=off,write-zeroes=off",
+    "-append",
+    "wasmbox vfs.fstab=[ \"none:/:ramfs\" \"initrd0:/:extract\" \"none:/dev:devfs\" ] -- -B 1 -t da65f24f15efb6d4 -m 67108864 -o 1048576",
+    "-nographic"
+   ],
+   "runs": [
+    {
+     "t_first_ms": 276.37433700147085,
+     "t_main_ms": 280.4348280187696,
+     "t_done_ms": 298.13942802138627,
+     "t_exit_ms": 327.4142450245563,
+     "guest_main_us": 21437,
+     "guest_counter_us": 62205,
+     "t_ready_ms": null
+    },
+    {
+     "t_first_ms": 269.86917899921536,
+     "t_main_ms": 273.9524469943717,
+     "t_done_ms": 294.4677130144555,
+     "t_exit_ms": 326.174068992259,
+     "guest_main_us": 20290,
+     "guest_counter_us": 61905,
+     "t_ready_ms": null
+    },
+    {
+     "t_first_ms": 278.59852500841953,
+     "t_main_ms": 282.53636899171397,
+     "t_done_ms": 302.01590099022724,
+     "t_exit_ms": 332.60096798767336,
+     "guest_main_us": 21361,
+     "guest_counter_us": 64151,
+     "t_ready_ms": null
+    },
+    {
+     "t_first_ms": 277.4329970125109,
+     "t_main_ms": 281.5074319951236,
+     "t_done_ms": 297.0172140048817,
+     "t_exit_ms": 325.5885539983865,
+     "guest_main_us": 21119,
+     "guest_counter_us": 62707,
+     "t_ready_ms": null
+    },
+    {
+     "t_first_ms": 278.0921590165235,
+     "t_main_ms": 282.0397060131654,
+     "t_done_ms": 301.7397740040906,
+     "t_exit_ms": 324.1780080134049,
+     "guest_main_us": 21829,
+     "guest_counter_us": 70088,
+     "t_ready_ms": null
+    },
+    {
+     "t_first_ms": 277.44649699889123,
+     "t_main_ms": 281.34717399370857,
+     "t_done_ms": 300.0615449855104,
+     "t_exit_ms": 329.6076199912932,
+     "guest_main_us": 20325,
+     "guest_counter_us": 66511,
+     "t_ready_ms": null
+    },
+    {
+     "t_first_ms": 272.2870699944906,
+     "t_main_ms": 276.13120997557417,
+     "t_done_ms": 293.1890559848398,
+     "t_exit_ms": 321.6166929923929,
+     "guest_main_us": 21028,
+     "guest_counter_us": 64376,
+     "t_ready_ms": null
+    },
+    {
+     "t_first_ms": 273.4848950058222,
+     "t_main_ms": 277.26659100153483,
+     "t_done_ms": 296.62851299508475,
+     "t_exit_ms": 323.62308699521236,
+     "guest_main_us": 22377,
+     "guest_counter_us": 66120,
+     "t_ready_ms": null
+    },
+    {
+     "t_first_ms": 279.1486890055239,
+     "t_main_ms": 283.25225302251056,
+     "t_done_ms": 300.6873920094222,
+     "t_exit_ms": 329.33271300862543,
+     "guest_main_us": 21239,
+     "guest_counter_us": 63294,
+     "t_ready_ms": null
+    },
+    {
+     "t_first_ms": 273.5099319834262,
+     "t_main_ms": 277.2927949845325,
+     "t_done_ms": 299.3973279953934,
+     "t_exit_ms": 326.9897300051525,
+     "guest_main_us": 21481,
+     "guest_counter_us": 64843,
+     "t_ready_ms": null
+    },
+    {
+     "t_first_ms": 272.4243649863638,
+     "t_main_ms": 276.4450409740675,
+     "t_done_ms": 296.1560169933364,
+     "t_exit_ms": 328.0107599857729,
+     "guest_main_us": 20296,
+     "guest_counter_us": 61116,
+     "t_ready_ms": null
+    },
+    {
+     "t_first_ms": 273.75309698982164,
+     "t_main_ms": 277.67590299481526,
+     "t_done_ms": 298.0930400080979,
+     "t_exit_ms": 327.201303007314,
+     "guest_main_us": 21786,
+     "guest_counter_us": 63579,
+     "t_ready_ms": null
+    },
+    {
+     "t_first_ms": 273.95037302630953,
+     "t_main_ms": 277.8476050007157,
+     "t_done_ms": 296.938826009864,
+     "t_exit_ms": 323.805808002362,
+     "guest_main_us": 20744,
+     "guest_counter_us": 64106,
+     "t_ready_ms": null
+    },
+    {
+     "t_first_ms": 277.44927498861216,
+     "t_main_ms": 281.4133589854464,
+     "t_done_ms": 299.25317998277023,
+     "t_exit_ms": 327.2594509762712,
+     "guest_main_us": 20632,
+     "guest_counter_us": 64708,
+     "t_ready_ms": null
+    },
+    {
+     "t_first_ms": 275.12138299061917,
+     "t_main_ms": 278.98119000019506,
+     "t_done_ms": 296.7895299952943,
+     "t_exit_ms": 326.1682350130286,
+     "guest_main_us": 20998,
+     "guest_counter_us": 64692,
+     "t_ready_ms": null
+    }
+   ],
+   "t_first_ms": {
+    "median": 275.12138299061917,
+    "min": 269.86917899921536,
+    "max": 279.1486890055239,
+    "q1": 273.4974134946242,
+    "q3": 277.4478859937517
+   },
+   "t_main_ms": {
+    "median": 278.98119000019506,
+    "min": 273.9524469943717,
+    "max": 283.25225302251056,
+    "q1": 277.2796929930337,
+    "q3": 281.460395490285
+   },
+   "t_done_ms": {
+    "median": 298.0930400080979,
+    "min": 293.1890559848398,
+    "max": 302.01590099022724,
+    "q1": 296.7090214951895,
+    "q3": 299.7294364904519
+   },
+   "t_exit_ms": {
+    "median": 326.9897300051525,
+    "min": 321.6166929923929,
+    "max": 332.60096798767336,
+    "q1": 324.8832810058957,
+    "q3": 327.7125025051646
+   },
+   "guest_main_us": {
+    "median": 21119,
+    "min": 20290,
+    "max": 22377,
+    "q1": 20688.0,
+    "q3": 21459.0
+   },
+   "guest_counter_us": {
+    "median": 64151,
+    "min": 61116,
+    "max": 70088,
+    "q1": 63000.5,
+    "q3": 64775.5
+   }
+  },
+  "highmem-off": {
+   "what": "-machine ...,highmem=off",
+   "command": [
+    "qemu-system-aarch64",
+    "-machine",
+    "virt,gic-version=host,highmem=off",
+    "-accel",
+    "kvm",
+    "-cpu",
+    "host",
+    "-m",
+    "161M",
+    "-nodefaults",
+    "-display",
+    "none",
+    "-monitor",
+    "none",
+    "-serial",
+    "stdio",
+    "-no-reboot",
+    "-nic",
+    "none",
+    "-kernel",
+    "$WASMBOX_WORK/out/product/wasmbox_qemu-arm64",
+    "-initrd",
+    "$TMP/rootfs.cpio",
+    "-drive",
+    "file=$TMP/in.img,if=none,id=in,format=raw,readonly=on",
+    "-device",
+    "virtio-blk-device,drive=in,discard=off,write-zeroes=off",
+    "-drive",
+    "file=$TMP/out.img,if=none,id=out,format=raw",
+    "-device",
+    "virtio-blk-device,drive=out,discard=off,write-zeroes=off",
+    "-append",
+    "wasmbox vfs.fstab=[ \"none:/:ramfs\" \"initrd0:/:extract\" \"none:/dev:devfs\" ] -- -B 1 -t da65f24f15efb6d4 -m 67108864 -o 1048576"
+   ],
+   "runs": [
+    {
+     "t_first_ms": 216.71536000212654,
+     "t_main_ms": 220.7208140171133,
+     "t_done_ms": 241.7655760073103,
+     "t_exit_ms": 267.4895290110726,
+     "guest_main_us": 20735,
+     "guest_counter_us": 62571,
+     "t_ready_ms": null
+    },
+    {
+     "t_first_ms": 217.4032629991416,
+     "t_main_ms": 221.18725499603897,
+     "t_done_ms": 237.88325098576024,
+     "t_exit_ms": 267.8914709831588,
+     "guest_main_us": 21345,
+     "guest_counter_us": 63569,
+     "t_ready_ms": null
+    },
+    {
+     "t_first_ms": 212.87279299576767,
+     "t_main_ms": 216.95300602004863,
+     "t_done_ms": 233.6362240021117,
+     "t_exit_ms": 256.89680501818657,
+     "guest_main_us": 21331,
+     "guest_counter_us": 62787,
+     "t_ready_ms": null
+    },
+    {
+     "t_first_ms": 208.67026699124835,
+     "t_main_ms": 212.74833200732246,
+     "t_done_ms": 233.17613499239087,
+     "t_exit_ms": 261.7552909941878,
+     "guest_main_us": 20199,
+     "guest_counter_us": 63142,
+     "t_ready_ms": null
+    },
+    {
+     "t_first_ms": 214.52967100776732,
+     "t_main_ms": 218.33538499777205,
+     "t_done_ms": 243.83819100330584,
+     "t_exit_ms": 267.5918060122058,
+     "guest_main_us": 20348,
+     "guest_counter_us": 64117,
+     "t_ready_ms": null
+    },
+    {
+     "t_first_ms": 212.36294499249198,
+     "t_main_ms": 216.2143999885302,
+     "t_done_ms": 235.96320798969828,
+     "t_exit_ms": 266.6720899869688,
+     "guest_main_us": 21439,
+     "guest_counter_us": 65177,
+     "t_ready_ms": null
+    },
+    {
+     "t_first_ms": 204.9549400107935,
+     "t_main_ms": 208.9395610091742,
+     "t_done_ms": 230.40443201898597,
+     "t_exit_ms": 258.423165010754,
+     "guest_main_us": 21543,
+     "guest_counter_us": 61813,
+     "t_ready_ms": null
+    },
+    {
+     "t_first_ms": 222.32237600837834,
+     "t_main_ms": 226.12990599009208,
+     "t_done_ms": 245.38512498838827,
+     "t_exit_ms": 273.3485620119609,
+     "guest_main_us": 20315,
+     "guest_counter_us": 67050,
+     "t_ready_ms": null
+    },
+    {
+     "t_first_ms": 217.73113100789487,
+     "t_main_ms": 221.5079750167206,
+     "t_done_ms": 240.40219699963927,
+     "t_exit_ms": 264.1392190125771,
+     "guest_main_us": 20267,
+     "guest_counter_us": 65182,
+     "t_ready_ms": null
+    },
+    {
+     "t_first_ms": 215.1929999818094,
+     "t_main_ms": 219.01299199089408,
+     "t_done_ms": 237.99862098530866,
+     "t_exit_ms": 259.20943697565235,
+     "guest_main_us": 20798,
+     "guest_counter_us": 63695,
+     "t_ready_ms": null
+    },
+    {
+     "t_first_ms": 216.63761901436374,
+     "t_main_ms": 220.53238900844008,
+     "t_done_ms": 237.63171501923352,
+     "t_exit_ms": 264.47936400654726,
+     "guest_main_us": 21256,
+     "guest_counter_us": 64402,
+     "t_ready_ms": null
+    },
+    {
+     "t_first_ms": 213.10232899850234,
+     "t_main_ms": 216.99874600744806,
+     "t_done_ms": 235.54591499851085,
+     "t_exit_ms": 260.0565050088335,
+     "guest_main_us": 20236,
+     "guest_counter_us": 65190,
+     "t_ready_ms": null
+    },
+    {
+     "t_first_ms": 207.77627298957668,
+     "t_main_ms": 211.61728299921378,
+     "t_done_ms": 231.2521299754735,
+     "t_exit_ms": 266.145425994182,
+     "guest_main_us": 21057,
+     "guest_counter_us": 63039,
+     "t_ready_ms": null
+    },
+    {
+     "t_first_ms": 215.0741109799128,
+     "t_main_ms": 218.92464099801145,
+     "t_done_ms": 236.09944799682125,
+     "t_exit_ms": 267.666471976554,
+     "guest_main_us": 20411,
+     "guest_counter_us": 64157,
+     "t_ready_ms": null
+    },
+    {
+     "t_first_ms": 214.16804401087575,
+     "t_main_ms": 217.94688800582662,
+     "t_done_ms": 238.54622800718062,
+     "t_exit_ms": 263.9960520027671,
+     "guest_main_us": 21449,
+     "guest_counter_us": 65555,
+     "t_ready_ms": null
+    }
+   ],
+   "t_first_ms": {
+    "median": 214.52967100776732,
+    "min": 204.9549400107935,
+    "max": 222.32237600837834,
+    "q1": 212.61786899412982,
+    "q3": 216.67648950824514
+   },
+   "t_main_ms": {
+    "median": 218.33538499777205,
+    "min": 208.9395610091742,
+    "max": 226.12990599009208,
+    "q1": 216.58370300428942,
+    "q3": 220.6266015127767
+   },
+   "t_done_ms": {
+    "median": 237.63171501923352,
+    "min": 230.40443201898597,
+    "max": 245.38512498838827,
+    "q1": 234.59106950031128,
+    "q3": 239.47421250340994
+   },
+   "t_exit_ms": {
+    "median": 264.47936400654726,
+    "min": 256.89680501818657,
+    "max": 273.3485620119609,
+    "q1": 260.90589800151065,
+    "q3": 267.5406675116392
+   },
+   "guest_main_us": {
+    "median": 20798,
+    "min": 20199,
+    "max": 21543,
+    "q1": 20331.5,
+    "q3": 21338.0
+   },
+   "guest_counter_us": {
+    "median": 64117,
+    "min": 61813,
+    "max": 67050,
+    "q1": 63090.5,
+    "q3": 65179.5
+   }
+  },
+  "acpi-off": {
+   "what": "-machine ...,acpi=off",
+   "command": [
+    "qemu-system-aarch64",
+    "-machine",
+    "virt,gic-version=host,acpi=off",
+    "-accel",
+    "kvm",
+    "-cpu",
+    "host",
+    "-m",
+    "161M",
+    "-nodefaults",
+    "-display",
+    "none",
+    "-monitor",
+    "none",
+    "-serial",
+    "stdio",
+    "-no-reboot",
+    "-nic",
+    "none",
+    "-kernel",
+    "$WASMBOX_WORK/out/product/wasmbox_qemu-arm64",
+    "-initrd",
+    "$TMP/rootfs.cpio",
+    "-drive",
+    "file=$TMP/in.img,if=none,id=in,format=raw,readonly=on",
+    "-device",
+    "virtio-blk-device,drive=in,discard=off,write-zeroes=off",
+    "-drive",
+    "file=$TMP/out.img,if=none,id=out,format=raw",
+    "-device",
+    "virtio-blk-device,drive=out,discard=off,write-zeroes=off",
+    "-append",
+    "wasmbox vfs.fstab=[ \"none:/:ramfs\" \"initrd0:/:extract\" \"none:/dev:devfs\" ] -- -B 1 -t da65f24f15efb6d4 -m 67108864 -o 1048576"
+   ],
+   "runs": [
+    {
+     "t_first_ms": 211.94570700754412,
+     "t_main_ms": 215.86301401839592,
+     "t_done_ms": 235.30984300305136,
+     "t_exit_ms": 259.67213802505285,
+     "guest_main_us": 20357,
+     "guest_counter_us": 58629,
+     "t_ready_ms": null
+    },
+    {
+     "t_first_ms": 210.68193798419088,
+     "t_main_ms": 214.5086340024136,
+     "t_done_ms": 234.70929099130444,
+     "t_exit_ms": 257.84124300116673,
+     "guest_main_us": 20811,
+     "guest_counter_us": 56805,
+     "t_ready_ms": null
+    },
+    {
+     "t_first_ms": 210.25814401218668,
+     "t_main_ms": 214.1668210097123,
+     "t_done_ms": 231.11224098829553,
+     "t_exit_ms": 255.0999470113311,
+     "guest_main_us": 20337,
+     "guest_counter_us": 57236,
+     "t_ready_ms": null
+    },
+    {
+     "t_first_ms": 208.13695501419716,
+     "t_main_ms": 211.92304001306184,
+     "t_done_ms": 230.81909501343034,
+     "t_exit_ms": 254.8012080078479,
+     "guest_main_us": 20292,
+     "guest_counter_us": 60252,
+     "t_ready_ms": null
+    },
+    {
+     "t_first_ms": 214.93822301272303,
+     "t_main_ms": 218.76362300827168,
+     "t_done_ms": 235.6192290026229,
+     "t_exit_ms": 260.7303340046201,
+     "guest_main_us": 20212,
+     "guest_counter_us": 58677,
+     "t_ready_ms": null
+    },
+    {
+     "t_first_ms": 207.5751629890874,
+     "t_main_ms": 211.39237799798138,
+     "t_done_ms": 230.58113499428146,
+     "t_exit_ms": 251.38232499011792,
+     "guest_main_us": 20916,
+     "guest_counter_us": 59114,
+     "t_ready_ms": null
+    },
+    {
+     "t_first_ms": 205.84626801428385,
+     "t_main_ms": 209.78775899857283,
+     "t_done_ms": 229.30294001707807,
+     "t_exit_ms": 255.86379400920123,
+     "guest_main_us": 21524,
+     "guest_counter_us": 56611,
+     "t_ready_ms": null
+    },
+    {
+     "t_first_ms": 209.58068600157276,
+     "t_main_ms": 213.4033819893375,
+     "t_done_ms": 229.8159729980398,
+     "t_exit_ms": 253.09268300770782,
+     "guest_main_us": 20440,
+     "guest_counter_us": 58735,
+     "t_ready_ms": null
+    },
+    {
+     "t_first_ms": 215.35273900371976,
+     "t_main_ms": 219.33960099704564,
+     "t_done_ms": 238.87294801534154,
+     "t_exit_ms": 268.6992420058232,
+     "guest_main_us": 21943,
+     "guest_counter_us": 60118,
+     "t_ready_ms": null
+    },
+    {
+     "t_first_ms": 204.95010798913427,
+     "t_main_ms": 208.77398899756372,
+     "t_done_ms": 229.0119419922121,
+     "t_exit_ms": 258.45066498732194,
+     "guest_main_us": 20201,
+     "guest_counter_us": 56270,
+     "t_ready_ms": null
+    },
+    {
+     "t_first_ms": 208.96933900075965,
+     "t_main_ms": 212.88260800065473,
+     "t_done_ms": 233.11556098633446,
+     "t_exit_ms": 256.8663790007122,
+     "guest_main_us": 20963,
+     "guest_counter_us": 60436,
+     "t_ready_ms": null
+    },
+    {
+     "t_first_ms": 204.91799697629176,
+     "t_main_ms": 208.76880397554487,
+     "t_done_ms": 228.7462029780727,
+     "t_exit_ms": 251.55878698569722,
+     "guest_main_us": 21422,
+     "guest_counter_us": 56764,
+     "t_ready_ms": null
+    },
+    {
+     "t_first_ms": 212.39133400376886,
+     "t_main_ms": 216.25465899705887,
+     "t_done_ms": 237.41306900046766,
+     "t_exit_ms": 266.49183200788684,
+     "guest_main_us": 21272,
+     "guest_counter_us": 57041,
+     "t_ready_ms": null
+    },
+    {
+     "t_first_ms": 206.31767201120965,
+     "t_main_ms": 210.26520102168433,
+     "t_done_ms": 231.4418700116221,
+     "t_exit_ms": 258.8925510062836,
+     "guest_main_us": 21437,
+     "guest_counter_us": 57611,
+     "t_ready_ms": null
+    },
+    {
+     "t_first_ms": 217.00193101423793,
+     "t_main_ms": 220.97583001595922,
+     "t_done_ms": 237.11036701570265,
+     "t_exit_ms": 266.4322210184764,
+     "guest_main_us": 20565,
+     "guest_counter_us": 59574,
+     "t_ready_ms": null
+    }
+   ],
+   "t_first_ms": {
+    "median": 209.58068600157276,
+    "min": 204.91799697629176,
+    "max": 217.00193101423793,
+    "q1": 206.94641750014853,
+    "q3": 212.1685205056565
+   },
+   "t_main_ms": {
+    "median": 213.4033819893375,
+    "min": 208.76880397554487,
+    "max": 220.97583001595922,
+    "q1": 210.82878950983286,
+    "q3": 216.0588365077274
+   },
+   "t_done_ms": {
+    "median": 231.4418700116221,
+    "min": 228.7462029780727,
+    "max": 238.87294801534154,
+    "q1": 230.19855399616063,
+    "q3": 235.46453600283712
+   },
+   "t_exit_ms": {
+    "median": 257.84124300116673,
+    "min": 251.38232499011792,
+    "max": 268.6992420058232,
+    "q1": 254.9505775095895,
+    "q3": 260.20123601483647
+   },
+   "guest_main_us": {
+    "median": 20811,
+    "min": 20201,
+    "max": 21943,
+    "q1": 20347.0,
+    "q3": 21347.0
+   },
+   "guest_counter_us": {
+    "median": 58629,
+    "min": 56270,
+    "max": 60436,
+    "q1": 56923.0,
+    "q3": 59344.0
+   }
+  },
+  "no-user-config": {
+   "what": "-no-user-config",
+   "command": [
+    "qemu-system-aarch64",
+    "-no-user-config",
+    "-machine",
+    "virt,gic-version=host",
+    "-accel",
+    "kvm",
+    "-cpu",
+    "host",
+    "-m",
+    "161M",
+    "-nodefaults",
+    "-display",
+    "none",
+    "-monitor",
+    "none",
+    "-serial",
+    "stdio",
+    "-no-reboot",
+    "-nic",
+    "none",
+    "-kernel",
+    "$WASMBOX_WORK/out/product/wasmbox_qemu-arm64",
+    "-initrd",
+    "$TMP/rootfs.cpio",
+    "-drive",
+    "file=$TMP/in.img,if=none,id=in,format=raw,readonly=on",
+    "-device",
+    "virtio-blk-device,drive=in,discard=off,write-zeroes=off",
+    "-drive",
+    "file=$TMP/out.img,if=none,id=out,format=raw",
+    "-device",
+    "virtio-blk-device,drive=out,discard=off,write-zeroes=off",
+    "-append",
+    "wasmbox vfs.fstab=[ \"none:/:ramfs\" \"initrd0:/:extract\" \"none:/dev:devfs\" ] -- -B 1 -t da65f24f15efb6d4 -m 67108864 -o 1048576"
+   ],
+   "runs": [
+    {
+     "t_first_ms": 222.6737439923454,
+     "t_main_ms": 227.28254599496722,
+     "t_done_ms": 245.14908899436705,
+     "t_exit_ms": 267.5166199915111,
+     "guest_main_us": 22619,
+     "guest_counter_us": 64704,
+     "t_ready_ms": null
+    },
+    {
+     "t_first_ms": 224.52082400559448,
+     "t_main_ms": 228.35974200279452,
+     "t_done_ms": 245.77949300874025,
+     "t_exit_ms": 268.90696299960837,
+     "guest_main_us": 21241,
+     "guest_counter_us": 66680,
+     "t_ready_ms": null
+    },
+    {
+     "t_first_ms": 218.3687550132163,
+     "t_main_ms": 222.1658400085289,
+     "t_done_ms": 241.46639302489348,
+     "t_exit_ms": 272.08225600770675,
+     "guest_main_us": 21818,
+     "guest_counter_us": 63500,
+     "t_ready_ms": null
+    },
+    {
+     "t_first_ms": 213.53752998402342,
+     "t_main_ms": 217.45444697444327,
+     "t_done_ms": 238.64802398020402,
+     "t_exit_ms": 261.95762198767625,
+     "guest_main_us": 21542,
+     "guest_counter_us": 63482,
+     "t_ready_ms": null
+    },
+    {
+     "t_first_ms": 219.30389699991792,
+     "t_main_ms": 223.11213001376018,
+     "t_done_ms": 239.71020101453178,
+     "t_exit_ms": 260.56818701908924,
+     "guest_main_us": 20830,
+     "guest_counter_us": 62820,
+     "t_ready_ms": null
+    },
+    {
+     "t_first_ms": 217.40481798769906,
+     "t_main_ms": 221.31247600191273,
+     "t_done_ms": 238.09774999972433,
+     "t_exit_ms": 259.8572660062928,
+     "guest_main_us": 21373,
+     "guest_counter_us": 63151,
+     "t_ready_ms": null
+    },
+    {
+     "t_first_ms": 217.8505370102357,
+     "t_main_ms": 221.8744170095306,
+     "t_done_ms": 245.11529400479048,
+     "t_exit_ms": 268.28365301480517,
+     "guest_main_us": 21261,
+     "guest_counter_us": 62153,
+     "t_ready_ms": null
+    },
+    {
+     "t_first_ms": 218.9811950083822,
+     "t_main_ms": 222.7787059964612,
+     "t_done_ms": 241.19533898192458,
+     "t_exit_ms": 267.80461898306385,
+     "guest_main_us": 20248,
+     "guest_counter_us": 64925,
+     "t_ready_ms": null
+    },
+    {
+     "t_first_ms": 218.3859029901214,
+     "t_main_ms": 222.24935799022205,
+     "t_done_ms": 241.4810589980334,
+     "t_exit_ms": 268.8532409956679,
+     "guest_main_us": 20694,
+     "guest_counter_us": 64982,
+     "t_ready_ms": null
+    },
+    {
+     "t_first_ms": 216.62352699786425,
+     "t_main_ms": 220.75403499184176,
+     "t_done_ms": 237.7898809791077,
+     "t_exit_ms": 257.63844800530933,
+     "guest_main_us": 21372,
+     "guest_counter_us": 62921,
+     "t_ready_ms": null
+    },
+    {
+     "t_first_ms": 209.6014829876367,
+     "t_main_ms": 213.69052899535745,
+     "t_done_ms": 234.86240100464784,
+     "t_exit_ms": 259.43502798327245,
+     "guest_main_us": 20782,
+     "guest_counter_us": 63628,
+     "t_ready_ms": null
+    },
+    {
+     "t_first_ms": 221.5709370211698,
+     "t_main_ms": 225.3949849982746,
+     "t_done_ms": 243.0951590067707,
+     "t_exit_ms": 273.8214290002361,
+     "guest_main_us": 21400,
+     "guest_counter_us": 63016,
+     "t_ready_ms": null
+    },
+    {
+     "t_first_ms": 212.42594500654377,
+     "t_main_ms": 216.2118630076293,
+     "t_done_ms": 236.21829898911528,
+     "t_exit_ms": 261.556772980839,
+     "guest_main_us": 21209,
+     "guest_counter_us": 66588,
+     "t_ready_ms": null
+    },
+    {
+     "t_first_ms": 219.13921399391256,
+     "t_main_ms": 223.0405019945465,
+     "t_done_ms": 242.48307198286057,
+     "t_exit_ms": 267.70599000155926,
+     "guest_main_us": 21010,
+     "guest_counter_us": 67209,
+     "t_ready_ms": null
+    },
+    {
+     "t_first_ms": 209.8746849806048,
+     "t_main_ms": 213.76380597939715,
+     "t_done_ms": 230.95190999447368,
+     "t_exit_ms": 253.43532898114063,
+     "guest_main_us": 20845,
+     "guest_counter_us": 63889,
+     "t_ready_ms": null
+    }
+   ],
+   "t_first_ms": {
+    "median": 218.3687550132163,
+    "min": 209.6014829876367,
+    "max": 224.52082400559448,
+    "q1": 215.08052849094383,
+    "q3": 219.22155549691524
+   },
+   "t_main_ms": {
+    "median": 222.1658400085289,
+    "min": 213.69052899535745,
+    "max": 228.35974200279452,
+    "q1": 219.10424098314252,
+    "q3": 223.07631600415334
+   },
+   "t_done_ms": {
+    "median": 241.19533898192458,
+    "min": 230.95190999447368,
+    "max": 245.77949300874025,
+    "q1": 237.943815489416,
+    "q3": 242.78911549481563
+   },
+   "t_exit_ms": {
+    "median": 267.5166199915111,
+    "min": 253.43532898114063,
+    "max": 273.8214290002361,
+    "q1": 260.212726512691,
+    "q3": 268.5684470052365
+   },
+   "guest_main_us": {
+    "median": 21241,
+    "min": 20248,
+    "max": 22619,
+    "q1": 20837.5,
+    "q3": 21386.5
+   },
+   "guest_counter_us": {
+    "median": 63628,
+    "min": 62153,
+    "max": 67209,
+    "q1": 63083.5,
+    "q3": 64953.5
+   }
+  },
+  "image-16M": {
+   "what": "the same kernel Image padded with zeros to 16 MiB: QEMU reads and copies the whole file; a larger kernel's own costs (bss, text) aren't in it",
+   "command": [
+    "qemu-system-aarch64",
+    "-machine",
+    "virt,gic-version=host",
+    "-accel",
+    "kvm",
+    "-cpu",
+    "host",
+    "-m",
+    "161M",
+    "-nodefaults",
+    "-display",
+    "none",
+    "-monitor",
+    "none",
+    "-serial",
+    "stdio",
+    "-no-reboot",
+    "-nic",
+    "none",
+    "-kernel",
+    "$TMP/img16m/wasmbox_qemu-arm64",
+    "-initrd",
+    "$TMP/rootfs.cpio",
+    "-drive",
+    "file=$TMP/in.img,if=none,id=in,format=raw,readonly=on",
+    "-device",
+    "virtio-blk-device,drive=in,discard=off,write-zeroes=off",
+    "-drive",
+    "file=$TMP/out.img,if=none,id=out,format=raw",
+    "-device",
+    "virtio-blk-device,drive=out,discard=off,write-zeroes=off",
+    "-append",
+    "wasmbox vfs.fstab=[ \"none:/:ramfs\" \"initrd0:/:extract\" \"none:/dev:devfs\" ] -- -B 1 -t da65f24f15efb6d4 -m 67108864 -o 1048576"
+   ],
+   "runs": [
+    {
+     "t_first_ms": 349.70099898055196,
+     "t_main_ms": 353.51480697863735,
+     "t_done_ms": 373.274206998758,
+     "t_exit_ms": 404.8269529885147,
+     "guest_main_us": 21835,
+     "guest_counter_us": 77472,
+     "t_ready_ms": null
+    },
+    {
+     "t_first_ms": 349.10746599780396,
+     "t_main_ms": 353.11282699694857,
+     "t_done_ms": 372.11154800024815,
+     "t_exit_ms": 400.46229798463173,
+     "guest_main_us": 21068,
+     "guest_counter_us": 75227,
+     "t_ready_ms": null
+    },
+    {
+     "t_first_ms": 354.5235219935421,
+     "t_main_ms": 358.6523449921515,
+     "t_done_ms": 379.258184984792,
+     "t_exit_ms": 405.8947979938239,
+     "guest_main_us": 20771,
+     "guest_counter_us": 73710,
+     "t_ready_ms": null
+    },
+    {
+     "t_first_ms": 351.79026299738325,
+     "t_main_ms": 355.82164299557917,
+     "t_done_ms": 372.1319749893155,
+     "t_exit_ms": 396.3835859904066,
+     "guest_main_us": 20275,
+     "guest_counter_us": 72305,
+     "t_ready_ms": null
+    },
+    {
+     "t_first_ms": 358.48840200924315,
+     "t_main_ms": 362.3139680130407,
+     "t_done_ms": 381.79579700226896,
+     "t_exit_ms": 411.4781850075815,
+     "guest_main_us": 22161,
+     "guest_counter_us": 77107,
+     "t_ready_ms": null
+    },
+    {
+     "t_first_ms": 356.73800701624714,
+     "t_main_ms": 360.67034999723546,
+     "t_done_ms": 380.794008000521,
+     "t_exit_ms": 403.21600102470256,
+     "guest_main_us": 21212,
+     "guest_counter_us": 74497,
+     "t_ready_ms": null
+    },
+    {
+     "t_first_ms": 354.75022401078604,
+     "t_main_ms": 358.5937159950845,
+     "t_done_ms": 378.7677439977415,
+     "t_exit_ms": 411.5349260100629,
+     "guest_main_us": 22502,
+     "guest_counter_us": 77483,
+     "t_ready_ms": null
+    },
+    {
+     "t_first_ms": 355.61419901205227,
+     "t_main_ms": 359.47669099550694,
+     "t_done_ms": 379.19664799119346,
+     "t_exit_ms": 412.3051789938472,
+     "guest_main_us": 23610,
+     "guest_counter_us": 80660,
+     "t_ready_ms": null
+    },
+    {
+     "t_first_ms": 357.1138740226161,
+     "t_main_ms": 361.31936401943676,
+     "t_done_ms": 380.67752702045254,
+     "t_exit_ms": 405.37820901954547,
+     "guest_main_us": 20542,
+     "guest_counter_us": 74226,
+     "t_ready_ms": null
+    },
+    {
+     "t_first_ms": 341.2936679960694,
+     "t_main_ms": 345.37743698456325,
+     "t_done_ms": 364.84220999409445,
+     "t_exit_ms": 398.6263480037451,
+     "guest_main_us": 20896,
+     "guest_counter_us": 73645,
+     "t_ready_ms": null
+    },
+    {
+     "t_first_ms": 350.86978698382154,
+     "t_main_ms": 354.9750550009776,
+     "t_done_ms": 374.06955400365405,
+     "t_exit_ms": 401.2103479763027,
+     "guest_main_us": 20320,
+     "guest_counter_us": 72461,
+     "t_ready_ms": null
+    },
+    {
+     "t_first_ms": 355.0554440007545,
+     "t_main_ms": 359.04252700856887,
+     "t_done_ms": 380.186604015762,
+     "t_exit_ms": 403.6088499997277,
+     "guest_main_us": 22081,
+     "guest_counter_us": 77511,
+     "t_ready_ms": null
+    },
+    {
+     "t_first_ms": 348.7705980078317,
+     "t_main_ms": 352.69744199467823,
+     "t_done_ms": 368.23437199927866,
+     "t_exit_ms": 389.85994501854293,
+     "guest_main_us": 20597,
+     "guest_counter_us": 74145,
+     "t_ready_ms": null
+    },
+    {
+     "t_first_ms": 361.6573059989605,
+     "t_main_ms": 365.5092240078375,
+     "t_done_ms": 380.7929150061682,
+     "t_exit_ms": 407.0875860052183,
+     "guest_main_us": 22051,
+     "guest_counter_us": 80575,
+     "t_ready_ms": null
+    },
+    {
+     "t_first_ms": 349.064559006365,
+     "t_main_ms": 353.0952720029745,
+     "t_done_ms": 372.2713259921875,
+     "t_exit_ms": 395.45387000543997,
+     "guest_main_us": 20549,
+     "guest_counter_us": 73942,
+     "t_ready_ms": null
+    }
+   ],
+   "t_first_ms": {
+    "median": 354.5235219935421,
+    "min": 341.2936679960694,
+    "max": 361.6573059989605,
+    "q1": 349.40423248917796,
+    "q3": 356.1761030141497
+   },
+   "t_main_ms": {
+    "median": 358.5937159950845,
+    "min": 345.37743698456325,
+    "max": 365.5092240078375,
+    "q1": 353.31381698779296,
+    "q3": 360.0735204963712
+   },
+   "t_done_ms": {
+    "median": 378.7677439977415,
+    "min": 364.84220999409445,
+    "max": 381.79579700226896,
+    "q1": 372.2016504907515,
+    "q3": 380.43206551810727
+   },
+   "t_exit_ms": {
+    "median": 403.6088499997277,
+    "min": 389.85994501854293,
+    "max": 412.3051789938472,
+    "q1": 399.5443229941884,
+    "q3": 406.4911919995211
+   },
+   "guest_main_us": {
+    "median": 21068,
+    "min": 20275,
+    "max": 23610,
+    "q1": 20573.0,
+    "q3": 22066.0
+   },
+   "guest_counter_us": {
+    "median": 74497,
+    "min": 72305,
+    "max": 80660,
+    "q1": 73826.0,
+    "q3": 77477.5
+   }
+  },
+  "paused": {
+   "what": "ADR 0006: a paused, pre-built QEMU; the run writes its input, then cont",
+   "command": [
+    "qemu-system-aarch64",
+    "-machine",
+    "virt,gic-version=host",
+    "-accel",
+    "kvm",
+    "-cpu",
+    "host",
+    "-m",
+    "161M",
+    "-nodefaults",
+    "-display",
+    "none",
+    "-monitor",
+    "none",
+    "-serial",
+    "stdio",
+    "-no-reboot",
+    "-nic",
+    "none",
+    "-kernel",
+    "$WASMBOX_WORK/out/product/wasmbox_qemu-arm64",
+    "-initrd",
+    "$TMP/rootfs.cpio",
+    "-drive",
+    "file=$TMP/slot/in.img,if=none,id=in,format=raw,readonly=on",
+    "-device",
+    "virtio-blk-device,drive=in,discard=off,write-zeroes=off",
+    "-drive",
+    "file=$TMP/slot/out.img,if=none,id=out,format=raw",
+    "-device",
+    "virtio-blk-device,drive=out,discard=off,write-zeroes=off",
+    "-append",
+    "wasmbox vfs.fstab=[ \"none:/:ramfs\" \"initrd0:/:extract\" \"none:/dev:devfs\" ] -- -B 1 -t da65f24f15efb6d4 -m 67108864 -o 1048576",
+    "-S",
+    "-qmp",
+    "unix:$TMP/slot/qmp.sock,server=on,wait=off"
+   ],
+   "runs": [
+    {
+     "t_first_ms": 38.47893900820054,
+     "t_main_ms": 42.33732001739554,
+     "t_done_ms": 65.91962001402862,
+     "t_exit_ms": 88.19611501530744,
+     "guest_main_us": 21574,
+     "guest_counter_us": 68330,
+     "t_ready_ms": 190.67666798946448
+    },
+    {
+     "t_first_ms": 38.23019997798838,
+     "t_main_ms": 42.04582198872231,
+     "t_done_ms": 58.81724299979396,
+     "t_exit_ms": 79.59459998528473,
+     "guest_main_us": 21997,
+     "guest_counter_us": 67750,
+     "t_ready_ms": 183.466385002248
+    },
+    {
+     "t_first_ms": 38.24532899307087,
+     "t_main_ms": 42.08028397988528,
+     "t_done_ms": 58.603596000466496,
+     "t_exit_ms": 88.14561498002149,
+     "guest_main_us": 20309,
+     "guest_counter_us": 67524,
+     "t_ready_ms": 182.4274290120229
+    },
+    {
+     "t_first_ms": 44.07051100861281,
+     "t_main_ms": 48.17727900808677,
+     "t_done_ms": 65.2344390109647,
+     "t_exit_ms": 92.70397198270075,
+     "guest_main_us": 20661,
+     "guest_counter_us": 72721,
+     "t_ready_ms": 182.72000100114383
+    },
+    {
+     "t_first_ms": 36.923728010151535,
+     "t_main_ms": 40.745072008576244,
+     "t_done_ms": 60.59497201931663,
+     "t_exit_ms": 85.04695200826973,
+     "guest_main_us": 21075,
+     "guest_counter_us": 66621,
+     "t_ready_ms": 184.93950500851497
+    },
+    {
+     "t_first_ms": 42.664168984629214,
+     "t_main_ms": 46.743769984459504,
+     "t_done_ms": 64.79449800099246,
+     "t_exit_ms": 88.39853899553418,
+     "guest_main_us": 21073,
+     "guest_counter_us": 72120,
+     "t_ready_ms": 182.27806000504643
+    },
+    {
+     "t_first_ms": 39.506912988144904,
+     "t_main_ms": 43.37184998439625,
+     "t_done_ms": 62.26596000487916,
+     "t_exit_ms": 84.41949301050045,
+     "guest_main_us": 21020,
+     "guest_counter_us": 69872,
+     "t_ready_ms": 180.94171700067818
+    },
+    {
+     "t_first_ms": 39.11267500370741,
+     "t_main_ms": 42.958630016073585,
+     "t_done_ms": 59.49707102263346,
+     "t_exit_ms": 84.01058800518513,
+     "guest_main_us": 22579,
+     "guest_counter_us": 68791,
+     "t_ready_ms": 182.54879899905063
+    },
+    {
+     "t_first_ms": 44.745655002770945,
+     "t_main_ms": 48.643849993823096,
+     "t_done_ms": 65.06494100904092,
+     "t_exit_ms": 94.40160900703631,
+     "guest_main_us": 20672,
+     "guest_counter_us": 74357,
+     "t_ready_ms": 179.43909799214453
+    },
+    {
+     "t_first_ms": 38.78541800077073,
+     "t_main_ms": 42.652984004234895,
+     "t_done_ms": 65.94397200387903,
+     "t_exit_ms": 91.50216600392014,
+     "guest_main_us": 20877,
+     "guest_counter_us": 68744,
+     "t_ready_ms": 185.2741500188131
+    },
+    {
+     "t_first_ms": 39.08258298179135,
+     "t_main_ms": 42.943000997183844,
+     "t_done_ms": 62.79908597934991,
+     "t_exit_ms": 95.47580598155037,
+     "guest_main_us": 22899,
+     "guest_counter_us": 69446,
+     "t_ready_ms": 184.60393202258274
+    },
+    {
+     "t_first_ms": 38.34617999382317,
+     "t_main_ms": 42.23218999686651,
+     "t_done_ms": 62.73806799435988,
+     "t_exit_ms": 87.11608499288559,
+     "guest_main_us": 21859,
+     "guest_counter_us": 68227,
+     "t_ready_ms": 181.97576599777676
+    },
+    {
+     "t_first_ms": 37.14826301438734,
+     "t_main_ms": 41.032588022062555,
+     "t_done_ms": 61.00437699933536,
+     "t_exit_ms": 85.56811499875039,
+     "guest_main_us": 21636,
+     "guest_counter_us": 66781,
+     "t_ready_ms": 183.221590006724
+    },
+    {
+     "t_first_ms": 44.88219099584967,
+     "t_main_ms": 48.71657199691981,
+     "t_done_ms": 67.30859199888073,
+     "t_exit_ms": 91.22309400117956,
+     "guest_main_us": 21413,
+     "guest_counter_us": 75032,
+     "t_ready_ms": 182.56415100768209
+    },
+    {
+     "t_first_ms": 45.63629699987359,
+     "t_main_ms": 49.5235109992791,
+     "t_done_ms": 68.36462201317772,
+     "t_exit_ms": 90.30826701200567,
+     "guest_main_us": 21717,
+     "guest_counter_us": 75548,
+     "t_ready_ms": 184.7448389744386
+    }
+   ],
+   "t_first_ms": {
+    "median": 39.08258298179135,
+    "min": 36.923728010151535,
+    "max": 45.63629699987359,
+    "q1": 38.29575449344702,
+    "q3": 43.36733999662101
+   },
+   "t_main_ms": {
+    "median": 42.943000997183844,
+    "min": 40.745072008576244,
+    "max": 49.5235109992791,
+    "q1": 42.156236988375895,
+    "q3": 47.46052449627314
+   },
+   "t_done_ms": {
+    "median": 62.79908597934991,
+    "min": 58.603596000466496,
+    "max": 68.36462201317772,
+    "q1": 60.799674509325996,
+    "q3": 65.57702951249667
+   },
+   "t_exit_ms": {
+    "median": 88.19611501530744,
+    "min": 79.59459998528473,
+    "max": 95.47580598155037,
+    "q1": 85.30753350351006,
+    "q3": 91.36263000254985
+   },
+   "guest_main_us": {
+    "median": 21413,
+    "min": 20309,
+    "max": 22899,
+    "q1": 20948.5,
+    "q3": 21788.0
+   },
+   "guest_counter_us": {
+    "median": 68791,
+    "min": 66621,
+    "max": 75548,
+    "q1": 67988.5,
+    "q3": 72420.5
+   },
+   "t_ready_ms": {
+    "median": 182.72000100114383,
+    "min": 179.43909799214453,
+    "max": 190.67666798946448,
+    "q1": 182.35274450853467,
+    "q3": 184.67438549851067
+   }
+  }
+ },
+ "cli": {
+  "thp": "host",
+  "pool_size": 2,
+  "pool_cgroup": true,
+  "pool_limits": {
+   "guest_ram_mib": 256,
+   "in_size": 67108864,
+   "memory": 67108864,
+   "out_cap": 1048576,
+   "out_size": 1049088,
+   "tree_cap": 0
+  },
+  "pooled_fallbacks": 0,
+  "cli_bytecode_cached": true,
+  "cold": {
+   "runs": [
+    {
+     "t_cli_ms": 429.32,
+     "seconds": 0.263,
+     "path": "cold",
+     "guest_ram_mib": 161,
+     "slot_cgroup": null,
+     "qemu_peak_rss_kib": 70728,
+     "steps_ms": {
+      "python_start": 68.91,
+      "imported": 149.38,
+      "parsed": 155.96,
+      "cold_input": 159.96,
+      "cold_spawn": 160.99,
+      "cold_spawned": 163.82,
+      "cold_reaped": 424.39,
+      "cold_finished": 424.93,
+      "output": 426.05,
+      "exit": 429.32
+     }
+    },
+    {
+     "t_cli_ms": 427.14,
+     "seconds": 0.26,
+     "path": "cold",
+     "guest_ram_mib": 161,
+     "slot_cgroup": null,
+     "qemu_peak_rss_kib": 70724,
+     "steps_ms": {
+      "python_start": 70.17,
+      "imported": 151.59,
+      "parsed": 158.17,
+      "cold_input": 162.3,
+      "cold_spawn": 163.39,
+      "cold_spawned": 166.19,
+      "cold_reaped": 422.91,
+      "cold_finished": 423.38,
+      "output": 424.31,
+      "exit": 427.14
+     }
+    },
+    {
+     "t_cli_ms": 444.83,
+     "seconds": 0.279,
+     "path": "cold",
+     "guest_ram_mib": 161,
+     "slot_cgroup": null,
+     "qemu_peak_rss_kib": 70704,
+     "steps_ms": {
+      "python_start": 69.43,
+      "imported": 149.69,
+      "parsed": 156.16,
+      "cold_input": 160.13,
+      "cold_spawn": 161.23,
+      "cold_spawned": 164.09,
+      "cold_reaped": 439.89,
+      "cold_finished": 440.38,
+      "output": 441.5,
+      "exit": 444.83
+     }
+    },
+    {
+     "t_cli_ms": 431.49,
+     "seconds": 0.266,
+     "path": "cold",
+     "guest_ram_mib": 161,
+     "slot_cgroup": null,
+     "qemu_peak_rss_kib": 70776,
+     "steps_ms": {
+      "python_start": 68.71,
+      "imported": 149.28,
+      "parsed": 155.76,
+      "cold_input": 159.8,
+      "cold_spawn": 160.81,
+      "cold_spawned": 163.69,
+      "cold_reaped": 426.79,
+      "cold_finished": 427.32,
+      "output": 428.35,
+      "exit": 431.49
+     }
+    },
+    {
+     "t_cli_ms": 425.01,
+     "seconds": 0.257,
+     "path": "cold",
+     "guest_ram_mib": 161,
+     "slot_cgroup": null,
+     "qemu_peak_rss_kib": 70724,
+     "steps_ms": {
+      "python_start": 69.19,
+      "imported": 150.2,
+      "parsed": 156.83,
+      "cold_input": 160.9,
+      "cold_spawn": 161.92,
+      "cold_spawned": 164.73,
+      "cold_reaped": 419.37,
+      "cold_finished": 419.94,
+      "output": 421.17,
+      "exit": 425.01
+     }
+    },
+    {
+     "t_cli_ms": 429.07,
+     "seconds": 0.261,
+     "path": "cold",
+     "guest_ram_mib": 161,
+     "slot_cgroup": null,
+     "qemu_peak_rss_kib": 70732,
+     "steps_ms": {
+      "python_start": 69.59,
+      "imported": 150.4,
+      "parsed": 156.93,
+      "cold_input": 160.93,
+      "cold_spawn": 161.93,
+      "cold_spawned": 164.77,
+      "cold_reaped": 423.41,
+      "cold_finished": 423.97,
+      "output": 425.36,
+      "exit": 429.07
+     }
+    },
+    {
+     "t_cli_ms": 420.49,
+     "seconds": 0.254,
+     "path": "cold",
+     "guest_ram_mib": 161,
+     "slot_cgroup": null,
+     "qemu_peak_rss_kib": 70804,
+     "steps_ms": {
+      "python_start": 68.45,
+      "imported": 149.49,
+      "parsed": 155.95,
+      "cold_input": 160.09,
+      "cold_spawn": 161.11,
+      "cold_spawned": 163.95,
+      "cold_reaped": 415.28,
+      "cold_finished": 415.83,
+      "output": 416.93,
+      "exit": 420.49
+     }
+    },
+    {
+     "t_cli_ms": 433.27,
+     "seconds": 0.265,
+     "path": "cold",
+     "guest_ram_mib": 161,
+     "slot_cgroup": null,
+     "qemu_peak_rss_kib": 70544,
+     "steps_ms": {
+      "python_start": 70.15,
+      "imported": 151.4,
+      "parsed": 157.96,
+      "cold_input": 162.03,
+      "cold_spawn": 163.08,
+      "cold_spawned": 165.88,
+      "cold_reaped": 428.01,
+      "cold_finished": 428.63,
+      "output": 429.93,
+      "exit": 433.27
+     }
+    },
+    {
+     "t_cli_ms": 432.4,
+     "seconds": 0.266,
+     "path": "cold",
+     "guest_ram_mib": 161,
+     "slot_cgroup": null,
+     "qemu_peak_rss_kib": 70676,
+     "steps_ms": {
+      "python_start": 68.07,
+      "imported": 149.15,
+      "parsed": 155.63,
+      "cold_input": 159.76,
+      "cold_spawn": 160.78,
+      "cold_spawned": 163.59,
+      "cold_reaped": 427.07,
+      "cold_finished": 427.65,
+      "output": 428.82,
+      "exit": 432.4
+     }
+    },
+    {
+     "t_cli_ms": 430.11,
+     "seconds": 0.263,
+     "path": "cold",
+     "guest_ram_mib": 161,
+     "slot_cgroup": null,
+     "qemu_peak_rss_kib": 70696,
+     "steps_ms": {
+      "python_start": 69.36,
+      "imported": 150.8,
+      "parsed": 157.28,
+      "cold_input": 161.33,
+      "cold_spawn": 162.43,
+      "cold_spawned": 165.26,
+      "cold_reaped": 425.76,
+      "cold_finished": 426.39,
+      "output": 427.36,
+      "exit": 430.11
+     }
+    },
+    {
+     "t_cli_ms": 441.1,
+     "seconds": 0.274,
+     "path": "cold",
+     "guest_ram_mib": 161,
+     "slot_cgroup": null,
+     "qemu_peak_rss_kib": 70768,
+     "steps_ms": {
+      "python_start": 69.2,
+      "imported": 150.55,
+      "parsed": 157.12,
+      "cold_input": 161.15,
+      "cold_spawn": 162.16,
+      "cold_spawned": 165.0,
+      "cold_reaped": 436.0,
+      "cold_finished": 436.56,
+      "output": 437.71,
+      "exit": 441.1
+     }
+    },
+    {
+     "t_cli_ms": 429.93,
+     "seconds": 0.263,
+     "path": "cold",
+     "guest_ram_mib": 161,
+     "slot_cgroup": null,
+     "qemu_peak_rss_kib": 70664,
+     "steps_ms": {
+      "python_start": 69.3,
+      "imported": 150.05,
+      "parsed": 156.58,
+      "cold_input": 160.6,
+      "cold_spawn": 161.63,
+      "cold_spawned": 164.44,
+      "cold_reaped": 425.07,
+      "cold_finished": 425.63,
+      "output": 426.73,
+      "exit": 429.93
+     }
+    },
+    {
+     "t_cli_ms": 429.61,
+     "seconds": 0.261,
+     "path": "cold",
+     "guest_ram_mib": 161,
+     "slot_cgroup": null,
+     "qemu_peak_rss_kib": 70572,
+     "steps_ms": {
+      "python_start": 70.24,
+      "imported": 151.46,
+      "parsed": 158.19,
+      "cold_input": 162.21,
+      "cold_spawn": 163.23,
+      "cold_spawned": 166.08,
+      "cold_reaped": 424.65,
+      "cold_finished": 425.19,
+      "output": 426.4,
+      "exit": 429.61
+     }
+    },
+    {
+     "t_cli_ms": 428.81,
+     "seconds": 0.261,
+     "path": "cold",
+     "guest_ram_mib": 161,
+     "slot_cgroup": null,
+     "qemu_peak_rss_kib": 70468,
+     "steps_ms": {
+      "python_start": 69.37,
+      "imported": 151.07,
+      "parsed": 157.59,
+      "cold_input": 161.7,
+      "cold_spawn": 162.72,
+      "cold_spawned": 165.58,
+      "cold_reaped": 424.02,
+      "cold_finished": 424.73,
+      "output": 425.85,
+      "exit": 428.81
+     }
+    },
+    {
+     "t_cli_ms": 428.19,
+     "seconds": 0.262,
+     "path": "cold",
+     "guest_ram_mib": 161,
+     "slot_cgroup": null,
+     "qemu_peak_rss_kib": 70728,
+     "steps_ms": {
+      "python_start": 68.75,
+      "imported": 149.29,
+      "parsed": 155.81,
+      "cold_input": 159.87,
+      "cold_spawn": 160.9,
+      "cold_spawned": 163.69,
+      "cold_reaped": 422.53,
+      "cold_finished": 423.07,
+      "output": 424.29,
+      "exit": 428.19
+     }
+    }
+   ],
+   "t_cli_ms": {
+    "median": 429.61,
+    "min": 420.49,
+    "max": 444.83,
+    "q1": 428.5,
+    "q3": 431.945
+   },
+   "seconds_ms": {
+    "median": 263.0,
+    "min": 254.0,
+    "max": 279.0,
+    "q1": 261.0,
+    "q3": 265.5
+   },
+   "steps_ms": {
+    "python_start": {
+     "median": 69.3,
+     "min": 68.07,
+     "max": 70.24,
+     "q1": 68.83,
+     "q3": 69.51
+    },
+    "imported": {
+     "median": 150.2,
+     "min": 149.15,
+     "max": 151.59,
+     "q1": 149.435,
+     "q3": 150.935
+    },
+    "parsed": {
+     "median": 156.83,
+     "min": 155.63,
+     "max": 158.19,
+     "q1": 155.95499999999998,
+     "q3": 157.435
+    },
+    "cold_input": {
+     "median": 160.9,
+     "min": 159.76,
+     "max": 162.3,
+     "q1": 160.025,
+     "q3": 161.515
+    },
+    "cold_spawn": {
+     "median": 161.92,
+     "min": 160.78,
+     "max": 163.39,
+     "q1": 161.05,
+     "q3": 162.575
+    },
+    "cold_spawned": {
+     "median": 164.73,
+     "min": 163.59,
+     "max": 166.19,
+     "q1": 163.885,
+     "q3": 165.42000000000002
+    },
+    "cold_reaped": {
+     "median": 424.65,
+     "min": 415.28,
+     "max": 439.89,
+     "q1": 423.16,
+     "q3": 426.93
+    },
+    "cold_finished": {
+     "median": 425.19,
+     "min": 415.83,
+     "max": 440.38,
+     "q1": 423.675,
+     "q3": 427.485
+    },
+    "output": {
+     "median": 426.4,
+     "min": 416.93,
+     "max": 441.5,
+     "q1": 424.83500000000004,
+     "q3": 428.58500000000004
+    },
+    "exit": {
+     "median": 429.61,
+     "min": 420.49,
+     "max": 444.83,
+     "q1": 428.5,
+     "q3": 431.945
+    }
+   },
+   "qemu_peak_rss_kib": {
+    "median": 70724,
+    "min": 70468,
+    "max": 70804,
+    "q1": 70670.0,
+    "q3": 70730.0
+   }
+  },
+  "pooled": {
+   "runs": [
+    {
+     "t_cli_ms": 254.1,
+     "seconds": 0.09,
+     "path": "pooled",
+     "guest_ram_mib": 256,
+     "slot_cgroup": true,
+     "qemu_peak_rss_kib": 70832,
+     "steps_ms": {
+      "python_start": 67.08,
+      "imported": 147.96,
+      "parsed": 154.52,
+      "pool_needs": 155.61,
+      "pool_taken": 157.0,
+      "pool_input": 158.73,
+      "pool_cont": 159.57,
+      "pool_reaped": 248.28,
+      "pool_done": 249.74,
+      "pool_finished": 250.33,
+      "output": 250.86,
+      "exit": 254.1
+     }
+    },
+    {
+     "t_cli_ms": 268.78,
+     "seconds": 0.101,
+     "path": "pooled",
+     "guest_ram_mib": 256,
+     "slot_cgroup": true,
+     "qemu_peak_rss_kib": 70796,
+     "steps_ms": {
+      "python_start": 68.82,
+      "imported": 149.74,
+      "parsed": 156.25,
+      "pool_needs": 157.37,
+      "pool_taken": 158.76,
+      "pool_input": 160.45,
+      "pool_cont": 161.27,
+      "pool_reaped": 261.39,
+      "pool_done": 263.12,
+      "pool_finished": 263.86,
+      "output": 264.09,
+      "exit": 268.78
+     }
+    },
+    {
+     "t_cli_ms": 255.03,
+     "seconds": 0.089,
+     "path": "pooled",
+     "guest_ram_mib": 256,
+     "slot_cgroup": true,
+     "qemu_peak_rss_kib": 71060,
+     "steps_ms": {
+      "python_start": 68.54,
+      "imported": 149.2,
+      "parsed": 155.72,
+      "pool_needs": 156.82,
+      "pool_taken": 158.17,
+      "pool_input": 159.91,
+      "pool_cont": 160.73,
+      "pool_reaped": 249.05,
+      "pool_done": 250.52,
+      "pool_finished": 251.08,
+      "output": 251.67,
+      "exit": 255.03
+     }
+    },
+    {
+     "t_cli_ms": 255.8,
+     "seconds": 0.089,
+     "path": "pooled",
+     "guest_ram_mib": 256,
+     "slot_cgroup": true,
+     "qemu_peak_rss_kib": 70912,
+     "steps_ms": {
+      "python_start": 68.83,
+      "imported": 149.42,
+      "parsed": 156.25,
+      "pool_needs": 157.36,
+      "pool_taken": 158.73,
+      "pool_input": 160.45,
+      "pool_cont": 161.28,
+      "pool_reaped": 249.57,
+      "pool_done": 251.04,
+      "pool_finished": 251.65,
+      "output": 252.2,
+      "exit": 255.8
+     }
+    },
+    {
+     "t_cli_ms": 269.23,
+     "seconds": 0.099,
+     "path": "pooled",
+     "guest_ram_mib": 256,
+     "slot_cgroup": true,
+     "qemu_peak_rss_kib": 70844,
+     "steps_ms": {
+      "python_start": 68.77,
+      "imported": 149.83,
+      "parsed": 156.48,
+      "pool_needs": 157.59,
+      "pool_taken": 158.94,
+      "pool_input": 160.66,
+      "pool_cont": 161.48,
+      "pool_reaped": 259.44,
+      "pool_done": 260.79,
+      "pool_finished": 261.36,
+      "output": 261.96,
+      "exit": 269.23
+     }
+    },
+    {
+     "t_cli_ms": 255.69,
+     "seconds": 0.091,
+     "path": "pooled",
+     "guest_ram_mib": 256,
+     "slot_cgroup": true,
+     "qemu_peak_rss_kib": 70992,
+     "steps_ms": {
+      "python_start": 66.95,
+      "imported": 147.64,
+      "parsed": 154.26,
+      "pool_needs": 155.36,
+      "pool_taken": 156.74,
+      "pool_input": 158.4,
+      "pool_cont": 159.29,
+      "pool_reaped": 249.78,
+      "pool_done": 251.3,
+      "pool_finished": 251.89,
+      "output": 252.41,
+      "exit": 255.69
+     }
+    },
+    {
+     "t_cli_ms": 257.29,
+     "seconds": 0.091,
+     "path": "pooled",
+     "guest_ram_mib": 256,
+     "slot_cgroup": true,
+     "qemu_peak_rss_kib": 70852,
+     "steps_ms": {
+      "python_start": 69.18,
+      "imported": 149.56,
+      "parsed": 156.13,
+      "pool_needs": 157.21,
+      "pool_taken": 158.59,
+      "pool_input": 160.3,
+      "pool_cont": 161.1,
+      "pool_reaped": 251.23,
+      "pool_done": 252.71,
+      "pool_finished": 253.33,
+      "output": 253.88,
+      "exit": 257.29
+     }
+    },
+    {
+     "t_cli_ms": 256.21,
+     "seconds": 0.089,
+     "path": "pooled",
+     "guest_ram_mib": 256,
+     "slot_cgroup": true,
+     "qemu_peak_rss_kib": 70908,
+     "steps_ms": {
+      "python_start": 68.93,
+      "imported": 150.01,
+      "parsed": 156.62,
+      "pool_needs": 157.76,
+      "pool_taken": 159.12,
+      "pool_input": 160.83,
+      "pool_cont": 161.69,
+      "pool_reaped": 249.49,
+      "pool_done": 250.93,
+      "pool_finished": 251.49,
+      "output": 252.02,
+      "exit": 256.21
+     }
+    },
+    {
+     "t_cli_ms": 264.64,
+     "seconds": 0.098,
+     "path": "pooled",
+     "guest_ram_mib": 256,
+     "slot_cgroup": true,
+     "qemu_peak_rss_kib": 70888,
+     "steps_ms": {
+      "python_start": 67.87,
+      "imported": 148.88,
+      "parsed": 155.47,
+      "pool_needs": 156.56,
+      "pool_taken": 157.88,
+      "pool_input": 159.58,
+      "pool_cont": 160.4,
+      "pool_reaped": 257.2,
+      "pool_done": 258.73,
+      "pool_finished": 259.41,
+      "output": 259.95,
+      "exit": 264.64
+     }
+    },
+    {
+     "t_cli_ms": 254.64,
+     "seconds": 0.09,
+     "path": "pooled",
+     "guest_ram_mib": 256,
+     "slot_cgroup": true,
+     "qemu_peak_rss_kib": 70868,
+     "steps_ms": {
+      "python_start": 67.8,
+      "imported": 148.37,
+      "parsed": 154.85,
+      "pool_needs": 156.01,
+      "pool_taken": 157.38,
+      "pool_input": 159.07,
+      "pool_cont": 159.9,
+      "pool_reaped": 248.45,
+      "pool_done": 249.96,
+      "pool_finished": 250.55,
+      "output": 251.1,
+      "exit": 254.64
+     }
+    },
+    {
+     "t_cli_ms": 250.7,
+     "seconds": 0.086,
+     "path": "pooled",
+     "guest_ram_mib": 256,
+     "slot_cgroup": true,
+     "qemu_peak_rss_kib": 71016,
+     "steps_ms": {
+      "python_start": 65.97,
+      "imported": 146.68,
+      "parsed": 153.3,
+      "pool_needs": 154.42,
+      "pool_taken": 155.72,
+      "pool_input": 157.46,
+      "pool_cont": 158.3,
+      "pool_reaped": 243.54,
+      "pool_done": 245.13,
+      "pool_finished": 245.79,
+      "output": 246.48,
+      "exit": 250.7
+     }
+    },
+    {
+     "t_cli_ms": 258.31,
+     "seconds": 0.094,
+     "path": "pooled",
+     "guest_ram_mib": 256,
+     "slot_cgroup": true,
+     "qemu_peak_rss_kib": 70960,
+     "steps_ms": {
+      "python_start": 67.07,
+      "imported": 147.85,
+      "parsed": 154.41,
+      "pool_needs": 155.53,
+      "pool_taken": 156.93,
+      "pool_input": 158.66,
+      "pool_cont": 159.49,
+      "pool_reaped": 252.31,
+      "pool_done": 253.78,
+      "pool_finished": 254.46,
+      "output": 255.0,
+      "exit": 258.31
+     }
+    },
+    {
+     "t_cli_ms": 258.73,
+     "seconds": 0.093,
+     "path": "pooled",
+     "guest_ram_mib": 256,
+     "slot_cgroup": true,
+     "qemu_peak_rss_kib": 70928,
+     "steps_ms": {
+      "python_start": 67.79,
+      "imported": 149.0,
+      "parsed": 155.56,
+      "pool_needs": 156.74,
+      "pool_taken": 158.15,
+      "pool_input": 159.89,
+      "pool_cont": 160.72,
+      "pool_reaped": 252.35,
+      "pool_done": 253.84,
+      "pool_finished": 254.51,
+      "output": 255.04,
+      "exit": 258.73
+     }
+    },
+    {
+     "t_cli_ms": 274.05,
+     "seconds": 0.106,
+     "path": "pooled",
+     "guest_ram_mib": 256,
+     "slot_cgroup": true,
+     "qemu_peak_rss_kib": 70888,
+     "steps_ms": {
+      "python_start": 68.85,
+      "imported": 149.67,
+      "parsed": 156.27,
+      "pool_needs": 157.38,
+      "pool_taken": 158.76,
+      "pool_input": 160.48,
+      "pool_cont": 161.3,
+      "pool_reaped": 266.63,
+      "pool_done": 268.34,
+      "pool_finished": 269.02,
+      "output": 269.58,
+      "exit": 274.05
+     }
+    },
+    {
+     "t_cli_ms": 261.72,
+     "seconds": 0.094,
+     "path": "pooled",
+     "guest_ram_mib": 256,
+     "slot_cgroup": true,
+     "qemu_peak_rss_kib": 70904,
+     "steps_ms": {
+      "python_start": 69.28,
+      "imported": 150.45,
+      "parsed": 157.04,
+      "pool_needs": 158.13,
+      "pool_taken": 159.44,
+      "pool_input": 161.23,
+      "pool_cont": 162.11,
+      "pool_reaped": 255.58,
+      "pool_done": 257.04,
+      "pool_finished": 257.67,
+      "output": 258.2,
+      "exit": 261.72
+     }
+    }
+   ],
+   "t_cli_ms": {
+    "median": 257.29,
+    "min": 250.7,
+    "max": 274.05,
+    "q1": 255.36,
+    "q3": 263.18
+   },
+   "seconds_ms": {
+    "median": 91.0,
+    "min": 86.0,
+    "max": 106.0,
+    "q1": 89.5,
+    "q3": 96.0
+   },
+   "steps_ms": {
+    "python_start": {
+     "median": 68.54,
+     "min": 65.97,
+     "max": 69.28,
+     "q1": 67.435,
+     "q3": 68.84
+    },
+    "imported": {
+     "median": 149.2,
+     "min": 146.68,
+     "max": 150.45,
+     "q1": 148.16500000000002,
+     "q3": 149.70499999999998
+    },
+    "parsed": {
+     "median": 155.72,
+     "min": 153.3,
+     "max": 157.04,
+     "q1": 154.685,
+     "q3": 156.26
+    },
+    "pool_needs": {
+     "median": 156.82,
+     "min": 154.42,
+     "max": 158.13,
+     "q1": 155.81,
+     "q3": 157.375
+    },
+    "pool_taken": {
+     "median": 158.17,
+     "min": 155.72,
+     "max": 159.44,
+     "q1": 157.19,
+     "q3": 158.76
+    },
+    "pool_input": {
+     "median": 159.91,
+     "min": 157.46,
+     "max": 161.23,
+     "q1": 158.89999999999998,
+     "q3": 160.46499999999997
+    },
+    "pool_cont": {
+     "median": 160.73,
+     "min": 158.3,
+     "max": 162.11,
+     "q1": 159.735,
+     "q3": 161.29000000000002
+    },
+    "pool_reaped": {
+     "median": 251.23,
+     "min": 243.54,
+     "max": 266.63,
+     "q1": 249.27,
+     "q3": 256.39
+    },
+    "pool_done": {
+     "median": 252.71,
+     "min": 245.13,
+     "max": 268.34,
+     "q1": 250.72500000000002,
+     "q3": 257.885
+    },
+    "pool_finished": {
+     "median": 253.33,
+     "min": 245.79,
+     "max": 269.02,
+     "q1": 251.28500000000003,
+     "q3": 258.54
+    },
+    "output": {
+     "median": 253.88,
+     "min": 246.48,
+     "max": 269.58,
+     "q1": 251.845,
+     "q3": 259.075
+    },
+    "exit": {
+     "median": 257.29,
+     "min": 250.7,
+     "max": 274.05,
+     "q1": 255.36,
+     "q3": 263.18
+    }
+   }
+  },
+  "refill_ms": {
+   "median": 265.1074159948621,
+   "min": 252.6010749861598,
+   "max": 270.29549100552686,
+   "q1": 259.9783580080839,
+   "q3": 266.84132950322237
+  },
+  "slot_age_ms": {
+   "median": 255.0,
+   "min": 220.2,
+   "max": 695.9,
+   "q1": 246.95,
+   "q3": 676.8
+  },
+  "paused_slot_memory": {
+   "rss_anon_kib": {
+    "median": 27808.0,
+    "min": 27804,
+    "max": 31092,
+    "q1": 27808.0,
+    "q3": 27821.0
+   },
+   "pss_kib": {
+    "median": 36212.0,
+    "min": 36208,
+    "max": 39496,
+    "q1": 36211.25,
+    "q3": 36225.0
+   },
+   "rss_kib": {
+    "median": 49232.0,
+    "min": 49216,
+    "max": 52512,
+    "q1": 49228.0,
+    "q3": 49245.0
+   },
+   "cgroup_anon_kib": {
+    "median": 27808.0,
+    "min": 27804,
+    "max": 31092,
+    "q1": 27808.0,
+    "q3": 27812.0
+   },
+   "cgroup_file_kib": {
+    "median": 32.0,
+    "min": 32,
+    "max": 32,
+    "q1": 32.0,
+    "q3": 32.0
+   }
+  },
+  "cpufreq_after": {
+   "governor": "ondemand",
+   "cur_khz": "1500000",
+   "max_khz": "1800000"
+  }
+ },
+ "cli_thp_off": {
+  "thp": "off",
+  "pool_size": 2,
+  "pool_cgroup": true,
+  "pool_limits": {
+   "guest_ram_mib": 256,
+   "in_size": 67108864,
+   "memory": 67108864,
+   "out_cap": 1048576,
+   "out_size": 1049088,
+   "tree_cap": 0
+  },
+  "pooled_fallbacks": 0,
+  "cli_bytecode_cached": true,
+  "cold": {
+   "runs": [
+    {
+     "t_cli_ms": 448.45,
+     "seconds": 0.274,
+     "path": "cold",
+     "guest_ram_mib": 161,
+     "slot_cgroup": null,
+     "qemu_peak_rss_kib": 47556,
+     "steps_ms": {
+      "python_start": 69.78,
+      "imported": 150.5,
+      "parsed": 157.08,
+      "cold_input": 161.12,
+      "cold_spawn": 168.75,
+      "cold_spawned": 178.8,
+      "cold_reaped": 442.66,
+      "cold_finished": 443.68,
+      "output": 445.18,
+      "exit": 448.45
+     }
+    },
+    {
+     "t_cli_ms": 470.01,
+     "seconds": 0.295,
+     "path": "cold",
+     "guest_ram_mib": 161,
+     "slot_cgroup": null,
+     "qemu_peak_rss_kib": 47632,
+     "steps_ms": {
+      "python_start": 69.9,
+      "imported": 150.5,
+      "parsed": 157.21,
+      "cold_input": 161.22,
+      "cold_spawn": 168.85,
+      "cold_spawned": 178.85,
+      "cold_reaped": 464.32,
+      "cold_finished": 465.03,
+      "output": 466.38,
+      "exit": 470.01
+     }
+    },
+    {
+     "t_cli_ms": 490.22,
+     "seconds": 0.315,
+     "path": "cold",
+     "guest_ram_mib": 161,
+     "slot_cgroup": null,
+     "qemu_peak_rss_kib": 47704,
+     "steps_ms": {
+      "python_start": 69.65,
+      "imported": 150.79,
+      "parsed": 157.33,
+      "cold_input": 161.47,
+      "cold_spawn": 169.18,
+      "cold_spawned": 179.21,
+      "cold_reaped": 483.77,
+      "cold_finished": 484.5,
+      "output": 485.95,
+      "exit": 490.22
+     }
+    },
+    {
+     "t_cli_ms": 452.58,
+     "seconds": 0.279,
+     "path": "cold",
+     "guest_ram_mib": 161,
+     "slot_cgroup": null,
+     "qemu_peak_rss_kib": 47368,
+     "steps_ms": {
+      "python_start": 68.53,
+      "imported": 149.46,
+      "parsed": 155.94,
+      "cold_input": 160.14,
+      "cold_spawn": 167.85,
+      "cold_spawned": 177.78,
+      "cold_reaped": 446.91,
+      "cold_finished": 447.61,
+      "output": 449.02,
+      "exit": 452.58
+     }
+    },
+    {
+     "t_cli_ms": 455.32,
+     "seconds": 0.281,
+     "path": "cold",
+     "guest_ram_mib": 161,
+     "slot_cgroup": null,
+     "qemu_peak_rss_kib": 47752,
+     "steps_ms": {
+      "python_start": 69.34,
+      "imported": 150.35,
+      "parsed": 156.86,
+      "cold_input": 160.92,
+      "cold_spawn": 168.51,
+      "cold_spawned": 178.51,
+      "cold_reaped": 449.06,
+      "cold_finished": 449.8,
+      "output": 451.31,
+      "exit": 455.32
+     }
+    },
+    {
+     "t_cli_ms": 449.24,
+     "seconds": 0.274,
+     "path": "cold",
+     "guest_ram_mib": 161,
+     "slot_cgroup": null,
+     "qemu_peak_rss_kib": 47480,
+     "steps_ms": {
+      "python_start": 69.68,
+      "imported": 150.27,
+      "parsed": 156.85,
+      "cold_input": 160.9,
+      "cold_spawn": 168.68,
+      "cold_spawned": 178.94,
+      "cold_reaped": 443.15,
+      "cold_finished": 443.91,
+      "output": 445.82,
+      "exit": 449.24
+     }
+    },
+    {
+     "t_cli_ms": 453.06,
+     "seconds": 0.28,
+     "path": "cold",
+     "guest_ram_mib": 161,
+     "slot_cgroup": null,
+     "qemu_peak_rss_kib": 47448,
+     "steps_ms": {
+      "python_start": 67.91,
+      "imported": 148.48,
+      "parsed": 155.04,
+      "cold_input": 159.12,
+      "cold_spawn": 167.11,
+      "cold_spawned": 177.09,
+      "cold_reaped": 446.75,
+      "cold_finished": 447.47,
+      "output": 449.05,
+      "exit": 453.06
+     }
+    },
+    {
+     "t_cli_ms": 484.47,
+     "seconds": 0.312,
+     "path": "cold",
+     "guest_ram_mib": 161,
+     "slot_cgroup": null,
+     "qemu_peak_rss_kib": 47688,
+     "steps_ms": {
+      "python_start": 68.08,
+      "imported": 149.02,
+      "parsed": 155.62,
+      "cold_input": 159.67,
+      "cold_spawn": 167.36,
+      "cold_spawned": 177.89,
+      "cold_reaped": 479.0,
+      "cold_finished": 479.72,
+      "output": 481.1,
+      "exit": 484.47
+     }
+    },
+    {
+     "t_cli_ms": 450.13,
+     "seconds": 0.274,
+     "path": "cold",
+     "guest_ram_mib": 161,
+     "slot_cgroup": null,
+     "qemu_peak_rss_kib": 47412,
+     "steps_ms": {
+      "python_start": 70.3,
+      "imported": 151.82,
+      "parsed": 158.34,
+      "cold_input": 162.5,
+      "cold_spawn": 170.2,
+      "cold_spawned": 180.33,
+      "cold_reaped": 444.03,
+      "cold_finished": 444.75,
+      "output": 446.28,
+      "exit": 450.13
+     }
+    },
+    {
+     "t_cli_ms": 447.76,
+     "seconds": 0.272,
+     "path": "cold",
+     "guest_ram_mib": 161,
+     "slot_cgroup": null,
+     "qemu_peak_rss_kib": 47808,
+     "steps_ms": {
+      "python_start": 70.47,
+      "imported": 151.4,
+      "parsed": 157.85,
+      "cold_input": 161.87,
+      "cold_spawn": 169.46,
+      "cold_spawned": 179.52,
+      "cold_reaped": 441.28,
+      "cold_finished": 442.19,
+      "output": 444.08,
+      "exit": 447.76
+     }
+    },
+    {
+     "t_cli_ms": 458.82,
+     "seconds": 0.285,
+     "path": "cold",
+     "guest_ram_mib": 161,
+     "slot_cgroup": null,
+     "qemu_peak_rss_kib": 47368,
+     "steps_ms": {
+      "python_start": 69.24,
+      "imported": 150.26,
+      "parsed": 156.83,
+      "cold_input": 160.83,
+      "cold_spawn": 168.56,
+      "cold_spawned": 178.99,
+      "cold_reaped": 453.28,
+      "cold_finished": 453.96,
+      "output": 455.36,
+      "exit": 458.82
+     }
+    },
+    {
+     "t_cli_ms": 464.02,
+     "seconds": 0.29,
+     "path": "cold",
+     "guest_ram_mib": 161,
+     "slot_cgroup": null,
+     "qemu_peak_rss_kib": 47536,
+     "steps_ms": {
+      "python_start": 69.17,
+      "imported": 150.11,
+      "parsed": 156.7,
+      "cold_input": 160.73,
+      "cold_spawn": 168.67,
+      "cold_spawned": 178.72,
+      "cold_reaped": 458.32,
+      "cold_finished": 459.0,
+      "output": 460.38,
+      "exit": 464.02
+     }
+    },
+    {
+     "t_cli_ms": 462.82,
+     "seconds": 0.288,
+     "path": "cold",
+     "guest_ram_mib": 161,
+     "slot_cgroup": null,
+     "qemu_peak_rss_kib": 47496,
+     "steps_ms": {
+      "python_start": 69.73,
+      "imported": 150.47,
+      "parsed": 157.04,
+      "cold_input": 161.07,
+      "cold_spawn": 168.84,
+      "cold_spawned": 179.31,
+      "cold_reaped": 457.35,
+      "cold_finished": 458.16,
+      "output": 459.6,
+      "exit": 462.82
+     }
+    },
+    {
+     "t_cli_ms": 444.17,
+     "seconds": 0.27,
+     "path": "cold",
+     "guest_ram_mib": 161,
+     "slot_cgroup": null,
+     "qemu_peak_rss_kib": 47648,
+     "steps_ms": {
+      "python_start": 68.69,
+      "imported": 149.8,
+      "parsed": 156.39,
+      "cold_input": 160.46,
+      "cold_spawn": 168.36,
+      "cold_spawned": 178.74,
+      "cold_reaped": 438.48,
+      "cold_finished": 439.55,
+      "output": 440.99,
+      "exit": 444.17
+     }
+    },
+    {
+     "t_cli_ms": 463.77,
+     "seconds": 0.289,
+     "path": "cold",
+     "guest_ram_mib": 161,
+     "slot_cgroup": null,
+     "qemu_peak_rss_kib": 47448,
+     "steps_ms": {
+      "python_start": 69.8,
+      "imported": 150.78,
+      "parsed": 157.35,
+      "cold_input": 161.37,
+      "cold_spawn": 169.08,
+      "cold_spawned": 179.49,
+      "cold_reaped": 458.14,
+      "cold_finished": 458.81,
+      "output": 460.17,
+      "exit": 463.77
+     }
+    }
+   ],
+   "t_cli_ms": {
+    "median": 455.32,
+    "min": 444.17,
+    "max": 490.22,
+    "q1": 449.685,
+    "q3": 463.895
+   },
+   "seconds_ms": {
+    "median": 281.0,
+    "min": 270.0,
+    "max": 315.0,
+    "q1": 274.0,
+    "q3": 289.5
+   },
+   "steps_ms": {
+    "python_start": {
+     "median": 69.65,
+     "min": 67.91,
+     "max": 70.47,
+     "q1": 68.93,
+     "q3": 69.78999999999999
+    },
+    "imported": {
+     "median": 150.35,
+     "min": 148.48,
+     "max": 151.82,
+     "q1": 149.955,
+     "q3": 150.64
+    },
+    "parsed": {
+     "median": 156.86,
+     "min": 155.04,
+     "max": 158.34,
+     "q1": 156.545,
+     "q3": 157.27
+    },
+    "cold_input": {
+     "median": 160.92,
+     "min": 159.12,
+     "max": 162.5,
+     "q1": 160.595,
+     "q3": 161.29500000000002
+    },
+    "cold_spawn": {
+     "median": 168.68,
+     "min": 167.11,
+     "max": 170.2,
+     "q1": 168.435,
+     "q3": 168.965
+    },
+    "cold_spawned": {
+     "median": 178.85,
+     "min": 177.09,
+     "max": 180.33,
+     "q1": 178.615,
+     "q3": 179.26
+    },
+    "cold_reaped": {
+     "median": 449.06,
+     "min": 438.48,
+     "max": 483.77,
+     "q1": 443.59,
+     "q3": 458.23
+    },
+    "cold_finished": {
+     "median": 449.8,
+     "min": 439.55,
+     "max": 484.5,
+     "q1": 444.33000000000004,
+     "q3": 458.905
+    },
+    "output": {
+     "median": 451.31,
+     "min": 440.99,
+     "max": 485.95,
+     "q1": 446.04999999999995,
+     "q3": 460.275
+    },
+    "exit": {
+     "median": 455.32,
+     "min": 444.17,
+     "max": 490.22,
+     "q1": 449.685,
+     "q3": 463.895
+    }
+   },
+   "qemu_peak_rss_kib": {
+    "median": 47536,
+    "min": 47368,
+    "max": 47808,
+    "q1": 47448.0,
+    "q3": 47668.0
+   }
+  },
+  "pooled": {
+   "runs": [
+    {
+     "t_cli_ms": 260.53,
+     "seconds": 0.094,
+     "path": "pooled",
+     "guest_ram_mib": 256,
+     "slot_cgroup": true,
+     "qemu_peak_rss_kib": 46836,
+     "steps_ms": {
+      "python_start": 69.04,
+      "imported": 149.6,
+      "parsed": 156.16,
+      "pool_needs": 157.25,
+      "pool_taken": 158.57,
+      "pool_input": 160.25,
+      "pool_cont": 161.08,
+      "pool_reaped": 254.64,
+      "pool_done": 256.07,
+      "pool_finished": 256.67,
+      "output": 257.19,
+      "exit": 260.53
+     }
+    },
+    {
+     "t_cli_ms": 312.54,
+     "seconds": 0.147,
+     "path": "pooled",
+     "guest_ram_mib": 256,
+     "slot_cgroup": true,
+     "qemu_peak_rss_kib": 47080,
+     "steps_ms": {
+      "python_start": 67.51,
+      "imported": 148.25,
+      "parsed": 154.76,
+      "pool_needs": 155.89,
+      "pool_taken": 157.21,
+      "pool_input": 158.95,
+      "pool_cont": 159.79,
+      "pool_reaped": 305.87,
+      "pool_done": 307.51,
+      "pool_finished": 308.19,
+      "output": 308.82,
+      "exit": 312.54
+     }
+    },
+    {
+     "t_cli_ms": 269.05,
+     "seconds": 0.1,
+     "path": "pooled",
+     "guest_ram_mib": 256,
+     "slot_cgroup": true,
+     "qemu_peak_rss_kib": 47012,
+     "steps_ms": {
+      "python_start": 68.66,
+      "imported": 149.65,
+      "parsed": 156.27,
+      "pool_needs": 157.38,
+      "pool_taken": 158.8,
+      "pool_input": 160.54,
+      "pool_cont": 161.43,
+      "pool_reaped": 260.27,
+      "pool_done": 261.68,
+      "pool_finished": 262.42,
+      "output": 262.69,
+      "exit": 269.05
+     }
+    },
+    {
+     "t_cli_ms": 253.08,
+     "seconds": 0.089,
+     "path": "pooled",
+     "guest_ram_mib": 256,
+     "slot_cgroup": true,
+     "qemu_peak_rss_kib": 46956,
+     "steps_ms": {
+      "python_start": 66.47,
+      "imported": 146.87,
+      "parsed": 153.36,
+      "pool_needs": 154.45,
+      "pool_taken": 155.77,
+      "pool_input": 157.45,
+      "pool_cont": 158.3,
+      "pool_reaped": 246.77,
+      "pool_done": 248.2,
+      "pool_finished": 248.81,
+      "output": 249.33,
+      "exit": 253.08
+     }
+    },
+    {
+     "t_cli_ms": 263.43,
+     "seconds": 0.095,
+     "path": "pooled",
+     "guest_ram_mib": 256,
+     "slot_cgroup": true,
+     "qemu_peak_rss_kib": 46844,
+     "steps_ms": {
+      "python_start": 69.28,
+      "imported": 150.04,
+      "parsed": 156.56,
+      "pool_needs": 157.74,
+      "pool_taken": 159.06,
+      "pool_input": 160.82,
+      "pool_cont": 161.65,
+      "pool_reaped": 255.66,
+      "pool_done": 257.11,
+      "pool_finished": 257.71,
+      "output": 258.25,
+      "exit": 263.43
+     }
+    },
+    {
+     "t_cli_ms": 268.16,
+     "seconds": 0.102,
+     "path": "pooled",
+     "guest_ram_mib": 256,
+     "slot_cgroup": true,
+     "qemu_peak_rss_kib": 47076,
+     "steps_ms": {
+      "python_start": 68.95,
+      "imported": 149.55,
+      "parsed": 156.0,
+      "pool_needs": 157.09,
+      "pool_taken": 158.44,
+      "pool_input": 160.14,
+      "pool_cont": 161.02,
+      "pool_reaped": 261.7,
+      "pool_done": 263.5,
+      "pool_finished": 264.16,
+      "output": 264.76,
+      "exit": 268.16
+     }
+    },
+    {
+     "t_cli_ms": 293.57,
+     "seconds": 0.127,
+     "path": "pooled",
+     "guest_ram_mib": 256,
+     "slot_cgroup": true,
+     "qemu_peak_rss_kib": 46980,
+     "steps_ms": {
+      "python_start": 67.56,
+      "imported": 148.59,
+      "parsed": 155.15,
+      "pool_needs": 156.25,
+      "pool_taken": 157.64,
+      "pool_input": 159.3,
+      "pool_cont": 160.12,
+      "pool_reaped": 286.48,
+      "pool_done": 287.99,
+      "pool_finished": 288.62,
+      "output": 289.23,
+      "exit": 293.57
+     }
+    },
+    {
+     "t_cli_ms": 260.06,
+     "seconds": 0.096,
+     "path": "pooled",
+     "guest_ram_mib": 256,
+     "slot_cgroup": true,
+     "qemu_peak_rss_kib": 46848,
+     "steps_ms": {
+      "python_start": 66.8,
+      "imported": 147.46,
+      "parsed": 154.03,
+      "pool_needs": 155.14,
+      "pool_taken": 156.46,
+      "pool_input": 158.16,
+      "pool_cont": 159.0,
+      "pool_reaped": 254.03,
+      "pool_done": 255.49,
+      "pool_finished": 256.06,
+      "output": 256.6,
+      "exit": 260.06
+     }
+    },
+    {
+     "t_cli_ms": 254.19,
+     "seconds": 0.09,
+     "path": "pooled",
+     "guest_ram_mib": 256,
+     "slot_cgroup": true,
+     "qemu_peak_rss_kib": 46964,
+     "steps_ms": {
+      "python_start": 67.6,
+      "imported": 147.8,
+      "parsed": 154.25,
+      "pool_needs": 155.4,
+      "pool_taken": 156.72,
+      "pool_input": 158.38,
+      "pool_cont": 159.2,
+      "pool_reaped": 248.41,
+      "pool_done": 249.9,
+      "pool_finished": 250.46,
+      "output": 251.06,
+      "exit": 254.19
+     }
+    },
+    {
+     "t_cli_ms": 267.89,
+     "seconds": 0.1,
+     "path": "pooled",
+     "guest_ram_mib": 256,
+     "slot_cgroup": true,
+     "qemu_peak_rss_kib": 46964,
+     "steps_ms": {
+      "python_start": 68.51,
+      "imported": 149.56,
+      "parsed": 156.18,
+      "pool_needs": 157.3,
+      "pool_taken": 158.61,
+      "pool_input": 160.34,
+      "pool_cont": 161.18,
+      "pool_reaped": 260.31,
+      "pool_done": 262.0,
+      "pool_finished": 262.92,
+      "output": 263.6,
+      "exit": 267.89
+     }
+    },
+    {
+     "t_cli_ms": 263.21,
+     "seconds": 0.099,
+     "path": "pooled",
+     "guest_ram_mib": 256,
+     "slot_cgroup": true,
+     "qemu_peak_rss_kib": 46920,
+     "steps_ms": {
+      "python_start": 67.18,
+      "imported": 147.38,
+      "parsed": 153.99,
+      "pool_needs": 155.12,
+      "pool_taken": 156.41,
+      "pool_input": 158.13,
+      "pool_cont": 158.92,
+      "pool_reaped": 256.82,
+      "pool_done": 258.22,
+      "pool_finished": 258.74,
+      "output": 259.32,
+      "exit": 263.21
+     }
+    },
+    {
+     "t_cli_ms": 267.59,
+     "seconds": 0.102,
+     "path": "pooled",
+     "guest_ram_mib": 256,
+     "slot_cgroup": true,
+     "qemu_peak_rss_kib": 46924,
+     "steps_ms": {
+      "python_start": 67.9,
+      "imported": 148.92,
+      "parsed": 155.57,
+      "pool_needs": 156.68,
+      "pool_taken": 158.04,
+      "pool_input": 159.77,
+      "pool_cont": 160.58,
+      "pool_reaped": 261.21,
+      "pool_done": 262.88,
+      "pool_finished": 263.58,
+      "output": 264.19,
+      "exit": 267.59
+     }
+    },
+    {
+     "t_cli_ms": 259.47,
+     "seconds": 0.096,
+     "path": "pooled",
+     "guest_ram_mib": 256,
+     "slot_cgroup": true,
+     "qemu_peak_rss_kib": 46972,
+     "steps_ms": {
+      "python_start": 66.09,
+      "imported": 146.78,
+      "parsed": 153.42,
+      "pool_needs": 154.55,
+      "pool_taken": 155.94,
+      "pool_input": 157.64,
+      "pool_cont": 158.46,
+      "pool_reaped": 253.46,
+      "pool_done": 254.95,
+      "pool_finished": 255.56,
+      "output": 256.11,
+      "exit": 259.47
+     }
+    },
+    {
+     "t_cli_ms": 254.74,
+     "seconds": 0.088,
+     "path": "pooled",
+     "guest_ram_mib": 256,
+     "slot_cgroup": true,
+     "qemu_peak_rss_kib": 46976,
+     "steps_ms": {
+      "python_start": 68.37,
+      "imported": 149.48,
+      "parsed": 156.29,
+      "pool_needs": 157.39,
+      "pool_taken": 158.81,
+      "pool_input": 160.61,
+      "pool_cont": 161.41,
+      "pool_reaped": 248.52,
+      "pool_done": 249.94,
+      "pool_finished": 250.52,
+      "output": 251.05,
+      "exit": 254.74
+     }
+    },
+    {
+     "t_cli_ms": 270.63,
+     "seconds": 0.105,
+     "path": "pooled",
+     "guest_ram_mib": 256,
+     "slot_cgroup": true,
+     "qemu_peak_rss_kib": 46996,
+     "steps_ms": {
+      "python_start": 68.62,
+      "imported": 149.7,
+      "parsed": 156.29,
+      "pool_needs": 157.38,
+      "pool_taken": 158.76,
+      "pool_input": 160.44,
+      "pool_cont": 161.27,
+      "pool_reaped": 264.77,
+      "pool_done": 266.37,
+      "pool_finished": 267.02,
+      "output": 267.54,
+      "exit": 270.63
+     }
+    }
+   ],
+   "t_cli_ms": {
+    "median": 263.43,
+    "min": 253.08,
+    "max": 312.54,
+    "q1": 259.765,
+    "q3": 268.605
+   },
+   "seconds_ms": {
+    "median": 99.0,
+    "min": 88.0,
+    "max": 147.0,
+    "q1": 94.5,
+    "q3": 102.0
+   },
+   "steps_ms": {
+    "python_start": {
+     "median": 67.9,
+     "min": 66.09,
+     "max": 69.28,
+     "q1": 67.345,
+     "q3": 68.64
+    },
+    "imported": {
+     "median": 148.92,
+     "min": 146.78,
+     "max": 150.04,
+     "q1": 147.63,
+     "q3": 149.57999999999998
+    },
+    "parsed": {
+     "median": 155.57,
+     "min": 153.36,
+     "max": 156.56,
+     "q1": 154.14,
+     "q3": 156.22500000000002
+    },
+    "pool_needs": {
+     "median": 156.68,
+     "min": 154.45,
+     "max": 157.74,
+     "q1": 155.26999999999998,
+     "q3": 157.34
+    },
+    "pool_taken": {
+     "median": 158.04,
+     "min": 155.77,
+     "max": 159.06,
+     "q1": 156.59,
+     "q3": 158.685
+    },
+    "pool_input": {
+     "median": 159.77,
+     "min": 157.45,
+     "max": 160.82,
+     "q1": 158.26999999999998,
+     "q3": 160.39
+    },
+    "pool_cont": {
+     "median": 160.58,
+     "min": 158.3,
+     "max": 161.65,
+     "q1": 159.1,
+     "q3": 161.22500000000002
+    },
+    "pool_reaped": {
+     "median": 256.82,
+     "min": 246.77,
+     "max": 305.87,
+     "q1": 253.745,
+     "q3": 261.455
+    },
+    "pool_done": {
+     "median": 258.22,
+     "min": 248.2,
+     "max": 307.51,
+     "q1": 255.22,
+     "q3": 263.19
+    },
+    "pool_finished": {
+     "median": 258.74,
+     "min": 248.81,
+     "max": 308.19,
+     "q1": 255.81,
+     "q3": 263.87
+    },
+    "output": {
+     "median": 259.32,
+     "min": 249.33,
+     "max": 308.82,
+     "q1": 256.355,
+     "q3": 264.475
+    },
+    "exit": {
+     "median": 263.43,
+     "min": 253.08,
+     "max": 312.54,
+     "q1": 259.765,
+     "q3": 268.605
+    }
+   }
+  },
+  "refill_ms": {
+   "median": 269.78005000273697,
+   "min": 259.6067499835044,
+   "max": 289.2463229945861,
+   "q1": 265.29233148903586,
+   "q3": 272.4980224884348
+  },
+  "slot_age_ms": {
+   "median": 695.8,
+   "min": 239.3,
+   "max": 722.1,
+   "q1": 253.65,
+   "q3": 708.2
+  },
+  "paused_slot_memory": {
+   "rss_anon_kib": {
+    "median": 22220.0,
+    "min": 22200,
+    "max": 25500,
+    "q1": 22216.0,
+    "q3": 22220.0
+   },
+   "pss_kib": {
+    "median": 30624.0,
+    "min": 30604,
+    "max": 33904,
+    "q1": 30620.0,
+    "q3": 30624.0
+   },
+   "rss_kib": {
+    "median": 43644.0,
+    "min": 43612,
+    "max": 46924,
+    "q1": 43640.0,
+    "q3": 43644.0
+   },
+   "cgroup_anon_kib": {
+    "median": 22220.0,
+    "min": 22200,
+    "max": 25500,
+    "q1": 22216.0,
+    "q3": 22220.0
+   },
+   "cgroup_file_kib": {
+    "median": 32.0,
+    "min": 32,
+    "max": 32,
+    "q1": 32.0,
+    "q3": 32.0
+   }
+  },
+  "cpufreq_after": {
+   "governor": "ondemand",
+   "cur_khz": "1800000",
+   "max_khz": "1800000"
+  }
+ },
+ "cli_order": [
+  "host",
+  "off"
+ ]
+}

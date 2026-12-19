@@ -228,8 +228,44 @@ under KVM and TCG, once as the host runs QEMU and once with `PR_SET_THP_DISABLE`
   64 MiB costs 64.0 MiB. Not KVM's: TCG shows the same. `/proc/vmstat` counts 41 huge-page
   faults per run with THP, none without.
 - **The cost of that:** THP adds about 23 MiB to every VM that touches little (hello: 69.2
-  against 46.5 MiB), a third of its footprint. Whether WasmBox should run QEMU without THP,
-  and what it would cost in time, is #105.
+  against 46.5 MiB), a third of its footprint. Running QEMU without THP is #105 (below).
+
+## M2: QEMU without transparent huge pages, what it costs (#105)
+
+`wasmbox run --thp off` and `wasmbox pool --thp off` (#107) start QEMU with
+`PR_SET_THP_DISABLE`. CI run 50436208417 (the Pi under KVM) measured both sides:
+`m2-coldstart-20261219T034749Z-c00fba83bfa6.json` (the `cli` and `cli_thp_off` sections, 15 runs each, the pools in delegated
+cgroups, no pooled run fell back cold) and `m2-cpu-20261219T034611Z-c00fba83bfa6.json` (`product_thp_off`, 5 runs, interleaved).
+
+| | THP host | THP off | change |
+|---|---|---|---|
+| **cold run, QEMU's peak RSS** | **69.1 MiB** | **46.4 MiB** | **−22.6 MiB (−33%)** |
+| **pooled run, QEMU's peak RSS** | **69.2 MiB** | **45.9 MiB** | **−23.4 MiB (−34%)** |
+| a paused slot, anonymous memory | 27.2 MiB | 21.7 MiB | −5.5 MiB (−20%) |
+| cold `wasmbox run` hello, end to end | 429.6 ms | 455.3 ms | +25.7 ms (+6%) |
+| pooled `wasmbox run` hello, end to end | 257.3 ms | 263.4 ms | +6.1 ms (+2.4%) |
+| refill, 2 slots | 265 ms | 270 ms | +5 ms |
+| `cpu_work`, 2000 rounds | 4.165 s | 4.189 s | +0.6% |
+
+- **Memory:** a running VM, cold or pooled, is a third smaller; a paused slot a fifth. (Why:
+  #95's `/proc/vmstat` counts, above: the guest's sparse first touches each back 2 MiB.)
+- **Where the cold run's +25.7 ms goes**, from the JSON's step marks (medians of the
+  differences): **+6.7 ms** before the spawn, the CLI loading `ctypes` and libc's `prctl` (#83
+  kept that off the default path); **+7.2 ms** in the spawn itself, because `--thp off` adds a
+  Python `preexec_fn`, which rules out Python's fast spawn path; **+10 ms** while QEMU lives
+  (the two sides' ranges overlap). So about 14 ms is how #107 sets the flag, not THP. Setting
+  it in the CLI's own process before the spawn (QEMU inherits it) would drop the pre-exec
+  step; the `ctypes` load would remain.
+- **Pooled:** +6 to 8 ms from the go to the exit (medians 90.5 against 96.2 ms, `pool_cont` to
+  `pool_reaped`), with overlapping ranges: weak evidence of a cost on the product path.
+- **Compute:** +0.6% is well inside the 5 runs' spread (3–5%), so no difference is visible.
+  `cpu_work`'s working set is small; a module working through a large linear memory may feel
+  4 KiB pages' extra TLB misses, which was not measured.
+- **Caveats:** one run, and the two sections ran in the order host, then off (`cli_order`, a
+  seeded draw); the cpufreq read after each was 1.5 then 1.8 GHz (`ondemand`, one reading
+  each: if the host side ran slower, the off side's cost is understated). For cold the
+  quartiles don't overlap; for pooled they do (host 255–263, off 260–269 ms).
+- Making `off` the default is ADR 0008 (proposed).
 
 ## M2: baselines (#45)
 
