@@ -59,6 +59,7 @@ jobs:
       - name: Build wamrc for the Pi, fetch the large modules (issue 121)
         run: |
           v="$(sed -n 's/^LLVM_VERSION="\(.*\)"$/\1/p' bench/build-wamrc.sh)"
+          [[ -n "$v" ]] || { echo "::error::no LLVM_VERSION in bench/build-wamrc.sh"; exit 1; }
           sudo apt-get update -q
           sudo apt-get install -y -q --no-install-recommends "llvm-19-dev=$v"
           bench/build-wamrc.sh
@@ -210,15 +211,13 @@ jobs:
             ${{ runner.temp }}/m2-coldstart.json
 
   # AOT on the Pi (issue 121, ADR 0009): wamrc's compile cost on this host, and cpu_work, QuickJS
-  # and CPython interpreted against AOT. Its own job: compiling CPython takes minutes here.
+  # and CPython interpreted against AOT. Its own job: compiling CPython takes minutes here. Not on
+  # pull requests (about an hour of the single Pi): pushes to main and manual runs only.
   aot:
     needs: [build, kvm]
-    if: >-
-      vars.KVM_RUNNER == 'true' &&
-      (github.event_name != 'pull_request' ||
-       github.event.pull_request.head.repo.full_name == github.repository)
+    if: vars.KVM_RUNNER == 'true' && github.event_name != 'pull_request'
     runs-on: [self-hosted, linux, arm64, kvm]
-    timeout-minutes: 60
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
