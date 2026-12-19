@@ -106,8 +106,9 @@ def wait_paused(n, proc=None, limit=300):
     return False
 
 
-def cold_qemu_thp(flags, sock=SOCK):
-    """THP_enabled of the QEMU a cold loop.wasm run starts, seen while it loops."""
+def cold_qemu_thp(flags, sock=SOCK, seccomp=None):
+    """THP_enabled of the QEMU a cold loop.wasm run starts, seen while it loops. seccomp: a list
+    that gets the same QEMU's Seccomp field (2: a filter, #126)."""
     with tempfile.TemporaryDirectory() as d:
         j = os.path.join(d, "r.json")
         cold = subprocess.Popen([sys.executable, WASMBOX, "run", "--pool", sock, "--json", j,
@@ -124,6 +125,8 @@ def cold_qemu_thp(flags, sock=SOCK):
                         with open("/proc/%s/cmdline" % pid, "rb") as f:
                             if f.read().split(b"\0")[0].endswith(b"qemu-system-aarch64"):
                                 seen_thp.append(thp_enabled(int(pid)))
+                                if seccomp is not None:
+                                    seccomp.append(qemu_seccomp(int(pid), cold.pid))
                 except (OSError, ValueError, IndexError):
                     continue
             time.sleep(0.05)
@@ -142,6 +145,33 @@ def run(module, *args, flags=(), sock=SOCK, wait=True):
         with open(j) as f:
             res = json.load(f)
     return p, res
+
+
+def status_field(pid, name):
+    with open("/proc/%d/status" % pid) as f:
+        return [ln.split()[1] for ln in f if ln.startswith(name + ":")][0]
+
+
+SANDBOX_WANT = (b"obsolete=deny", b"elevateprivileges=deny", b"spawn=deny",
+                b"resourcecontrol=deny")
+
+
+def qemu_seccomp(pid, parent):
+    """A QEMU's own seccomp filter (#126): its cmdline asks for it with every deny, and it has
+    one filter more than its parent (so not only one it inherited). QEMU installs it a few ms
+    after exec: read until it shows, up to 2 s. "ok", or what was seen."""
+    with open("/proc/%d/cmdline" % pid, "rb") as f:
+        c = f.read().split(b"\0")
+    if b"-sandbox" not in c or not all(w in c[c.index(b"-sandbox") + 1] for w in SANDBOX_WANT):
+        return "no -sandbox in its cmdline"
+    base = int(status_field(parent, "Seccomp_filters"))
+    end, n = time.monotonic() + 2, base
+    while time.monotonic() < end:
+        n = int(status_field(pid, "Seccomp_filters"))
+        if n == base + 1 and status_field(pid, "Seccomp") == "2":
+            return "ok"
+        time.sleep(0.01)
+    return "filters %d, its parent's %d" % (n, base)
 
 
 def thp_enabled(pid):
@@ -296,10 +326,13 @@ try:
     p, r = run("io_args.wasm", flags=["--thp", "off"])
     check("THP off asked of a default pool: pooled", r.get("path") == "pooled" and
           r.get("thp") == "off", r)
-    seen_thp = cold_qemu_thp([], sock=os.path.join(POOL, "none.sock"))
+    seen_sc = []
+    seen_thp = cold_qemu_thp([], sock=os.path.join(POOL, "none.sock"), seccomp=seen_sc)
     p, r = run("io_args.wasm", sock=os.path.join(POOL, "none.sock"))
     check("a default cold run: its QEMU off THP, and the JSON says so",
           seen_thp == ["0"] and r.get("path") == "cold" and r.get("thp") == "off", (seen_thp, r))
+    check("a cold run's QEMU runs under its own seccomp filter too (#126), and the kernel says so",
+          seen_sc == ["ok"], seen_sc)
 
     cmds, filters = [], []
     for pid in qemus():
