@@ -360,11 +360,11 @@ def run_once(cmd, tmp, out_size, qmp=False, timeout=60, paused=None):
             "t_ready_ms": t_ready}
 
 
-def bench_cgroup():
+def bench_cgroup(tag):
     """A cgroup for the pool beside the job's, as the kvm job makes one (design/erika.md 6d):
     when this process runs in a delegated service cgroup's "runner" leaf. None elsewhere; on
     the runner, a failure stops the bench (results without the product's cgroups would pass
-    for the real thing)."""
+    for the real thing). tag: one cgroup per pool (#105 runs two, one after the other)."""
     try:
         with open("/proc/self/cgroup") as f:
             own = next(line[3:].strip() for line in f if line.startswith("0::"))
@@ -376,7 +376,7 @@ def bench_cgroup():
     try:
         with open(os.path.join(svc, "cgroup.subtree_control"), "w") as f:
             f.write("+cpu +memory +pids")
-        d = os.path.join(svc, "wasmbox-bench-%d" % os.getpid())
+        d = os.path.join(svc, "wasmbox-bench-%d-%s" % (os.getpid(), tag))
         os.mkdir(d)  # the runner's job-cleanup.sh removes it
         return d
     except OSError as e:
@@ -406,7 +406,7 @@ def cli_bench(accel, runs, warmup, rng, tmp, thp="host"):
         "unikernel"), "out", "hello.wasm")
     pdir = os.path.join(tmp, "pool-" + thp)
     sock = os.path.join(pdir, "pool.sock")
-    cg = bench_cgroup()
+    cg = bench_cgroup("thp-" + thp)
     size = 2
     plog = os.path.join(tmp, "pool-%s.log" % thp)
     with open(plog, "wb") as log:
