@@ -20,7 +20,8 @@ checked mprotect) runs M1's behaviour tests AOT-compiled under TCG
 interpreted (21×), comparable to wasmtime within the noise of a cross-run ratio
 (`bench/README.md`). ADR 0009 proposed. Erika wants AOT as the default (2026-12-19): first #121 (measure
 `wamrc` and large modules on the Pi: `bench/aot.py`, QuickJS and CPython 3.15 both run under
-WasmBox interpreted and AOT), #122 (the guest threat model), then #123 (amend ADR 0009). M0 follow-ups #8–#11 merged (#36). Issues #13–#17. Spike (#13), both approaches done under QEMU
+WasmBox interpreted and AOT), #122 (the guest threat model, `design/threat-model.md`, in review; it found that cold runs ran QEMU without seccomp: #126 now
+puts `-sandbox on` on every run whose QEMU runs on Linux, cold or pooled), then #123 (amend ADR 0009). M0 follow-ups #8–#11 merged (#36). Issues #13–#17. Spike (#13), both approaches done under QEMU
 TCG, `-cpu cortex-a72`:
 - **native port works**: WAMR built into a Unikraft app over musl prints `hello from wasm`, exits
   cleanly with the module's exit code, traps out-of-bounds stores (far, at the edge, and 32-bit wrap),
