@@ -23,8 +23,13 @@ kernel and `wamrc` (a `harness` PR, `.github/workflows/unikernel.yml`).
   - merged sections are no longer made RWX;
   - code becomes RX only after relocation, and the `mprotect` results are **checked**: a
     failure fails the load. ADR 0003 condition 2.
+  - **XIP files are refused.** The file chooses that mode, and the loader would relocate the
+    code in the input buffer, on the heap, then make those heap pages executable.
+  - **A file without a relocation section is refused.** Its code would never become RX:
+    calling it would reach the execute fault of M1 gap 1, which only an assertion stops.
 - **`app/uk_memmap.c` in the aot kernel:**
-  - `os_mprotect` may grant RX, never W and X together;
+  - `os_mprotect` may grant RX, never W and X together. It never grants execute to a NULL or
+    empty range. Zero length succeeds otherwise, as on Linux; an overflowing size fails;
   - `os_mmap` still refuses any executable mapping;
   - `os_icache_flush` really flushes (`__builtin___clear_cache`). Unikraft, unlike Linux,
     doesn't sync the caches when it maps a page executable.
@@ -48,12 +53,15 @@ kernel and `wamrc` (a `harness` PR, `.github/workflows/unikernel.yml`).
 |---|---|
 | hello, mem_touch, exit3, exit256, nonl, forge, random, escape, wasi_escape, heapoom, grow, cpu_work, loop (timeout) | pass, as the interpreter |
 | oob, oob_edge, oob_wrap | pass: `out of bounds memory access` (software bounds checks) |
-| recurse | traps, but differently: `out of bounds memory access`. Its frames (`volatile char pad[256]`) live on the module's shadow stack in linear memory, which runs down past address 0 before any native limit. The interpreter stops it earlier, on its own operand stack. Safe: the module only overwrites its own memory |
+| recurse | traps, but differently: `out of bounds memory access`. Its frames (`volatile char pad[256]`) live on the module's shadow stack in linear memory. `recurse.wasm` exports neither `__heap_base` nor `__data_end`, so WAMR can't locate that stack, and both its interpreter and `wamrc`'s auxiliary-stack checks are inactive. The stack pointer runs down past address 0, and the bounds check traps it. The interpreter stops it earlier, on its own operand stack. Safe either way: before the trap, a module can only overwrite its own memory |
 | `recurse_native.c` (new: native frames only) | AOT: `native stack overflow`, so WAMR's native stack check works on AOT code. Interpreter: `wasm operand stack overflow` |
 | `aotdeny` kernel (test-only: no mapping may become executable) | `hello.aot` is refused cleanly: `AOT module load failed: make AOT code read-execute failed`. The checked `mprotect` works |
+| `hello.wasm` compiled with `wamrc --xip` | refused: `invalid object file type, expected relocatable` |
 
-Every successful load also shows the patched loader never asks for W and X together: the aot
-kernel's `os_mprotect` refuses that, and the load would fail.
+These runs exercised the loader's merged path, where text and data share one mapping. On it,
+every successful load shows the loader never asks for W and X together: the aot kernel's
+`os_mprotect` refuses that, and the load would fail. The separate path, taken only when the
+merge's mapping is refused, and the read-only data `mprotect` were read in review, not run.
 
 ## ADR 0003's conditions
 
@@ -67,10 +75,47 @@ kernel's `os_mprotect` refuses that, and the load would fail.
    cache (Erika, #111). The containment is the next step: `--network none`, no writable
    input, its own uid, seccomp and limits, as here, but in the product.
 
+## For ADR 0009: what the threat model must cover
+
+From the review of the spike (#112):
+
+1. **AOT code runs at EL1, in the guest's single address space.** A malicious or miscompiled
+   `.aot` can do anything the guest kernel can: clear `WXN`, edit page tables, drive virtio,
+   and bypass WASI grants, the output cap and the import allowlist. W^X constrains bugs in
+   WAMR's C code, never the AOT code itself. The guest's trusted base becomes LLVM's code
+   generation and `wamrc`'s bounds, stack and indirect-call checks, plus the chain that gets
+   the `.aot` to the guest. Today it is the interpreter. The VM boundary is unchanged.
+2. **The runtime can't check how an `.aot` was compiled.** Its feature flags record SIMD,
+   bulk memory, threads and the like, but not bounds or stack checks. An `.aot` compiled
+   without `--bounds-checks=1` reads and writes anywhere in the guest, since the kernel has no
+   hardware bound check. Enforcement must be provenance: the guest loads only what the trusted
+   host path compiled, with pinned flags. That could be a MAC in the input header, or a hash
+   the host recorded. ADR 0009 says which.
+3. **WAMR's AOT validator** (`WAMR_BUILD_AOT_VALIDATOR`) checks little: memory count, imported
+   memory, one type index. It is not a control: a crafted `.aot` is native code anyway.
+4. **`wamrc` parses hostile wasm on the host** (LLVM 19 and WAMR's loader). It needs:
+   - no network, its own uid, seccomp, a timeout and a cgroup cap;
+   - write access to its own output file only.
+
+   **The cache:** its key covers the module hash, the `wamrc` binary's hash, the flags, the
+   target and the CPU. Trusted code computes the key and inserts the entry, so a `wamrc`
+   compromised by one module can't plant code for another.
+5. **The `.aot` must be pinned to the A72 like the kernel.** The kernel build refuses LSE
+   atomics, which would hang the Pi; an `.aot` needs the same check.
+6. **The guest refuses what it shouldn't run:** XIP (now refused), `--fuel` with an AOT module
+   (WAMR meters only the interpreter), and any AOT file the host didn't announce.
+7. **Code reuse:** ROP can call libc's `mprotect` directly, in every kernel. ADR 0003 already
+   notes that the A72 has neither BTI nor pointer authentication. A sealed policy would be cheap
+   defense in depth: execute granted only once, on ranges the loader mapped, never writable
+   again.
+
 ## Not done yet
 
 - **Pi numbers:** `cpu_work` under AOT against the interpreter and wasmtime, plus cold start
   with the AOT load.
+- **`make check` only runs `gen-wamr-sources.sh --check`,** not `--check --aot` (the Makefile
+  is protected). That belongs in the harness PR, so the AOT list can't drift after a WAMR
+  bump.
 - **The product path:**
   - `wasmbox run` compiles, or finds in its cache, the module's `.aot`;
   - the input header says "AOT, from the host";

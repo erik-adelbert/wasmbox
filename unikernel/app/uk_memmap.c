@@ -103,13 +103,19 @@ int os_mprotect(void *addr, size_t size, int prot)
 {
 	size_t len = page_round(size);
 
-	if (!addr)
-		return 0;
+	/*
+	 * Nothing to change succeeds, as on Linux, but never as a grant of
+	 * execute, which needs a real range. A size that overflows fails.
+	 */
+	if (!addr || !size)
+		return (prot & MMAP_PROT_EXEC) ? -1 : 0;
+	if (!len)
+		return -1;
 #if defined(WASMBOX_AOT) && !defined(WASMBOX_TEST_DENY_EXEC)
-	if (!len || ((prot & MMAP_PROT_EXEC) && (prot & MMAP_PROT_WRITE)))
+	if ((prot & MMAP_PROT_EXEC) && (prot & MMAP_PROT_WRITE))
 		return -1;
 #else /* the interpreter; aotdeny: shows a refusal fails the load */
-	if (!len || (prot & MMAP_PROT_EXEC))
+	if (prot & MMAP_PROT_EXEC)
 		return -1;
 #endif
 	return mprotect(addr, len, map_prot(prot));

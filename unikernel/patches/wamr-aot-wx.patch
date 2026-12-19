@@ -1,8 +1,24 @@
 diff --git a/core/iwasm/aot/aot_loader.c b/core/iwasm/aot/aot_loader.c
-index 771ef87f..d1a0f337 100644
+index 771ef87f..2e43cf7f 100644
 --- a/core/iwasm/aot/aot_loader.c
 +++ b/core/iwasm/aot/aot_loader.c
-@@ -2679,13 +2679,8 @@ try_merge_data_and_text(const uint8 **buf, const uint8 **buf_end,
+@@ -582,10 +582,12 @@ load_target_info_section(const uint8 *buf, const uint8 *buf_end,
+     }
+ 
+     /* Check target elf file type */
+-    if (target_info.e_type != E_TYPE_REL && target_info.e_type != E_TYPE_XIP) {
++    /* WasmBox: relocatable only. XIP code would run from the input buffer,
++       which the loader would relocate and then make executable in place
++       (W^X, ADR 0003). */
++    if (target_info.e_type != E_TYPE_REL) {
+         set_error_buf(error_buf, error_buf_size,
+-                      "invalid object file type, "
+-                      "expected relocatable or XIP file type but got others");
++                      "invalid object file type, expected relocatable");
+         return false;
+     }
+ 
+@@ -2679,13 +2681,8 @@ try_merge_data_and_text(const uint8 **buf, const uint8 **buf_end,
      }
  #endif
  
@@ -18,7 +34,7 @@ index 771ef87f..d1a0f337 100644
  
      module->merged_data_text_sections = sections;
      module->merged_data_text_sections_size = (uint32)total_size;
-@@ -3911,7 +3906,13 @@ load_relocation_section(const uint8 *buf, const uint8 *buf_end,
+@@ -3911,7 +3908,13 @@ load_relocation_section(const uint8 *buf, const uint8 *buf_end,
          uint8 *mmap_addr = module->literal - sizeof(uint32);
          uint32 total_size =
              sizeof(uint32) + module->literal_size + module->code_size;
@@ -33,7 +49,7 @@ index 771ef87f..d1a0f337 100644
      }
  
      map_prot = MMAP_PROT_READ;
-@@ -3933,7 +3934,12 @@ load_relocation_section(const uint8 *buf, const uint8 *buf_end,
+@@ -3933,7 +3936,12 @@ load_relocation_section(const uint8 *buf, const uint8 *buf_end,
              /* ".rodata.strn.m" */
              || !strncmp(data_section->name, ".rodata.str",
                          strlen(".rodata.str"))) {
@@ -47,7 +63,37 @@ index 771ef87f..d1a0f337 100644
          }
      }
  
-@@ -4353,7 +4359,9 @@ create_sections(AOTModule *module, const uint8 *buf, uint32 size,
+@@ -3977,6 +3985,8 @@ load_from_sections(AOTModule *module, AOTSection *sections,
+     AOTSection *section = sections;
+     const uint8 *buf, *buf_end;
+     uint32 last_section_type = (uint32)-1, section_type;
++    /* WasmBox: code becomes RX in the relocation section's handler only */
++    bool seen_relocation = false;
+     uint32 i, func_index, func_type_index;
+     AOTFuncType *func_type;
+     AOTExport *exports;
+@@ -3996,6 +4006,8 @@ load_from_sections(AOTModule *module, AOTSection *sections,
+             return false;
+         }
+         last_section_type = section_type;
++        if (section_type == AOT_SECTION_TYPE_RELOCATION)
++            seen_relocation = true;
+         switch (section_type) {
+             case AOT_SECTION_TYPE_TARGET_INFO:
+                 if (!load_target_info_section(buf, buf_end, module, error_buf,
+@@ -4056,8 +4068,9 @@ load_from_sections(AOTModule *module, AOTSection *sections,
+         section = section->next;
+     }
+ 
+-    if (last_section_type != AOT_SECTION_TYPE_RELOCATION
+-        && last_section_type != AOT_SECTION_TYPE_CUSTOM) {
++    if (!seen_relocation
++        || (last_section_type != AOT_SECTION_TYPE_RELOCATION
++            && last_section_type != AOT_SECTION_TYPE_CUSTOM)) {
+         set_error_buf(error_buf, error_buf_size, "section missing");
+         return false;
+     }
+@@ -4353,7 +4366,9 @@ create_sections(AOTModule *module, const uint8 *buf, uint32 size,
                      total_size = (total_size + 3) & ~((uint64)3);
                      if (total_size >= UINT32_MAX
                          || !(aot_text =
