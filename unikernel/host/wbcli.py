@@ -317,8 +317,10 @@ def host_ram_mib():
     return None
 
 
-# QEMU's seccomp filter, on every run, cold or pooled (ADR 0006's threat model; the threat
-# model's G1, #126): an escaped guest's QEMU can't spawn, raise its privileges or change
+# QEMU's seccomp filter, on every run where QEMU runs on Linux, cold or pooled (ADR 0006's
+# threat model; the threat model's G1, #126). On Linux a QEMU without seccomp fails the run
+# rather than run unfiltered; macOS has no seccomp (Homebrew's QEMU rejects -sandbox), and its
+# Docker fallback's QEMU is Linux's. an escaped guest's QEMU can't spawn, raise its privileges or change
 # scheduling and CPU affinity, and obsolete syscalls are refused. (It can still raise its own
 # soft RLIMIT_CPU up to the hard one: the CLI and the pool poll its CPU time too.)
 SANDBOX = ["-sandbox", "on,obsolete=deny,elevateprivileges=deny,spawn=deny,resourcecontrol=deny"]
@@ -335,10 +337,10 @@ def qemu_command(accel, kernel, rootfs, tmp, timeout, tag, ram_mib, memory, fuel
         machine = ["-machine", "virt", "-accel", "tcg,tb-size=128", "-cpu", "cortex-a72"]
     fstab = 'vfs.fstab=[ "none:/:ramfs" "initrd0:/:extract" "none:/dev:devfs" ]'
 
-    def args(k, r, d):
+    def args(k, r, d, linux):
         return machine + [
             "-m", "%dM" % ram_mib, "-nodefaults", "-display", "none", "-monitor", "none",
-            "-serial", "stdio", "-no-reboot", "-nic", "none", *SANDBOX,
+            "-serial", "stdio", "-no-reboot", "-nic", "none", *(SANDBOX if linux else []),
             "-kernel", k, "-initrd", r,
             "-drive", "file=%s/in.img,if=none,id=in,format=raw,readonly=on" % d,
             "-device", "virtio-blk-device,drive=in,discard=off,write-zeroes=off",
@@ -349,7 +351,8 @@ def qemu_command(accel, kernel, rootfs, tmp, timeout, tag, ram_mib, memory, fuel
                 " -T %d" % tree_cap if tree_cap else "")]
 
     if shutil.which("qemu-system-aarch64"):
-        return ["qemu-system-aarch64"] + args(kernel, rootfs, tmp), None
+        return ["qemu-system-aarch64"] + args(kernel, rootfs, tmp,
+                                              sys.platform.startswith("linux")), None
     if accel != "tcg":
         raise RuntimeError("no host QEMU: KVM needs qemu-system-aarch64 on the host")
     img = build_image()
@@ -366,7 +369,7 @@ def qemu_command(accel, kernel, rootfs, tmp, timeout, tag, ram_mib, memory, fuel
                 '&& exec "$@"', str(secs)]
     cmd += ["qemu-system-aarch64"]
     return cmd + args("/k/" + os.path.basename(kernel), "/r/" + os.path.basename(rootfs),
-                      "/d"), name
+                      "/d", True), name
 
 
 class Console:
