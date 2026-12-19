@@ -109,10 +109,25 @@ From the review of the spike (#112):
    defense in depth: execute granted only once, on ranges the loader mapped, never writable
    again.
 
+## Pi numbers (once CI builds it)
+
+`build-bench.sh` builds what the bench needs, where the other kernels are built, into
+`$WASMBOX_WORK/out/bench/aot/`:
+- the aot kernel;
+- `wamrc`, built from the pinned WAMR (as patched; the patch touches only the guest's loader) against `llvm-19-dev` pinned by version, and run from a
+  small image (`libllvm19`, same version) with no network, the module read-only;
+- `cpu_work.aot`;
+- `aot.txt`: versions, flags, checksums.
+
+`bench/m2_cpu.py` then times two arms beside the rest, when the artifact has them:
+`aot_kernel_interp` and `aot_kernel_aot`. The `.aot` reaches the guest on an input disk built
+beforehand, through `wasmbox run --input-disk`, the test-only path the security tests use: the
+CLI itself still takes only wasm. CI must run `build-bench.sh` in its build job: that is a
+`harness` PR (the workflow).
+
 ## Not done yet
 
-- **Pi numbers:** `cpu_work` under AOT against the interpreter and wasmtime, plus cold start
-  with the AOT load.
+- **Cold start with the AOT load.**
 - **`make check` only runs `gen-wamr-sources.sh --check`,** not `--check --aot` (the Makefile
   is protected). That belongs in the harness PR, so the AOT list can't drift after a WAMR
   bump.
