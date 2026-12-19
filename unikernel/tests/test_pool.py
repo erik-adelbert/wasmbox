@@ -106,8 +106,9 @@ def wait_paused(n, proc=None, limit=300):
     return False
 
 
-def cold_qemu_thp(flags, sock=SOCK):
-    """THP_enabled of the QEMU a cold loop.wasm run starts, seen while it loops."""
+def cold_qemu_thp(flags, sock=SOCK, seccomp=None):
+    """THP_enabled of the QEMU a cold loop.wasm run starts, seen while it loops. seccomp: a list
+    that gets the same QEMU's Seccomp field (2: a filter, #126)."""
     with tempfile.TemporaryDirectory() as d:
         j = os.path.join(d, "r.json")
         cold = subprocess.Popen([sys.executable, WASMBOX, "run", "--pool", sock, "--json", j,
@@ -124,6 +125,8 @@ def cold_qemu_thp(flags, sock=SOCK):
                         with open("/proc/%s/cmdline" % pid, "rb") as f:
                             if f.read().split(b"\0")[0].endswith(b"qemu-system-aarch64"):
                                 seen_thp.append(thp_enabled(int(pid)))
+                                if seccomp is not None:
+                                    seccomp.append(status_field(int(pid), "Seccomp"))
                 except (OSError, ValueError, IndexError):
                     continue
             time.sleep(0.05)
@@ -142,6 +145,11 @@ def run(module, *args, flags=(), sock=SOCK, wait=True):
         with open(j) as f:
             res = json.load(f)
     return p, res
+
+
+def status_field(pid, name):
+    with open("/proc/%d/status" % pid) as f:
+        return [ln.split()[1] for ln in f if ln.startswith(name + ":")][0]
 
 
 def thp_enabled(pid):
@@ -296,10 +304,13 @@ try:
     p, r = run("io_args.wasm", flags=["--thp", "off"])
     check("THP off asked of a default pool: pooled", r.get("path") == "pooled" and
           r.get("thp") == "off", r)
-    seen_thp = cold_qemu_thp([], sock=os.path.join(POOL, "none.sock"))
+    seen_sc = []
+    seen_thp = cold_qemu_thp([], sock=os.path.join(POOL, "none.sock"), seccomp=seen_sc)
     p, r = run("io_args.wasm", sock=os.path.join(POOL, "none.sock"))
     check("a default cold run: its QEMU off THP, and the JSON says so",
           seen_thp == ["0"] and r.get("path") == "cold" and r.get("thp") == "off", (seen_thp, r))
+    check("a cold run's QEMU runs under seccomp too (#126), and the kernel says so",
+          seen_sc == ["2"], seen_sc)
 
     cmds, filters = [], []
     for pid in qemus():

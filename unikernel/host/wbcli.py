@@ -317,6 +317,13 @@ def host_ram_mib():
     return None
 
 
+# QEMU's seccomp filter, on every run, cold or pooled (ADR 0006's threat model; the threat
+# model's G1, #126): an escaped guest's QEMU can't spawn, raise its privileges or change
+# scheduling and CPU affinity, and obsolete syscalls are refused. (It can still raise its own
+# soft RLIMIT_CPU up to the hard one: the CLI and the pool poll its CPU time too.)
+SANDBOX = ["-sandbox", "on,obsolete=deny,elevateprivileges=deny,spawn=deny,resourcecontrol=deny"]
+
+
 def qemu_command(accel, kernel, rootfs, tmp, timeout, tag, ram_mib, memory, fuel=None,
                  cpu_limit=None, max_output=0, tree_cap=0):
     """The QEMU command (a list) and the container name, if it runs in one."""
@@ -331,7 +338,7 @@ def qemu_command(accel, kernel, rootfs, tmp, timeout, tag, ram_mib, memory, fuel
     def args(k, r, d):
         return machine + [
             "-m", "%dM" % ram_mib, "-nodefaults", "-display", "none", "-monitor", "none",
-            "-serial", "stdio", "-no-reboot", "-nic", "none",
+            "-serial", "stdio", "-no-reboot", "-nic", "none", *SANDBOX,
             "-kernel", k, "-initrd", r,
             "-drive", "file=%s/in.img,if=none,id=in,format=raw,readonly=on" % d,
             "-device", "virtio-blk-device,drive=in,discard=off,write-zeroes=off",
@@ -778,11 +785,7 @@ def pool_main(opts):
                                       opts.memory, None, None, opts.max_output,
                                       opts.dir_out_max)
         assert container is None
-        # seccomp (ADR 0006's threat model): an escaped guest's QEMU can't spawn, raise its
-        # privileges or change scheduling and CPU affinity, and obsolete syscalls are refused.
-        # (It can still raise its own soft RLIMIT_CPU up to the hard one: the pool polls too.)
-        return cmd + ["-sandbox", "on,obsolete=deny,elevateprivileges=deny,spawn=deny,"
-                      "resourcecontrol=deny"]
+        return cmd  # with SANDBOX, as every run's QEMU
 
     if not 1 <= opts.max_age <= 86400:
         die("--max-age must be 1..86400 seconds")
