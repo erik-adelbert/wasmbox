@@ -283,16 +283,22 @@ CI run 50445322945 (#114's, the Pi under KVM, 5 runs interleaved with the other 
 | **aot kernel, `cpu_work.aot`** | **0.191 s** | 0.257 s | **0.448 s** |
 
 - **AOT does the work 21× faster than the interpreter** (−95.3%), on the same kernel.
-- **Adding the AOT runtime doesn't slow the interpreter** (−0.8%, within the noise).
-- **Against wasmtime (Cranelift),** by ratio across runs: #45's baselines gave wasmtime
-  4.55% of WasmBox's interpreted work time (94.3 ms against 2072 ms). AOT here is 4.64% of
-  the product's. Those baselines used a different round count and run, so read this only
-  as AOT closing the compute gap to about 2%, not as a direct measurement.
-- **Loading the `.aot`** costs nothing visible at 0 rounds (0.257 s against 0.259 s
-  interpreted). This module is small (67 KB), so cold start with a large module is still
-  unmeasured.
-- **Reproducible:** CI's `cpu_work.aot` has the same sha256 as the one built in the sandbox
-  (`a67c50cc…`).
+- **No measurable slowdown from adding the AOT runtime to the interpreter:** −0.8%, inside
+  a run-to-run spread of 1–3% (2000-round totals 4.370–4.433 s on the product kernel,
+  4.330–4.466 s on the aot kernel). A cost of 1–2% isn't ruled out.
+- **Against wasmtime (Cranelift), comparable, within the noise.** By ratio across runs, #45's
+  baselines gave wasmtime 4.55% of WasmBox's interpreted work time (94.3 ms against
+  2072 ms); AOT here is 4.64% of the product's. But that wasmtime figure is a difference of
+  two medians and good to only about ±7%. The same file's other wasmtime subjects
+  (Firecracker 82.5 ms, Podman 85.3 ms, gVisor 92.2 ms) would put AOT 2–17% behind. The
+  baselines also used another run and round count. A direct comparison needs both in one
+  run.
+- **Loading the `.aot`:** nothing visible at 0 rounds, at a resolution of about 10–20 ms
+  (median 0.257 s against 0.259 s interpreted; QEMU CPU 233 ms against 242 ms). That
+  comparison includes the delivery path, since only the AOT arm uses `--input-disk`. The
+  module is small (66,964 bytes), so cold start with a large module is still unmeasured.
+- **Reproducible:** CI's `cpu_work.aot` (sha256 `a67c50ccd7e83e2c3e817a0cf628cf4ff7224ef4a0b6bf7fd43b0e451db07640`, in the JSON's
+  `aot_build`) is byte for byte the one built in the sandbox from the same inputs.
 - **What isn't measured:** the host-side `wamrc` compile (a per-module cost the cache
   amortises), and anything but `cpu_work`.
 

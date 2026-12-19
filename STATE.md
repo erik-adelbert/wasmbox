@@ -15,7 +15,8 @@ against Debian's LLVM 19; an `aot` kernel (build.sh variant, WAMR's loader patch
 checked mprotect) runs M1's behaviour tests AOT-compiled under TCG
 (`design/research/aot-spike/`). wamrc will run on the runner host, contained, with a cache
 (Erika). CI builds it (#114); on the Pi, `cpu_work` takes 0.191 s AOT against 4.085 s
-interpreted (21×), within about 2% of wasmtime by ratio (`bench/README.md`). Next: ADR 0009, the product path. M0 follow-ups #8–#11 merged (#36). Issues #13–#17. Spike (#13), both approaches done under QEMU
+interpreted (21×), comparable to wasmtime within the noise of a cross-run ratio
+(`bench/README.md`). Next: ADR 0009, the product path. M0 follow-ups #8–#11 merged (#36). Issues #13–#17. Spike (#13), both approaches done under QEMU
 TCG, `-cpu cortex-a72`:
 - **native port works**: WAMR built into a Unikraft app over musl prints `hello from wasm`, exits
   cleanly with the module's exit code, traps out-of-bounds stores (far, at the edge, and 32-bit wrap),
