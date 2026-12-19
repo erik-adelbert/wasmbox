@@ -124,8 +124,10 @@ the `harness` PR test/44-pool-security:
    m2-baselines-20261218T164401Z-2101ddc1eca9.json, all 7 subjects): hello to its result line,
    wasmbox pooled 346 ms, cold 469, Podman 449 (exit 707), gVisor 545, Firecracker 551; memory
    per hello run 57 MiB for WasmBox and Firecracker, 19-20 MiB Podman and gVisor; cpu_work
-   2.07 s in WasmBox against 82-94 ms for wasmtime anywhere (the interpreter, 22-25x). Open:
-   64 MiB in use costs WasmBox 52-54 MiB, not 64 (#95). #94 (done): iwasm's -Os (CMake MinSizeRel) was
+   2.07 s in WasmBox against 82-94 ms for wasmtime anywhere (the interpreter, 22-25x). #95 (done):
+   64 MiB in use cost WasmBox 52-54 MiB because of QEMU's transparent huge pages: with THP off,
+   64.0 MiB (KVM; TCG the same); and THP adds ~23 MiB to every VM (hello 69.2 against 46.5
+   MiB): running QEMU without it is #105, once its time cost is measured. #94 (done): iwasm's -Os (CMake MinSizeRel) was
    the gap; at -O2 iwasm runs cpu_work within about 1% of WasmBox (4.23 against 4.19 s on
    the Pi); the closest native build (A72, no hardening) is 2.5% faster, so the VM with gcc 14
    and musl costs ~2-3%; A72 tuning changes nothing measurable, Ubuntu's hardening ~4%; the iwasm baseline is now

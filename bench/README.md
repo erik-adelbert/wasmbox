@@ -208,6 +208,29 @@ one; from #94 on, `iwasm` is `-O2` and `iwasm-Os` the old build.
   #94 on M1's iwasm start-up and RSS and the baselines' iwasm numbers (start, CPU, size) come
   from it; `iwasm-Os` stays, for comparison with earlier results (#45's baselines among them).
 
+## M2: memory and transparent huge pages (#95)
+
+#45's baselines had 64 MiB in use costing WasmBox 52–54 MiB, where it costs every other subject
+64–70. `bench/m2_mem.py` now runs hello and `mem_touch 64` at the same guest RAM (`--memory 80M`),
+under KVM and TCG, once as the host runs QEMU and once with `PR_SET_THP_DISABLE` inherited by it
+(a probe child shows `THP_enabled: 0` first). `m2-mem-20261219T013352Z-4f10db5c9e3d.json` (CI run 50421408165, the Pi, Ubuntu's THP
+`madvise`, which QEMU asks for on guest RAM; QEMU's peak RSS, medians of 5):
+
+| | hello | `mem_touch 64` | 64 MiB in use costs |
+|---|---|---|---|
+| KVM, the host's THP | 69.2 MiB | 122.0 MiB | 52.8 MiB |
+| KVM, THP off | **46.5 MiB** | 110.5 MiB | **64.0 MiB** |
+| TCG, the host's THP | 70.9 MiB | 125.8 MiB | 55.0 MiB |
+| TCG, THP off | 48.8 MiB | 113.8 MiB | 65.0 MiB |
+
+- **Huge pages were the gap:** the boot touches guest RAM here and there, and each touch backs a
+  2 MiB page; the module's memory then lands partly in pages already backed. With THP off,
+  64 MiB costs 64.0 MiB. Not KVM's: TCG shows the same. `/proc/vmstat` counts 41 huge-page
+  faults per run with THP, none without.
+- **The cost of that:** THP adds about 23 MiB to every VM that touches little (hello: 69.2
+  against 46.5 MiB), a third of its footprint. Whether WasmBox should run QEMU without THP,
+  and what it would cost in time, is #105.
+
 ## M2: baselines (#45)
 
 `bench/m2_baselines.py` compares WasmBox (cold, and pooled) with WAMR's iwasm, and with wasmtime
@@ -245,7 +268,8 @@ allowing `runsc` user namespaces). Times are from the spawn; memory is the run's
   (pooled, after #86, at a lower CPU clock), not this run's.
 - **Memory:** a WasmBox run holds as much as a Firecracker microVM (57 MiB; for a pooled run, 48
   of them are the slot's QEMU and guest), three times a container or gVisor (19–20 MiB). 64 MiB
-  in use costs the others 64–70 MiB; WasmBox less (52–54 MiB), not explained yet.
+  in use costs the others 64–70 MiB; WasmBox less (52–54 MiB): QEMU's transparent huge pages,
+  see #95.
 - **Firecracker on the Pi's GICv2:** it booted and ran every round. The JSON's `gic` is the
   host's (GICv2 only, so Firecracker can't have created a GICv3), not read from Firecracker.
 - **Compute:** on `cpu_work`, WasmBox takes 2.07 s where wasmtime takes 82–94 ms, isolated or
