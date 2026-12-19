@@ -1,6 +1,7 @@
 # ADR 0008: QEMU without transparent huge pages by default
 
-- Status: proposed
+- Status: accepted (Erika, 2026-12-19: "make thp off by default where it applies";
+  implemented in #105's follow-up PR)
 - Date: 2026-12-19
 - Deciders: Erika
 - Evidence: #95 (`bench/results/m2-mem-20261219T013352Z-4f10db5c9e3d.json`), #105
@@ -41,7 +42,7 @@ About 14 ms of the cold run's 25.7 ms is how #107 sets the flag, not THP: the CL
 falls while QEMU runs, and the two sides' ranges overlap there; pooled, 6–8 ms from the go,
 also overlapping. One run, host side first (bench/README.md #105, caveats).
 
-## Decision (proposed)
+## Decision
 
 1. **Off by default where it applies:** host QEMU on Linux. Elsewhere (the container fallback,
    or no `prctl`) the default resolves to `host`. Every result's `thp` reports the resolved

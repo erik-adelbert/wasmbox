@@ -10,7 +10,9 @@ Last updated: 2026-12-19 by Claude.
 `design/milestones/m1-review.md`. **M2 (complete WASM execution platform) accepted the same day**;
 its issues are under the GitHub milestone "M2". **M2's work is done: its review,
 `design/milestones/m2-review.md`, waits for Erika's sign-off**, with ADR 0008 (THP off by
-default, #105) proposed. **AOT spike (#111, Erika's request):** wamrc 2.4.6 builds
+default where it applies, #105) accepted and implemented: `wasmbox run` and `pool` default
+to `--thp off` on host QEMU on Linux, `host` elsewhere; only an explicit `--thp` must match a
+pool's slot. **AOT spike (#111, Erika's request):** wamrc 2.4.6 builds
 against Debian's LLVM 19; an `aot` kernel (build.sh variant, WAMR's loader patched for W^X and
 checked mprotect) runs M1's behaviour tests AOT-compiled under TCG
 (`design/research/aot-spike/`). wamrc will run on the runner host, contained, with a cache

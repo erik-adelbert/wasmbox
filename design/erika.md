@@ -342,6 +342,8 @@ What it needs, and why:
 - [X] ADR 0003 (2026-12-17): WAMR execution mode. Fast interpreter for M1, no JIT in the guest,
   AOT only after Pi measurements and with W^X. Accept by changing its status (or tell Claude), or
   comment on the PR.
+- [X] ADR 0008 (2026-12-19): QEMU without transparent huge pages by default where it applies
+  (host QEMU on Linux). Accepted by your instruction "make thp off by default where it applies".
 - [X] ADR 0007 (2026-12-17): WASI capability grants. It sets an import allowlist, and directories
   are copied in and copied out. All three steps are built and merged (#59, #61, #63). Accept by
   changing its status.

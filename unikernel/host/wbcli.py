@@ -450,23 +450,19 @@ def run_ram_mib(opts, module):
     return ram
 
 
-def spawn(cmd, cpu_ms_limit, container, thp_off=None):
+def spawn(cmd, cpu_ms_limit, container):
     """Start QEMU (or its container) with its console on a pipe. On host QEMU with a CPU
-    limit, the kernel's backstop: RLIMIT_CPU in whole seconds (SIGXCPU), and no core dump.
-    thp_off (wbpool.thp_off_fn(), looked up before the run's clock starts): host QEMU without
-    transparent huge pages (#105)."""
+    limit, the kernel's backstop: RLIMIT_CPU in whole seconds (SIGXCPU), and no core dump."""
     backstop_s = -(-cpu_ms_limit // 1000) + 1 if cpu_ms_limit else None
 
     def setup():
-        if thp_off:
-            thp_off()
         if cpu_ms_limit:
             resource.setrlimit(resource.RLIMIT_CPU, (backstop_s, backstop_s + 1))
             resource.setrlimit(resource.RLIMIT_CORE, (0, 0))  # no core of guest RAM
 
     proc = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                             stderr=subprocess.STDOUT, start_new_session=True,
-                            preexec_fn=setup if (cpu_ms_limit or thp_off) and not container
+                            preexec_fn=setup if cpu_ms_limit and not container
                             else None)
     return proc, backstop_s
 
@@ -562,10 +558,12 @@ def run_pooled(opts, module, argv):
     # The kernel's identity: its stat first (hashing it costs ~16 ms on the Pi); a pool that
     # didn't hash that very file finds no slot "of that kernel", and then gets the hash.
     try:
-        match = {"accel": opts.accel, "thp": opts.thp, "kernel_sha256": None,
+        match = {"accel": opts.accel, "kernel_sha256": None,
                  "kernel_stat": wbpool.stat_key(os.stat(opts.kernel))}
     except OSError as e:
         return None, "the kernel: %s" % e, None
+    if opts.thp is not None:  # ADR 0008: only an explicit --thp must match the pool's
+        match["thp"] = opts.thp
     mark("pool_needs")
     try:
         client = wbpool.PoolClient(opts.pool)
@@ -577,8 +575,9 @@ def run_pooled(opts, module, argv):
             got, why = client.take(needs, match)
             kernel_match = "stat"
             if got is None and why.endswith("of that kernel"):
-                match = {"accel": opts.accel, "thp": opts.thp,
-                         "kernel_sha256": wbpool.file_sha256(opts.kernel)}
+                match = {"accel": opts.accel, "kernel_sha256": wbpool.file_sha256(opts.kernel)}
+                if opts.thp is not None:
+                    match["thp"] = opts.thp
                 got, why = client.take(needs, match)
                 kernel_match = "sha256"
         except (OSError, ValueError) as e:
@@ -680,15 +679,26 @@ def run(opts, module, argv):
         cmd, container = qemu_command(opts.accel, opts.kernel, rootfs, tmp, opts.timeout, tag,
                                       ram, opts.memory, opts.fuel, opts.cpu_ms,
                                       opts.max_output, opts.tree_cap)
-        thp_off = None
-        if opts.thp == "off":
-            if container:  # it would run with the host's THP while the JSON said off
-                raise RuntimeError("--thp off needs QEMU on the host, not in a container")
-            thp_off = wbpool.thp_off_fn()
+        # ADR 0008: off by default where it applies (host QEMU on Linux), else the host's. Set
+        # in this process before the spawn: QEMU inherits it, and the spawn keeps Python's
+        # fast path. An explicit --thp off that can't apply is an error.
+        thp = opts.thp
+        if thp == "off" and container:  # it would run with the host's THP while the JSON said off
+            raise RuntimeError("--thp off needs QEMU on the host, not in a container")
+        if thp is None:
+            thp = "host" if container or not sys.platform.startswith("linux") else "off"
+        if thp == "off":
+            try:
+                wbpool.thp_off_self()
+            except OSError:
+                if opts.thp == "off":
+                    raise
+                thp = "host"
+        result["thp"] = thp
         console = Console(opts.console, tag)
         start = time.monotonic()
         mark("cold_spawn", start)  # the spawn begins
-        proc, backstop_s = spawn(cmd, opts.cpu_ms, container, thp_off)
+        proc, backstop_s = spawn(cmd, opts.cpu_ms, container)
         mark("cold_spawned")
         try:
             stopped = watch(proc, console, start + opts.timeout,
@@ -747,11 +757,13 @@ def pool_main(opts):
         work_dir(), "out", "product", "wasmbox_qemu-arm64"))
     if not os.path.isfile(kernel):
         die("missing %s (unikernel/build.sh builds the kernel)" % kernel)
-    if opts.thp == "off":
-        try:  # here, not in every slot's spawn, which would only back off and retry
-            wbpool.thp_off_fn()
-        except OSError as e:
+    try:  # here, not in every slot's spawn, which would only back off and retry
+        wbpool.thp_off_fn()
+        thp = opts.thp or "off"  # ADR 0008: off by default where it applies
+    except OSError as e:
+        if opts.thp == "off":
             die(str(e))
+        thp = "host"
     root = os.path.abspath(opts.dir)
     rootfs = os.path.join(root, "rootfs.cpio")
     cap = opts.max_output + (tree_room_n(opts.dir_out_max, GRANTS_MAX) if opts.dir_out_max else 0)
@@ -786,7 +798,7 @@ def pool_main(opts):
         die("--memory-overhead must be 16M..16G")
     pool = wbpool.Pool(root, opts.size, make_cmd, lambda path: wbio.make_output(path, cap),
                        limits, kernel, accel, opts.max_age, cgroup=cgroup,
-                       memory_overhead=opts.memory_overhead, thp=opts.thp)
+                       memory_overhead=opts.memory_overhead, thp=thp)
     try:
         pool.open()  # creates root (0700), kills an earlier pool's QEMUs, clears its slots
     except (OSError, RuntimeError) as e:
@@ -836,8 +848,10 @@ def main(start=None):
     r.add_argument("--json")
     r.add_argument("--console")
     r.add_argument("--accel", choices=["kvm", "tcg"], default=os.environ.get("WASMBOX_ACCEL"))
-    r.add_argument("--thp", choices=wbpool.THP_MODES, default="host",
-                   help="QEMU's transparent huge pages: the host's setting, or off (#105)")
+    r.add_argument("--thp", choices=wbpool.THP_MODES,
+                   help="QEMU's transparent huge pages: off (the default where QEMU runs on a "
+                   "Linux host, ADR 0008) or the host's setting; with --pool, a slot must "
+                   "match only when this is given")
     r.add_argument("--kernel")
     r.add_argument("--rootfs")
     r.add_argument("--pool", help="a pool's socket: run in one of its paused QEMUs if one "
@@ -858,8 +872,9 @@ def main(start=None):
     p.add_argument("--input-size", type=parse_size, default="64M",
                    help="each slot's input disk, sparse (default 64M)")
     p.add_argument("--accel", choices=["kvm", "tcg"], default=os.environ.get("WASMBOX_ACCEL"))
-    p.add_argument("--thp", choices=wbpool.THP_MODES, default="host",
-                   help="the slots' transparent huge pages: the host's setting, or off (#105)")
+    p.add_argument("--thp", choices=wbpool.THP_MODES,
+                   help="the slots' transparent huge pages: off (the default, ADR 0008) or "
+                   "the host's setting")
     p.add_argument("--kernel")
     p.add_argument("--cgroup", default="auto",
                    help="the delegated cgroup v2 directory the pool puts its slots in (auto: "

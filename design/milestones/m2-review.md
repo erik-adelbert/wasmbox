@@ -80,7 +80,7 @@ in the latest run.
    AppArmor profile (removed after the run, 2026-12-19).
 5. **One host, mostly one run per result.** Every number is the Pi 4 (GICv2). Results record
    machine, kernel, commit and toolchain; spreads are in the JSONs.
-6. **THP's default is open:** ADR 0008 (§6).
+6. **THP's default:** ADR 0008, accepted 2026-12-19: off where it applies.
 7. **The unikernel keeps WAMR's `assert()`s on** (`gen-wamr-sources.sh` drops `-DNDEBUG`, as in
    every test so far). Their cost was never isolated; with the VM, compiler and libc
    differences together, WasmBox runs `cpu_work` within a few % of iwasm at `-O2` (#94).
