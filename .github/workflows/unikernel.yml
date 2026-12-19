@@ -169,6 +169,9 @@ jobs:
       - name: Guest pool security tests (KVM, issue 44)
         if: ${{ !cancelled() }}
         run: PYTHONDONTWRITEBYTECODE=1 tests/security/pool/test_slots.py
+      - name: QEMU confinement security tests (Pi kernel, issue 135)
+        if: ${{ !cancelled() }}
+        run: PYTHONDONTWRITEBYTECODE=1 tests/security/qemu/test_confine.py
       - name: Upload KVM logs
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

@@ -113,8 +113,28 @@ container and reads the disk through the bind mount without waiting for it to ex
 - **Seccomp** on every run whose QEMU runs on Linux, cold or pooled, and on the Docker
   fallback (#126): `-sandbox on,obsolete=deny,elevateprivileges=deny,spawn=deny,
   resourcecontrol=deny`. It stops an escaped QEMU from spawning, changing privileges or
-  scheduling. **It doesn't stop it opening files or sockets:** an escaped QEMU reaches the
-  user's files and the network on every path (G2).
+  scheduling. It doesn't stop it opening files or sockets: the jail below does.
+- **The jail** (#135, `unikernel/host/wbjail.py`), on every run whose QEMU runs on a Linux
+  host, cold or pooled, applied just before exec; a kernel without Landlock fails the run:
+  - **Landlock:** QEMU reads and executes only its installation (`/usr`, `/lib`, `/lib64`,
+    `/bin`, `/sbin`); reads `/etc`, `/sys`, `/proc/sys`, its own `/proc` entry,
+    `/proc/{filesystems,meminfo,cpuinfo}`, `/dev/urandom`, the kernel and the initrd; reads
+    and writes `/dev/kvm`, `/dev/null` and the run's directory, where it can write its disks
+    and bind the pool's QMP socket but neither create nor remove a file. ABI 3 (6.2+) also
+    denies truncating; ABI 4 (the Pi's 6.8) every TCP bind and connect; ABI 6 (6.12+) scopes
+    signals and abstract Unix sockets. **Accepted:** `/etc` and `/sys` stay readable, and
+    what QEMU reads it can write to the output disk, so to the caller.
+  - **WasmBox's seccomp filter**, under QEMU's own: `connect()` fails (the network and Unix
+    sockets: Docker's, ssh-agent's), `socket()` only for `AF_UNIX` (the pool's QMP socket,
+    which QEMU serves), and `io_uring_setup`, `ptrace`, `process_vm_readv`/`writev` fail, and
+    so do the metadata calls Landlock doesn't mediate (chmod, chown, utimes, xattrs, truncate
+    by path). A foreign syscall ABI, x32 included, is killed.
+  - Evidence: `tests/security/qemu/test_confine.py`, each escape failing with the errno of
+    the layer meant to stop it; `unikernel/tests/test_pool.py` checks pooled QEMUs carry the
+    filter. Building the jail costs about 0.1 ms a run; its `preexec_fn` also costs Python's
+    vfork fast path (fork instead).
+  - **Not on macOS** (no Landlock or seccomp; a development host) **nor in the Docker
+    fallback** (its own box, G10).
 - **Pool slots:** a cgroup per slot with a memory ceiling and a pids limit (unless `--cgroup
   none`), PDEATHSIG (ADR 0006; `unikernel/tests/test_pool.py`), no core dump (`wbpool.py`
   `_slot_child`, untested). The cgroup bounds
@@ -226,9 +246,14 @@ blessed run once such a check is missing. With AOT:
 ## 7. Gaps and accepted risks
 
 - **G1. Seccomp on cold runs:** closed (#126, PR #128).
-- **G2. An escaped QEMU runs as the user (cold) or the pool's uid (pooled).** Seccomp doesn't
-  stop file or network access, and the cgroup doesn't hold it. Per-slot uids or user
-  namespaces, and a filter that also denies the network, are the next steps (M2 review, gap 1).
+- **G2. An escaped QEMU runs as the user (cold) or the pool's uid (pooled).** Tier 1 (#135):
+  on a Linux host the jail (§2 L4) confines it to its allowlist, with no network, Unix socket
+  connects, ptrace, or changes to the user's files' metadata. Left for tier 2 (M3: a uid per
+  slot or user and network namespaces, which need root setup; M2 review, gap 1): `kill()` on
+  the user's processes and datagrams to abstract Unix sockets below Linux 6.12; a datagram to a
+  Unix datagram socket it can name by path (`sendto` needs no connect); `stat()` of any path
+  (what exists, sizes); what its allowlist holds (`/etc`, `/sys`, its own disks); the cgroup,
+  which doesn't hold it. macOS and the Docker fallback have no jail.
 - **G3. Grants over WasmBox's own state** (#134). The CLI refuses a `:rw` grant that is, holds
   or lies in WasmBox's code (`unikernel/`), the work directory and the default one, or the
   CLI's bytecode cache if `PYTHONPYCACHEPREFIX` moves it; one that is or holds the kernel's or

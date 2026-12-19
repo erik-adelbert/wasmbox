@@ -297,7 +297,7 @@ def thp_off_self():
         raise OSError(ctypes.get_errno(), "prctl(PR_SET_THP_DISABLE) failed")
 
 
-def _slot_child(parent, cgroup_procs, thp="host"):
+def _slot_child(parent, cgroup_procs, thp="host", jail=None):
     """In the QEMU child, before exec: into the slot's cgroup first (everything after is
     accounted there), no core dump of guest RAM, preferred by the OOM killer, killed if the
     pool dies. Runs in the pool, and the returned setup in the child: the import, libc's
@@ -323,6 +323,8 @@ def _slot_child(parent, cgroup_procs, thp="host"):
             os._exit(127)
         if os.getppid() != parent:  # the pool died before prctl
             os._exit(127)
+        if jail:  # last: the cgroup and /proc writes above are outside its allowlist
+            jail.setup()
     return setup
 
 
@@ -412,10 +414,16 @@ class Slot:
                 "-S", "-qmp", "unix:%s,server=on,wait=off" % self.qmp_path]
             procs = pool.cgroups.new_slot(self.id, pool.slot_memory_max) \
                 if pool.cgroups else None
-            self.proc = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                                         stderr=subprocess.STDOUT, start_new_session=True,
-                                         preexec_fn=_slot_child(os.getpid(), procs,
-                                                                pool.thp))
+            jail = pool.confine(self.dir) if pool.confine else None
+            try:
+                self.proc = subprocess.Popen(cmd, stdin=subprocess.DEVNULL,
+                                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                             start_new_session=True,
+                                             preexec_fn=_slot_child(os.getpid(), procs,
+                                                                    pool.thp, jail))
+            finally:
+                if jail:
+                    jail.close()
         except BaseException:
             shutil.rmtree(self.dir, ignore_errors=True)
             if pool.cgroups:
@@ -462,8 +470,10 @@ class Pool:
     spawned or paused, size taken or running. max_age: a paused slot older is replaced."""
 
     def __init__(self, root, size, make_cmd, make_output, limits, kernel, accel,
-                 max_age=3600.0, log=None, cgroup=None, memory_overhead=256 << 20, thp="host"):
+                 max_age=3600.0, log=None, cgroup=None, memory_overhead=256 << 20, thp="host",
+                 confine=None):
         self.root = root
+        self.confine = confine  # confine(slot_dir): the slot's QEMU's jail (wbjail), or None
         self.cgroup_path = cgroup  # a delegated cgroup v2 directory, or None: no cgroups
         self.cgroups = None
         self.slot_memory_max = limits["guest_ram_mib"] * (1 << 20) + memory_overhead

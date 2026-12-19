@@ -131,3 +131,4 @@ m1-test: m1-build
 	PYTHONDONTWRITEBYTECODE=1 tests/security/wasi/test_wasi.py
 	PYTHONDONTWRITEBYTECODE=1 tests/security/wasi/test_grants.py
 	PYTHONDONTWRITEBYTECODE=1 tests/security/wasi/test_state.py
+	PYTHONDONTWRITEBYTECODE=1 tests/security/qemu/test_confine.py
