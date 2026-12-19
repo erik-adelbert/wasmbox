@@ -234,6 +234,42 @@ def overlap(grants):
                 raise wbio.GrantError("%s and %s overlap, and one is read-write" % (h, h2))
 
 
+def state_dirs(opts):
+    """WasmBox's own state, as (what, path): what a module must never write through a :rw grant
+    (threat model G3, ADR 0009 decision 4, #134). Whoever writes these chooses what later runs
+    boot or run: the CLI's own code and the kernels' build inputs, the kernels, and the pool."""
+    out = [("WasmBox's code", UNIKERNEL), ("the work directory", work_dir()),
+           ("the kernel's directory", os.path.dirname(opts.kernel))]
+    if opts.rootfs:
+        out.append(("the initrd's directory", os.path.dirname(opts.rootfs)))
+    if opts.pool:
+        out.append(("the pool's directory", os.path.dirname(os.path.abspath(opts.pool))))
+    return out
+
+
+def refuse_state(grants, state):
+    """Refuse a :rw grant that is, holds or lies in WasmBox's state, and any grant over a pool's
+    directory (it holds other runs' disks). By device and inode of the real paths, as overlap()
+    does, so symlinks on either side and case-insensitive aliases count. A state path that
+    doesn't exist yet counts as its nearest existing directory: a grant holding that could
+    create it."""
+    chains = []
+    for what, path in state:
+        p, exists = os.path.realpath(path), True
+        while not os.path.isdir(p):
+            p, exists = os.path.dirname(p), False
+        chains.append((what, path, _chain(p), exists))
+    for host, _, rw in grants:
+        g = _chain(host)
+        for what, path, c, exists in chains:
+            if not rw and what != "the pool's directory":
+                continue
+            if g[0] in c or (exists and c[0] in g):
+                raise wbio.GrantError(
+                    "%s overlaps %s (%s): a module could write what later runs boot or read "
+                    "other runs' disks; refused" % (host, what, path))
+
+
 def tree_room(opts):
     """Output-disk bytes for the copy-out of :rw grants (io-format.md): the budget, a record
     header per guest chunk and per grant's last one, and a skip record per grant."""
@@ -924,6 +960,7 @@ def main(start=None):
         try:
             opts.grants = [parse_dir(d) for d in opts.dir]
             overlap(opts.grants)
+            refuse_state(opts.grants, state_dirs(opts))
             opts.tree = wbio.build_tree(opts.grants, opts.dir_max, opts.tree_stats)
         except (wbio.GrantError, OSError) as e:
             ap.error("--dir: %s" % e)
