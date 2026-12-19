@@ -181,7 +181,10 @@ def variants(base_cmd, padded_cmd, initrd_cmd, ram):
     m = base_cmd[base_cmd.index("-machine") + 1]
     q = base_cmd.index("qemu-system-aarch64")
     v = {
-        "base": ("the product run, as wasmbox launches it (-m %dM)" % ram, base_cmd),
+        # QEMU started directly, with the host's THP: since ADR 0008, wasmbox's own default
+        # is off, so on memory this is the product as launched with --thp host.
+        "base": ("the product run, as wasmbox launches it with --thp host (-m %dM)" % ram,
+                 base_cmd),
         "qemu-alone": ("the same machine and devices, no guest code (-S), to the qmp_capabilities reply",
                        drop(base_cmd, ("-serial", None), ("-monitor", None)) +
                        ["-S", "-qmp", "stdio"]),

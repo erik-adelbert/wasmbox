@@ -283,6 +283,20 @@ def thp_off_fn():
     return off
 
 
+def thp_off_self():
+    """Turn transparent huge pages off for this process and what it execs from now on (ADR 0008
+    decision 2: set before the spawn, so QEMU inherits it without a pre-exec step). Raises
+    OSError where it can't."""
+    import ctypes
+    try:
+        prctl = ctypes.CDLL(None, use_errno=True).prctl
+    except (AttributeError, OSError):
+        raise OSError("--thp off needs Linux's prctl(PR_SET_THP_DISABLE)") from None
+    if prctl(PR_SET_THP_DISABLE, ctypes.c_ulong(1), ctypes.c_ulong(0), ctypes.c_ulong(0),
+             ctypes.c_ulong(0)) != 0:
+        raise OSError(ctypes.get_errno(), "prctl(PR_SET_THP_DISABLE) failed")
+
+
 def _slot_child(parent, cgroup_procs, thp="host"):
     """In the QEMU child, before exec: into the slot's cgroup first (everything after is
     accounted there), no core dump of guest RAM, preferred by the OOM killer, killed if the
@@ -857,7 +871,9 @@ class Pool:
         if match.get("accel", self.accel) != self.accel:
             self.send(c, jframe({"ok": False, "error": "the pool runs %s" % self.accel}))
             return
-        if match.get("thp", "host") != self.thp:  # absent: the default
+        # ADR 0008 decision 3: only an explicit --thp must match; a run that doesn't ask takes
+        # a slot whatever the pool runs (its result reports the pool's).
+        if "thp" in match and match["thp"] != self.thp:
             self.send(c, jframe({"ok": False, "error": "the pool runs THP %s" % self.thp}))
             return
         want = match.get("kernel_sha256", self.kernel_sha256)
