@@ -161,7 +161,7 @@ def main():
     qjs = os.path.join(mods_dir, "qjs-wasi.wasm")
     py_zip = os.path.join(mods_dir, "python-3.15.3-wasi_sdk-33.zip")
     m1.RUSAGE = os.path.join(out, "bench", "rusage")
-    for f in (product, aot_kernel, wamrc, qjs, tests_cpio, m1.RUSAGE) + ((py_zip,) * a.cpython):
+    for f in (product, aot_kernel, wamrc, qjs, tests_cpio, m1.RUSAGE) + ((py_zip,) if a.cpython else ()):
         if not os.path.isfile(f):
             m1.die("missing %s (the CI artifact; or unikernel/build.sh, bench/build-iwasm.sh, "
                    "bench/build-wamrc.sh, bench/fetch-modules.sh, "

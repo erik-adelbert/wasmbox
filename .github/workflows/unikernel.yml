@@ -102,7 +102,7 @@ jobs:
             ${{ runner.temp }}/uk/out/bench/
 
   # The same image and modules under KVM on the Pi 4 (no Docker there: run.sh uses the host QEMU).
-  # Only trusted code, as for kvm-smoke: pushes, manual runs, same-repo PRs.
+  # Only trusted code, as for kvm-smoke: pushes, manual and weekly runs, same-repo PRs.
   kvm:
     needs: build
     if: >-

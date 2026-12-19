@@ -42,8 +42,8 @@ as in `run.sh`. Read the caveats in `method` before comparing subjects: what `t_
 means differs between them, and `size_bytes` leaves out QEMU and glibc.
 
 CI runs it in the `unikernel` workflow's `bench` job on the Pi (manual and weekly runs, after
-the tests), and uploads the JSON as the `m1-bench` artifact. Results from a run on `main` are committed here. To run it by
-hand on an arm64 host with KVM and QEMU:
+the tests), and uploads the JSON as the `m1-bench` artifact. Results from a run on `main` are
+committed here. To run it by hand on an arm64 host with KVM and QEMU:
 
 ```bash
 unikernel/build.sh && bench/build-iwasm.sh       # needs Docker, then git, cmake, cc
