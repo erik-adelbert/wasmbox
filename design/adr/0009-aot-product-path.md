@@ -78,8 +78,9 @@ bounds, stack and indirect-call checks.
      pool slot disks (the pool hands `in.img` to any same-uid client) and the user's files. The
      threat model says so. What must not become a writer is the module itself.
    - **So grants must not cover WasmBox's own state.** The CLI refuses a `:rw` grant (ADR 0007)
-     that contains or equals the AOT cache, the kernels or the pool's root. A `--dir ~:rw`
-     would otherwise let any module, even an interpreted one, plant EL1 code for later runs.
+     that contains or equals the AOT cache, the kernels or the pool's root. A
+     `--dir ~/.cache:rw` would otherwise let any module, even an interpreted one, plant EL1
+     code for later runs.
    - **No MAC on the disk**, while those two rules hold. A MAC becomes necessary if disks are
      ever built by a less-trusted party, for example a remote client of the pool.
 5. **`wamrc` is pinned, and its flags are fixed.**
