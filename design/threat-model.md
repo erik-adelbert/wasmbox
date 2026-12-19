@@ -14,8 +14,8 @@ repository is public) and can make the module adapt within a run: probe, time, r
 **Who chooses the run's settings.** The caller's command line sets the grants (`--dir`), the
 limits (`--memory`, `--cpu-ms`, `--fuel`, `--timeout`, `--max-output`) and the kernel. When
 the caller is an agent the attacker can steer, the attacker may influence these too. WasmBox
-doesn't second-guess them. It should refuse those that would expose its own state, but doesn't
-yet (G3).
+doesn't second-guess them, except that it refuses grants that would expose its own state (G3,
+#134).
 
 **Assets**, in order:
 1. **The host:** the user's files, processes and credentials, and what the host can reach on
@@ -158,9 +158,9 @@ The CLI, the pool and the caller run as one user, and that user is trusted. So:
    (`wbcli.py`). ADR 0009 decision 4 removes `--input-disk` from the product before AOT.
 3. **The module must never write WasmBox's own state.** A `:rw` grant over a directory
    holding it, such as `--dir ~/.cache:rw` (the kernels live under it by default), would let
-   copy-back rewrite a kernel, the pool's directory or a future AOT cache. (`~` itself is
-   refused: copy-back needs a writable parent, `wbio.swap_ok`.) Nothing refuses such a grant
-   yet (G3).
+   copy-back rewrite a kernel, the CLI's own code, the pool's directory or a future AOT cache.
+   The CLI refuses such a grant (G3, #134: `wbcli.py` `refuse_state`;
+   `tests/security/wasi/test_state.py`).
 
 ## 4. AOT: what changes
 
@@ -229,7 +229,22 @@ blessed run once such a check is missing. With AOT:
 - **G2. An escaped QEMU runs as the user (cold) or the pool's uid (pooled).** Seccomp doesn't
   stop file or network access, and the cgroup doesn't hold it. Per-slot uids or user
   namespaces, and a filter that also denies the network, are the next steps (M2 review, gap 1).
-- **G3. Grants over WasmBox's own state aren't refused** (§3). ADR 0009 decision 4.
+- **G3. Grants over WasmBox's own state** (#134). The CLI refuses a `:rw` grant that is, holds
+  or lies in WasmBox's code (`unikernel/`), the work directory and the default one, or the
+  CLI's bytecode cache if `PYTHONPYCACHEPREFIX` moves it; one that is or holds the kernel's or
+  initrd's directory; and any grant reaching the pool's directory (with `--pool`). Compared by
+  device and inode of real paths, and a kernel, initrd or socket given through a symlink counts
+  as given and as resolved. Left:
+  - the AOT cache and blessed `.aot` files join the list when they exist (ADR 0009 decision 4);
+  - a pool the run doesn't name, and a cold run's temporary directory (a random name), aren't
+    known to the check;
+  - code outside WasmBox that later runs execute (`python3`, QEMU and Docker on `PATH`, the
+    user's site-packages) isn't WasmBox's state: a `:rw` grant over it is §5's copy-back
+    risk, the caller's choice;
+  - `--console` and `--json` write where the caller says, guest output included;
+  - copy-back re-checks only that the grant is still a directory, not that it is the same one:
+    a same-uid process retargeting a parent symlink mid-run could redirect it (trusted, §3;
+    hardening left).
 - **G4. W^X on heap memory rests on an assertion** (M1 review, gap 1). Assertions stay on; an
   upstream report is on hold (Erika).
 - **G5. The host's QEMU, kernel and firmware aren't pinned by WasmBox.** They come from
