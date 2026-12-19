@@ -17,7 +17,7 @@
 ADR 0003 deferred AOT until the Pi showed the interpreter's cost dominating. The M2 baselines
 showed the interpreter about 22× slower than wasmtime on `cpu_work`. Erika asked to try AOT
 (#111), and decided that `wamrc` runs on the host that runs the CLI, contained, with a cache.
-That now applies to opt-in `--aot` only, and the cache waits (decisions 1 and 7, amended for
+That now applies to opt-in `--aot` only (decisions 1 and 7, amended for
 #123).
 
 The spike produced three results.
@@ -127,10 +127,9 @@ bounds, stack and indirect-call checks.
    The CLI treats the output as hostile:
    - it opens it with `O_NOFOLLOW` and requires a regular file below a size bound;
    - it copies it out of the scratch directory, rather than renaming it.
-7. **A cache, per user, written only by the CLI.** *Proposed (#123):* Erika deferred the
-   choice between a compile budget and a cache to the background compile (decision 1). Until
-   then, an opt-in `--aot` run could compile every time, with no persistent cache, or use the
-   cache below: Erika's call. The rules below are what a cache would have to meet.
+7. **A cache, per user, written only by the CLI.** Opt-in `--aot` runs use it now (Erika,
+   2026-12-19), before the background compile (decision 1) is decided; whether that one adds
+   a compile budget is decided with it.
    - **The key** is the sha256 of:
      - the module;
      - the `wamrc` image digest, which covers the binary and `libLLVM`;
@@ -183,8 +182,8 @@ bounds, stack and indirect-call checks.
        of the bytes it packs, not of the file's path or stat;
      - refuses a `:rw` grant overlapping the cache, the kernels, the blessed `.aot` files or the
        pool root, including a grant below them and symlinked paths;
-     - when a cache exists: refuses a cache directory with the wrong owner or mode, and
-       ignores and recompiles an entry whose bytes don't match the recorded hash;
+     - refuses a cache directory with the wrong owner or mode;
+     - ignores and recompiles a cache entry whose bytes don't match the recorded hash;
      - fails the run when `wamrc` hangs, runs out of memory, writes past its cap, or tries the
        network.
    - **The aot kernel:**
@@ -296,10 +295,10 @@ Each work loop is one arithmetic loop; runs vary by up to 13%.
   executable: the case ADR 0003 decision 2 excludes.
 - **`wamrc` in its own microVM** (QEMU and KVM are already on the host). A stronger box for
   LLVM parsing hostile input than a uid, namespace and seccomp, at the cost of a boot per
-  compile. A candidate if the compile's containment proves weak; a cache, if there is one,
-  amortises the boot.
+  compile. A candidate if the compile's containment proves weak; the cache amortises the
+  boot.
 - **No persistent cache.** It removes cache poisoning entirely, at the cost of a compile on
-  every run. Proposed for opt-in `--aot` until the background compile is decided (decision 7).
+  every run. It remains the fallback if the cache's rules (decision 7) prove hard to hold.
 - **AOT by default for every module, with a cache** (this ADR's question in #123). Rejected for
   now: on the Pi the first run of a large module waits minutes, and every default run would put
   attacker-chosen wasm through LLVM.
