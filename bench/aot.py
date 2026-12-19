@@ -44,8 +44,9 @@ WASMBOX = os.path.join(ROOT, "unikernel", "host", "wasmbox")
 # The flags ADR 0009 decision 5 fixes.
 WAMRC_FLAGS = ["--target=aarch64v8", "--cpu=cortex-a72", "--bounds-checks=1",
                "--stack-bounds-checks=1", "--disable-simd"]
-RUN_TIMEOUT_S = 1800
-COMPILE_TIMEOUT_S = 1800
+# Within CI's 90-minute job: 3 compiles of each module, then 5 runs of 12 subjects and a warm-up.
+RUN_TIMEOUT_S = 600
+COMPILE_TIMEOUT_S = 900
 PY_ENV = ["PYTHONHOME=/", "PYTHONDONTWRITEBYTECODE=1"]
 JS_START = "console.log('r',0)"
 JS_WORK = "let s=0;for(let i=0;i<%d;i++)s=(s+i*i)%%1000003;console.log('r',s)"

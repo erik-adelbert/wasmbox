@@ -330,7 +330,7 @@ AOT runs `wamrc` on the host (ADR 0009). The `wamrc` CI builds for the Pi links 
 `libLLVM.so.19.1` (Ubuntu builds LLVM with `LLVM_LINK_LLVM_DYLIB`, which WAMR's compiler follows). So the Pi needs Ubuntu's `libllvm19`,
 at the version `bench/build-wamrc.sh` pins (about 130 MB with its dependencies).
 
-- [ ] On the Pi, from your admin account:
+- [x] On the Pi, from your admin account (done 2026-12-19: `1:19.1.1-1ubuntu1~24.04.2`):
   ```bash
   sudo apt-get update && sudo apt-get install -y libllvm19=1:19.1.1-1ubuntu1~24.04.2
   dpkg-query -W -f='${Version}\n' libllvm19

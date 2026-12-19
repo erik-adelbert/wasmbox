@@ -54,6 +54,16 @@ jobs:
       # The bench baselines (#17), built here: this runner has the Pi's Ubuntu 24.04 libc.
       - name: Build iwasm and the RSS helper
         run: bench/build-iwasm.sh
+      # AOT on the host (issue 121): wamrc against Ubuntu's LLVM 19, pinned in build-wamrc.sh (the
+      # Pi needs the same libllvm19), and the large modules bench/aot.py measures (pinned).
+      - name: Build wamrc for the Pi, fetch the large modules (issue 121)
+        run: |
+          v="$(sed -n 's/^LLVM_VERSION="\(.*\)"$/\1/p' bench/build-wamrc.sh)"
+          [[ -n "$v" ]] || { echo "::error::no LLVM_VERSION in bench/build-wamrc.sh"; exit 1; }
+          sudo apt-get update -q
+          sudo apt-get install -y -q --no-install-recommends "llvm-19-dev=$v"
+          bench/build-wamrc.sh
+          bench/fetch-modules.sh
       - name: Fetch wasmtime (pinned)
         run: |
           # shellcheck source=/dev/null
@@ -199,3 +209,31 @@ jobs:
             ${{ runner.temp }}/m2-mem.json
             ${{ runner.temp }}/m2-cpu.json
             ${{ runner.temp }}/m2-coldstart.json
+
+  # AOT on the Pi (issue 121, ADR 0009): wamrc's compile cost on this host, and cpu_work, QuickJS
+  # and CPython interpreted against AOT. Its own job: compiling CPython takes minutes here. Not on
+  # pull requests (about an hour of the single Pi): pushes to main and manual runs only.
+  aot:
+    needs: [build, kvm]
+    if: vars.KVM_RUNNER == 'true' && github.event_name != 'pull_request'
+    runs-on: [self-hosted, linux, arm64, kvm]
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Work dir
+        run: echo "WASMBOX_WORK=$RUNNER_TEMP/uk" >> "$GITHUB_ENV"
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: unikernel
+          path: ${{ runner.temp }}/uk/out
+      - name: AOT against the interpreter (KVM, issue 121)
+        run: PYTHONDONTWRITEBYTECODE=1 bench/aot.py --out "$RUNNER_TEMP/aot.json"
+      - name: Upload the results
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: aot-bench
+          retention-days: 90
+          if-no-files-found: error
+          path: ${{ runner.temp }}/aot.json
