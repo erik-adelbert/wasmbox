@@ -6,6 +6,16 @@ Results are JSON files in `bench/results/`, one per run, and each records:
 Only numbers from KVM-backed hosts (the Pi runner) count. TCG numbers are marked `kvm: false`
 and never compared with them.
 
+**Benchmarks never run per merge; only tests do.** The Pi is one machine, and the tests on every
+pull request and merge come first. In CI the benchmark jobs (`bench`, then `aot`) run only in a
+manual run of the `unikernel` workflow (Actions → unikernel → Run workflow, or
+`gh workflow run unikernel.yml`) and in its weekly run (Mondays, 03:23 UTC), each after that
+run's tests. Those runs share one concurrency group that never cancels: a benchmark that has
+started always finishes, a later one waits, and pushes don't touch it. (A third run queued
+behind a waiting one replaces it: GitHub keeps one waiting run per group.) While a benchmark
+runs, it holds the Pi: other runs' `kvm` jobs wait for it. A new benchmark goes into these jobs,
+never into the per-merge ones.
+
 ## M1: hello.wasm (#16, #17)
 
 `bench/m1.py` boots `hello.wasm` under three runtimes on the same host, `--runs` times each
@@ -31,8 +41,8 @@ recorded as `helper_true_ms`. A unikernel run counts only with WAMR's tagged `ex
 as in `run.sh`. Read the caveats in `method` before comparing subjects: what `t_first_output_ms`
 means differs between them, and `size_bytes` leaves out QEMU and glibc.
 
-CI runs it in the `unikernel` workflow's `bench` job on the Pi, after the tests, and uploads the
-JSON as the `m1-bench` artifact. Results from a run on `main` are committed here. To run it by
+CI runs it in the `unikernel` workflow's `bench` job on the Pi (manual and weekly runs, after
+the tests), and uploads the JSON as the `m1-bench` artifact. Results from a run on `main` are committed here. To run it by
 hand on an arm64 host with KVM and QEMU:
 
 ```bash
@@ -270,9 +280,10 @@ cgroups, no pooled run fell back cold) and `m2-cpu-20261219T034611Z-c00fba83bfa6
 ## AOT: what wamrc costs, and large modules (#121)
 
 For ADR 0009's question, whether AOT should be the default, `bench/aot.py` measures on the Pi:
-- **`wamrc`'s compile** (wall time, CPU, peak RSS through `bench/rusage`, whether it's
-  deterministic), on the host, without the containment ADR 0009 would add. Three modules: `cpu_work.wasm` (170 KB), QuickJS (1.6 MB)
-  and CPython 3.15 (32 MB).
+- **`wamrc`'s compile** (wall time, CPU, peak RSS through `bench/rusage`), on the host, without
+  the containment ADR 0009 would add. Once per module by default; `--compiles N` (N ≥ 2) also
+  checks that it's deterministic. Modules: `cpu_work.wasm` (170 KB) and QuickJS (1.6 MB); CPython
+  3.15 (32 MB) only with `--cpython`, which adds about an hour on the Pi.
 - **Each module interpreted against its `.aot`**, with a startup workload and a work loop: the
   same argv, environment, grant and guest RAM in both modes, every run's last output line
   checked and equal across modes. CPython runs with its standard library as a read-only
@@ -289,6 +300,10 @@ A first run in the sandbox (TCG and a fast host, so no numbers to publish) showe
 compiling CPython takes about 70 s there, with `wamrc` peaking at about 3.1 GiB (its VmHWM,
 read from `/proc`). The Pi
 runner's service has `MemoryMax=6G`.
+
+CI runs it in the `aot` job (manual and weekly runs, after `bench`) and uploads `aot.json` as the
+`aot-bench` artifact. The weekly run leaves CPython out; a manual run includes it when its
+`cpython` box is ticked (`gh workflow run unikernel.yml -f cpython=true`).
 
 ## M2: AOT, the spike (#111)
 
