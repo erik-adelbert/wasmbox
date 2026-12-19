@@ -18,7 +18,9 @@ checked mprotect) runs M1's behaviour tests AOT-compiled under TCG
 (`design/research/aot-spike/`). wamrc will run on the runner host, contained, with a cache
 (Erika). CI builds it (#114); on the Pi, `cpu_work` takes 0.191 s AOT against 4.085 s
 interpreted (21×), comparable to wasmtime within the noise of a cross-run ratio
-(`bench/README.md`). Next: ADR 0009, the product path. M0 follow-ups #8–#11 merged (#36). Issues #13–#17. Spike (#13), both approaches done under QEMU
+(`bench/README.md`). ADR 0009 proposed. Erika wants AOT as the default (2026-12-19): first #121 (measure
+`wamrc` and large modules on the Pi: `bench/aot.py`, QuickJS and CPython 3.15 both run under
+WasmBox interpreted and AOT), #122 (the guest threat model), then #123 (amend ADR 0009). M0 follow-ups #8–#11 merged (#36). Issues #13–#17. Spike (#13), both approaches done under QEMU
 TCG, `-cpu cortex-a72`:
 - **native port works**: WAMR built into a Unikraft app over musl prints `hello from wasm`, exits
   cleanly with the module's exit code, traps out-of-bounds stores (far, at the edge, and 32-bit wrap),

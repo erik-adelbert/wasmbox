@@ -324,6 +324,20 @@ What it needs, and why:
 - [x] Copy `~/m2-baselines.json` into this repo's working tree on your Mac (for example
   `scp pi:m2-baselines.json bench/results/`) and tell Claude, who commits it with a summary.
 
+## 6f. Pi: LLVM 19's library for wamrc (#121)
+
+AOT runs `wamrc` on the host (ADR 0009). The `wamrc` CI builds for the Pi links Ubuntu's
+`libLLVM.so.19.1` (Ubuntu builds LLVM with `LLVM_LINK_LLVM_DYLIB`, which WAMR's compiler follows). So the Pi needs Ubuntu's `libllvm19`,
+at the version `bench/build-wamrc.sh` pins (about 130 MB with its dependencies).
+
+- [ ] On the Pi, from your admin account:
+  ```bash
+  sudo apt-get update && sudo apt-get install -y libllvm19=1:19.1.1-1ubuntu1~24.04.2
+  dpkg-query -W -f='${Version}\n' libllvm19
+  ```
+  Expected: `1:19.1.1-1ubuntu1~24.04.2`. If apt says that version isn't available, paste its
+  output here: Ubuntu has moved on, and the pin in `bench/build-wamrc.sh` must follow.
+
 ## 7. Your recurring role
 
 - Sign PRs labeled `harness`. Claude pushes them with a stale `harness.lock` (the hooks only warn),
