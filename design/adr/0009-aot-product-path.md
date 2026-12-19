@@ -168,6 +168,11 @@ bounds, stack and indirect-call checks.
      - speculation;
    - the assertions stay on in the aot kernel, as in the product (M1 gap 1: an execute fault is
      stopped only by an assertion).
+
+   **Before blessed runtimes are AOT by default** (Erika, 2026-12-19): QEMU is contained
+   without root, the threat model's G2 tier 1 (#135): Landlock and our own seccomp filter,
+   so an escaped QEMU can't reach the user's files, the network or Unix sockets. And grants
+   over WasmBox's state are refused (G3, #134).
 10. **Tests** (`tests/security/aot/`, a harness PR), under TCG and KVM:
    - **The CLI:**
      - refuses an `.aot` as input;
@@ -262,6 +267,30 @@ Each work loop is one arithmetic loop; runs vary by up to 13%.
   for the rest.
 - **Still open:** what `--bounds-checks=1` costs on its own. WasmBox has no guard pages, so
   every memory access is checked explicitly; the numbers above include that cost.
+
+## Concerns and their status
+
+Every concern raised on this ADR and its threat model, for its acceptance. *Done* means merged,
+or in a named PR; *before default* means it must land before blessed runtimes are AOT by
+default; *deferred* names where it waits.
+
+| Concern | Status |
+|---|---|
+| A written guest threat model (decision 9) | done: `design/threat-model.md` (#122, #127) |
+| What `wamrc` costs on the Pi; large modules | done: #121, #130 (measured, decision 1 follows from it) |
+| W^X in the loader; two kernels | done: the spike, #112 |
+| Seccomp on cold runs (threat model G1) | done: #128 |
+| Grants over WasmBox's state (G3, decision 4) | #134, before default; the cache and blessed files join it when built |
+| An escaped QEMU reaches files, network, Unix sockets (G2) | tier 1 (#135), before default; tier 2 (uid or namespaces, needs root) deferred to M3 |
+| `--input-disk` in the product CLI (decision 4) | before AOT ships: part of the implementation |
+| What `--bounds-checks=1` costs alone | deferred: measured with the implementation |
+| Hashing the wasm and the `.aot` on every run (decision 11) | deferred: measured with the implementation |
+| `wamrc` reproducing the same bytes across hosts and image builds | deferred: checked when CI builds the blessed files |
+| A script taking control inside a blessed runtime (decision 11) | accepted risk: contained by the `.aot`'s checks; tests in decision 10 |
+| Background compile; budget or cache | deferred: option (a), later |
+| Blessed runtimes in the pool | deferred: promotion if a pattern shows |
+| A registry of compiled artifacts | out of scope (Erika) |
+| G4–G15 (assertion-based W^X, QEMU unpinned, side channels, fuzzing, ...) | deferred: they apply to interpreted runs too; tracked in the threat model |
 
 ## Consequences
 
