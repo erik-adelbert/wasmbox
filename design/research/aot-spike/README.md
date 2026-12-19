@@ -128,8 +128,9 @@ CLI itself still takes only wasm. CI must run `build-bench.sh` in its build job:
 ## Result
 
 On the Pi under KVM (`bench/README.md`, "M2: AOT"), `cpu_work` takes 0.191 s compiled ahead
-of time against 4.085 s interpreted on the same kernel, about 21× faster. By ratio, that is
-within about 2% of wasmtime's compute. Adding the AOT runtime doesn't slow the interpreter.
+of time against 4.085 s interpreted on the same kernel, about 21× faster. That is comparable
+to wasmtime's compute: a ratio across runs, good to several percent. Adding the AOT runtime
+slows the interpreter by nothing measurable (within 1–3% noise).
 
 ## Not done yet
 
