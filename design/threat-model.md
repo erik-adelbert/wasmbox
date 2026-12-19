@@ -1,0 +1,266 @@
+# WasmBox: the guest threat model
+
+Status: draft for review (#122). It is the threat model ADR 0003 decision 3 and ADR 0009
+decision 9 require before AOT ships. Each claim cites the code, test or ADR that backs it; a
+claim nothing backs says so.
+
+## 1. What WasmBox protects, and from whom
+
+**The attacker** writes the module: any WebAssembly bytes, its argv, environment and stdin,
+and the contents of the directories it is granted. Typically that is code an AI agent
+generated, and the attacker may have steered the agent. The attacker knows WasmBox's code (the
+repository is public) and can make the module adapt within a run: probe, time, retry.
+
+**Who chooses the run's settings.** The caller's command line sets the grants (`--dir`), the
+limits (`--memory`, `--cpu-ms`, `--fuel`, `--timeout`, `--max-output`) and the kernel. When
+the caller is an agent the attacker can steer, the attacker may influence these too. WasmBox
+doesn't second-guess them. It should refuse those that would expose its own state, but doesn't
+yet (G3).
+
+**Assets**, in order:
+1. **The host:** the user's files, processes and credentials, and what the host can reach on
+   the network.
+2. **WasmBox's own state:** the kernels, the build image, the pool's directory and socket, and
+   (with AOT) the compile cache. Whoever writes these controls later runs.
+3. **Other runs:** their inputs, outputs and grants, before, during and after this run.
+4. **The result's integrity:** the status, output and files copied back are what the module
+   produced inside its limits.
+5. **The host's availability:** CPU, memory, disk and I/O stay within the limits the caller
+   set.
+6. **The caller:** what the module prints, and what it brings back through `:rw` grants,
+   reaches the caller (often an agent) and the caller's files. See §5.
+
+**Out of scope:**
+- **Same-uid processes.** Anything running as the user who runs `wasmbox` is trusted. It can
+  read the user's files, write any pool slot's disks (the pool hands both disks to any same-uid
+  client, ADR 0006) and run QEMU itself.
+- **The harness and CI** (ADR 0001).
+- **The host kernel, KVM and the firmware**, which WasmBox relies on and doesn't test.
+- **Two runs that cooperate** through covert channels.
+
+## 2. The layers between the module and the host
+
+From the module outward.
+
+| # | Layer | What it enforces | Backed by |
+|---|---|---|---|
+| L1 | **WAMR's fast interpreter** (default) | wasm semantics: bounds-checked linear memory, typed calls, no access to native memory | WAMR 2.4.6, pinned (`unikernel/pins.sh`); behaviour tests (`unikernel/tests/`) |
+| L2 | **The guest** (Unikraft, one address space, EL1) | the import allowlist; grants in ramfs; output only through framed records; `--memory`; fuel; W^X on WAMR's mappings | ADR 0004, 0005, 0007; `tests/security/wasi/`, `runio/`, `wx/`; `unikernel/tests/test_run.py` |
+| L3 | **The VM** (KVM or TCG, QEMU's `virt` board) | the guest reaches only the board's devices (below), no network | ADR 0004; `wbcli.py` `qemu_command`; `tests/security/wasi/test_wasi.py` (no NIC) |
+| L4 | **QEMU on the host** | seccomp on Linux (#126). Pool slots also get a cgroup (unless `--cgroup none`). Cold runs get `RLIMIT_CPU` and no core dump only with `--cpu-ms` | ADR 0006; `wbcli.py`; `unikernel/tests/test_pool.py` |
+| L5 | **Host-side limits and parsing** | `--timeout`, `--cpu-ms` (polled), the output disk's size; parse the output disk; validate copy-back | ADR 0004, 0005, 0007; `tests/security/runio/`, `limits/`, `wasi/test_grants.py` |
+
+**Each layer and what breaking it gives.** Breaking L1 (a memory-safety bug in WAMR's
+interpreter, loader or WASI layer) gives the module the guest. From there it bypasses every L2
+control, including the output framing (below). L3, L4 and L5 are host-side, so they still hold.
+Breaking L3 (a bug in QEMU's devices or KVM) gives the module QEMU's process on the host: L4
+decides what that reaches. L5's limits are enforced by the host, so they hold even if L1 and L2
+fall. Its parsers face hostile bytes whenever L1 has fallen.
+
+### L1: the interpreter
+
+The module's code is data WAMR's C code interprets. No JIT runs in the guest (ADR 0003 decision
+2). WAMR's assertions stay on (M2 review, gap 7). The parsers that face attacker bytes are WAMR's
+loader (the module), the guest's grant unpacker (`unikernel/app/uk_grants.c`, after the host's
+`archive_check`), and WAMR's WASI layer. **None of them is fuzzed** (G9).
+
+### L2: the guest
+
+- **Imports:** only preview1 minus `proc_raise`, checked at load. WAMR's socket extension,
+  `wasi_unstable` and other module names are refused (ADR 0007 §1; `test_wasi.py`). The kernel
+  has no socket syscall (`test_wasi.py`, a symbol check).
+- **Files:** only the grants, copied into ramfs (ADR 0007 §2; `test_grants.py`).
+- **Output framing:** the module's writes become stdout or stderr records, and the final
+  status record is written once, by the guest (`unikernel/app/uk_runio.c`: `runio_status`).
+  Status-shaped bytes in the output stay data (`test_runio.py`). This is what makes a result
+  hard to forge, and it holds only while L1 and L2 hold (G8).
+- **Memory:** `--memory` caps linear memory: initial (`test_runio.py`) and grown
+  (`unikernel/tests/test_run.py`, `grow`).
+- **Fuel** (`--fuel`, fuel kernel): a deterministic count of interpreter dispatches. It is not
+  a CPU bound: host calls cost no fuel, and a bulk memory operation one dispatch whatever its
+  size (ADR 0005; the CLI's help).
+- **W^X:** WAMR's own mappings are never writable and executable at once. In the product kernel,
+  `os_mprotect` never grants execute (`unikernel/app/uk_memmap.c`; `tests/security/wx/`). This
+  gates WAMR's calls only: Unikraft's `mprotect` is linked in, and code reuse after a
+  control-flow hijack can call it. A fault on executing heap memory is stopped by a Unikraft
+  assertion, not a proper fault (M1 review, gap 1; G4).
+- **Input checks:** the guest checks the input disk's header, table, argv and environment
+  before it loads anything. It checks the tree region after parsing the module and checking
+  its imports, but before running it (`uk_runio.c` `runio_init`; `main.c`; `test_runio.py`,
+  `test_grants.py`). The host writes the input disk, not the attacker (§3).
+
+### L3: the VM
+
+The guest reaches the `virt` board's devices. Checked by dumping the device tree with the run's
+flags (QEMU 10.0, `-machine virt,dumpdtb=...`):
+- the two virtio-blk disks, on 2 of 32 virtio-mmio transports; the input disk is `readonly=on`
+  at QEMU, which holds even when the guest bypasses its driver (ADR 0004's probe);
+- the PL011 UART (the console);
+- **also, built into the board:** a PCIe host bridge (ECAM config space, no device behind
+  it), fw_cfg over MMIO, a PL031 RTC, a PL061 GPIO, CFI flash, a GICv2 with a v2m frame, the
+  architected timer, the PMU and PSCI.
+
+There is no network device (`-nic none`; `test_wasi.py`), display, monitor or USB.
+`-nodefaults` removes default devices, not the board's own. The Pi runs QEMU 8.2 under KVM
+with `-cpu host`, whose device tree wasn't dumped (G5).
+
+The host reads the output disk only after QEMU has exited (ADR 0004). On the Docker fallback,
+a normal exit returns after the container has exited; on a timeout kill, the CLI kills the
+container and reads the disk through the bind mount without waiting for it to exit (G10).
+
+### L4: QEMU on the host
+
+- **Seccomp** on every run whose QEMU runs on Linux, cold or pooled, and on the Docker
+  fallback (#126): `-sandbox on,obsolete=deny,elevateprivileges=deny,spawn=deny,
+  resourcecontrol=deny`. It stops an escaped QEMU from spawning, changing privileges or
+  scheduling. **It doesn't stop it opening files or sockets:** an escaped QEMU reaches the
+  user's files and the network on every path (G2).
+- **Pool slots:** a cgroup per slot with a memory ceiling and a pids limit (unless `--cgroup
+  none`), PDEATHSIG (ADR 0006; `unikernel/tests/test_pool.py`), no core dump (`wbpool.py`
+  `_slot_child`, untested). The cgroup bounds
+  the guest. An escaped QEMU can rewrite its own limits or leave its cgroup (`wbpool.py`
+  `Cgroups`). All slots share the pool's uid (G2).
+- **Cold runs:** QEMU runs as the user. `RLIMIT_CPU` and no core dump apply only with
+  `--cpu-ms` (`wbcli.py` `spawn`). Without it, a crash can dump a core holding guest RAM,
+  grants included (G11). Cold runs have no memory cap besides guest RAM's size (G12).
+- **The Docker fallback** (macOS, or no host QEMU; TCG only): Docker's namespaces and default
+  seccomp profile, plus QEMU's own filter. QEMU runs as the user's uid, so without capabilities
+  unless that is root. But it has no `--network none`, no memory or pids limit, and the image is built from the Dockerfile on first use and trusted
+  by tag after that (G10).
+
+### L5: host-side limits and parsing
+
+- **Limits:** `--timeout` always; `--cpu-ms`, polled every 20 ms with `RLIMIT_CPU` as
+  backstop where QEMU runs on Linux, whole-second `RLIMIT_CPU` alone on macOS and in the
+  container (ADR 0005; `limits/test_cpu.py`); the output disk's fixed size caps output (ADR
+  0004). By default only `--timeout` and `--max-output` (1 MiB) are set. A guest that writes an `exit` status and then spins is
+  reported as `exit`: the status on the disk wins over a later timeout or CPU kill
+  (`wbcli.py` `finish`).
+- **Parsing:** `wbio.parse_output` reads the output disk; `wbio._extract` and the copy-back
+  validator handle `:rw` archives. Copy-back refuses hostile archives (names, types, links,
+  repeats, order, limits, truncation) and leaves the directory unchanged on any refusal
+  (`test_grants.py`). `--dir-out-max` bounds each grant; the total is bounded by the output
+  disk, and old and new trees coexist during the swap.
+- **The tag is not a control.** It is a random id on the kernel command line for cold runs, and
+  the slot id for pooled runs. The CLI uses it only to see that the guest booted
+  (`wbcli.py` `Console`). It is visible in `/proc/<pid>/cmdline` to every host user, and to
+  the guest.
+
+## 3. Same-uid trust, and what follows from it
+
+The CLI, the pool and the caller run as one user, and that user is trusted. So:
+1. **The host builds what enters the guest.** The CLI writes the input disk; the pool hands
+   both disks to same-uid clients only (`SO_PEERCRED`, a 0700 directory, a 0600 socket: ADR
+   0006). The client trusts the pool's reply for the result, so a fake same-uid pool could
+   forge one: same-uid trust covers that.
+2. **The product CLI still has two test hooks that bypass the host's packing:** `--input-disk`
+   boots any disk as is (hidden from `--help`), and `--rootfs` any initrd (documented)
+   (`wbcli.py`). ADR 0009 decision 4 removes `--input-disk` from the product before AOT.
+3. **The module must never write WasmBox's own state.** A `:rw` grant over a directory
+   holding it, such as `--dir ~/.cache:rw` (the kernels live under it by default), would let
+   copy-back rewrite a kernel, the pool's directory or a future AOT cache. (`~` itself is
+   refused: copy-back needs a writable parent, `wbio.swap_ok`.) Nothing refuses such a grant
+   yet (G3).
+
+## 4. AOT: what changes
+
+ADR 0009 proposes AOT; Erika wants it as the default (#123). With AOT:
+
+- **L1 disappears.** The module runs as native code `wamrc` and LLVM 19 produced. What keeps it
+  inside its linear memory is the code they emitted: bounds checks (`--bounds-checks=1`;
+  WasmBox has no guard pages), stack checks, indirect-call type checks. A bug that drops one
+  gives the module the guest at EL1.
+- **The trusted base grows** by LLVM's code generation, `wamrc` and their build. `wamrc` also
+  parses hostile wasm on the host, so it runs contained (ADR 0009 decision 6, proposed).
+- **The runtime can't verify how an `.aot` was compiled.** ADR 0009 (proposed) answers with
+  provenance: the CLI compiles with fixed flags (decision 5) and only the CLI's output reaches
+  an AOT guest (decision 4). The guest checks nothing itself. None of this is built yet.
+- **L2 no longer binds the module's own code.** It can rewrite page tables, clear `WXN`, call
+  `mprotect`, skip WASI and write the output disk directly, status record included. Each guest
+  is used once (ADR 0006), so the guest itself doesn't outlive the run. **What does outlive it**
+  is its output, which reaches the caller, and its `:rw` copy-back, which follows a forged
+  `exit`. Then only the host's validator stands (G8).
+- **L3 faces the module directly.** Interpreted, reaching a device needs an L1 break first;
+  with AOT it is ordinary code. The module can:
+  - drive every device in §2 L3: virtio-blk descriptor chains, the empty virtio-mmio
+    transports, fw_cfg, the PCIe bridge's config space, flash, RTC, GPIO;
+  - issue HVC and PSCI calls, including `SYSTEM_OFF` and `SYSTEM_RESET` (which end QEMU at
+    will under `-no-reboot`), cache maintenance, and system-register accesses KVM traps;
+  - read the virtual counter and the PMU, and build speculative-execution gadgets on the A72
+    (Spectre v2 and BHB, speculative store bypass).
+
+  So L4 matters more: G2 should be closed before AOT is the default.
+- **Fuel has no meaning:** WAMR meters only the interpreter. `--cpu-ms` and `--timeout`
+  remain.
+
+## 5. What reaches the caller
+
+- **Output:** stdout and stderr reach the caller's terminal raw, escape sequences included
+  (`wbcli.py`); the console tail and `--console` file carry module-influenced text into the
+  JSON and onto disk. For an agent caller, all of it is untrusted input, a prompt-injection
+  channel. WasmBox doesn't sanitise it.
+- **Copy-back:** a `:rw` grant brings back the module's files, execute bits kept. On a source
+  tree that includes `.git/hooks`, `Makefile` or `.envrc`: code the host may run later. Names
+  that collide on a case-insensitive or normalising filesystem (APFS) fail closed (`O_EXCL`).
+
+## 6. Controls and evidence
+
+| Threat | Control | Evidence |
+|---|---|---|
+| Module reads or writes host files | no filesystem but copied grants; read-only grants unchanged; copy-back validated | `wasi/test_grants.py` |
+| Module reaches the network | no NIC, no socket syscall, socket imports refused | `wasi/test_wasi.py`; `-nic none` |
+| Module calls an unlisted host function | import allowlist at load | `wasi/test_wasi.py` |
+| Module exhausts host memory | `--memory`; guest RAM sized per run; pool slot cgroups | `runio/test_runio.py`; `unikernel/tests/test_run.py`; `unikernel/tests/test_pool.py` |
+| Module exhausts host CPU | `--cpu-ms`, `--timeout` (fuel counts dispatches, not CPU) | `limits/test_cpu.py`; `pool/test_slots.py` |
+| Module fills the host disk | fixed-size output disk; copy-back bounded per grant | ADR 0004; `wasi/test_grants.py` |
+| Module forges its result | output framing; status written once by the guest; parsed after exit | `runio/test_runio.py` (holds while L1 holds: G8) |
+| A run sees an earlier run's data | each guest and slot used once; fresh disks; `:rw` writes don't reach the next run | `pool/test_slots.py` |
+| Native code injected through a WAMR bug | W^X on WAMR's mappings | `wx/test_wx.sh` |
+| An escaped QEMU | seccomp on Linux; pool: cgroup | `unikernel/tests/test_pool.py`; reaches files and network anyway (G2) |
+
+## 7. Gaps and accepted risks
+
+- **G1. Seccomp on cold runs:** closed (#126, PR #128).
+- **G2. An escaped QEMU runs as the user (cold) or the pool's uid (pooled).** Seccomp doesn't
+  stop file or network access, and the cgroup doesn't hold it. Per-slot uids or user
+  namespaces, and a filter that also denies the network, are the next steps (M2 review, gap 1).
+- **G3. Grants over WasmBox's own state aren't refused** (§3). ADR 0009 decision 4.
+- **G4. W^X on heap memory rests on an assertion** (M1 review, gap 1). Assertions stay on; an
+  upstream report is on hold (Erika).
+- **G5. The host's QEMU, kernel and firmware aren't pinned by WasmBox.** They come from
+  Ubuntu's updates. (The Docker fallback's QEMU is pinned, in `unikernel/Dockerfile`.) `wasmbox run` results don't record QEMU's version; only the benches do.
+- **G6. Side channels.** Concurrent runs share the Pi's cores and caches. The guest's clock is
+  Unikraft's generic timer, about 18 ns on the Pi's 54 MHz counter, interpreted or not; with
+  AOT, the PMU too. WasmBox relies on the host kernel's and firmware's mitigations and hasn't
+  assessed them.
+- **G7. `sock_recv`/`sock_send` buffers** (ADR 0007, accepted): a module can ask the guest for
+  up to 4 GiB per call; the allocator refuses more than free RAM. It stays inside the VM.
+- **G8. A broken L1 forges the result.** Any WAMR memory-safety bug, even data-only, can write
+  the status record and make copy-back follow. With AOT, every module has that power. The
+  caller must treat status, output and copied-back files as the module's claim.
+- **G9. Nothing that parses attacker bytes is fuzzed:** WAMR's loader and WASI layer, the guest's
+  grant unpacker, the host's output parser and copy-back extractor.
+- **G10. The Docker fallback** (§2 L4): the container has network and no memory limit; on a
+  timeout kill the CLI reads the output disk without waiting for the container to exit; the
+  image is trusted by tag.
+- **G11. Cold runs without `--cpu-ms` can dump core**, and a core holds guest RAM and grants.
+- **G12. No host memory cap on cold runs** beyond guest RAM's size. `run_ram_mib` compares one run
+  with `MemTotal`, ignoring other runs. The pool's check counts `size` slots, while up to twice
+  that many QEMUs can live at once while slots are replaced.
+- **G13. Entropy.** `random_get` is Unikraft's CSPRNG, seeded once from the device tree's
+  `rng-seed`, which QEMU fills (ADR 0006; seen in the dump above, QEMU 10.0). On the Pi's QEMU
+  8.2, `pool/test_slots.py` sees `random_get` differ between pooled runs; its device tree
+  wasn't dumped. What happens when a QEMU provides no seed isn't stated.
+- **G14. No I/O rate limit.** A guest can re-read or rewrite its disks within `--timeout`: SD
+  card wear and contention on the Pi.
+- **G15. Pool disk caching.** The client writes `in.img` while QEMU already has it open. ADR 0004
+  lists stale reads after the host rewrites a disk as untested.
+
+## 8. What would change this model
+
+- **AOT as the default** (#123): §4 applies to every run; G2, G3 and G8 weigh more.
+- **A remote client of the pool**, or disks built by anyone but the user: same-uid trust (§3)
+  no longer covers the disk's writer. That needs a MAC on the input disk (ADR 0009,
+  Alternatives).
+- **Snapshots** (ADR 0006 option A): a restored guest would share state between runs.
+- **Any new device** in the guest: more L3 surface.
