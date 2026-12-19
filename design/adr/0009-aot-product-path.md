@@ -5,7 +5,8 @@
 - Deciders: Erika
 - Evidence: the spike, #111 (`design/research/aot-spike/`, PRs #112–#116);
   `bench/results/m2-cpu-20261219T054134Z-0be6b5cc525f.json` (the Pi under KVM);
-  `bench/README.md`, "M2: AOT, the spike".
+  `bench/README.md`, "M2: AOT, the spike"; for #123,
+  `bench/results/aot-20261219T190201Z-c2b53a701a91.json` and `design/threat-model.md`.
 - Relation to ADR 0003: decision 3 allowed AOT with W^X, checked `mprotect` results, and
   `wamrc` "covered by the threat model as trusted code". The spike meets the first two. The
   third needs a written guest threat model, which doesn't exist yet: writing it is a
@@ -206,7 +207,8 @@ bounds, stack and indirect-call checks.
 
 ## Measured on the Pi (#121)
 
-`bench/README.md`, "AOT on the Pi: results": the Pi 4 under KVM, CI run 50518728405.
+`bench/README.md`, "AOT on the Pi: results": the Pi 4 under KVM, CI run 50518728405, medians.
+Each work loop is one arithmetic loop; runs vary by up to 13%.
 
 | Module | `wamrc`: time, peak RSS | Start, interpreted → AOT | Work, interpreted → AOT |
 |---|---|---|---|
@@ -215,7 +217,8 @@ bounds, stack and indirect-call checks.
 | CPython (32.5 MB) | 719 s, 3.1 GiB | 3.569 → 1.162 s | 36.281 → 2.034 s (18×) |
 
 - **Large `.aot` files start fine:** CPython's 16 MB `.aot` starts 3× faster than the
-  interpreter starts CPython.
+  interpreter starts CPython, in the same guest RAM, and QEMU's peak RSS is lower (141 against
+  319 MiB).
 - **The compile is what rules out compiling on demand by default.** A first run of CPython would
   wait 12 minutes; for a small module run once, compiling costs more than it saves (`cpu_work`:
   4.3 s to compile, against 4.4 s interpreted). Hence blessed runtimes built ahead, and opt-in
