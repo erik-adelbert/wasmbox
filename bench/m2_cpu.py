@@ -5,7 +5,8 @@ Runs unikernel/tests/cpu_work.c (from tests.cpio) through `wasmbox run` on two k
 product (no metering) and `fuel` (unikernel/build.sh fuel: the same plus WAMR's instruction
 metering, ADR 0005), the latter without and with a --fuel limit set. Each configuration runs with 0 rounds (boot
 and exit only) and with --rounds rounds; the work time is the difference of the medians, so
-boot cancels out. Runs alternate between configurations. Needs qemu-system-aarch64 on the
+boot cancels out. Runs alternate between configurations; cpu_work also runs natively under the
+iwasm builds bench/build-iwasm.sh makes, in turn with the kernels (#94). Needs qemu-system-aarch64 on the
 host, and KVM for numbers worth publishing (CLAUDE.md).
 
 Usage: bench/m2_cpu.py [--rounds 2000] [--runs 5] [--out FILE]
@@ -20,6 +21,7 @@ import statistics
 import subprocess
 import sys
 import tempfile
+import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
@@ -38,7 +40,26 @@ METHOD = {
             "work = median(rounds) - median(0 rounds) for the same kernel and flags.",
     "overhead": "work(fuel kernel) / work(product) - 1, without and with --fuel (the check "
                 "runs on every instruction either way).",
+    "native": "#94: cpu_work under iwasm on the host, no VM, in turn with the rest: iwasm "
+              "(the unikernel's WAMR configuration, CMake MinSizeRel: -Os), iwasm-O2 (the same "
+              "at -O2, the unikernel's CONFIG_OPTIMIZE_PERF), iwasm-O2-a72 (also "
+              "-mcpu=cortex-a72, as the unikernel), iwasm-O2-a72-bare (also without the "
+              "compiler's default FORTIFY, stack protector and stack-clash protection, which "
+              "the unikernel lacks, and -fno-semantic-interposition for its -fPIC). Built by "
+              "bench/build-iwasm.sh, all on the same host compiler (iwasm_builds: each one's "
+              "real flags). Time: wall clock from spawn to exit; work as above. All subjects "
+              "take turns, in an order rotated each run.",
 }
+
+
+def native(binary, mod, rounds):
+    t0 = time.monotonic()
+    p = subprocess.run([binary, mod, str(rounds)], capture_output=True)
+    secs = time.monotonic() - t0
+    if p.returncode or b"checksum" not in p.stdout:
+        m1.die("%s rounds=%d: exit %d %s" % (os.path.basename(binary), rounds, p.returncode,
+                                             m1.public(p.stderr.decode(errors="replace")[-400:])))
+    return secs, p.stdout.decode().strip()
 
 
 def once(kernel, mod, rounds, fuel):
@@ -78,16 +99,33 @@ def main():
         with open(mod, "wb") as f:
             f.write(files["cpu_work.wasm"])
         samples = {c: {0: [], a.rounds: []} for c in configs}
+        builds = {}
+        for name in ("iwasm", "iwasm-O2", "iwasm-O2-a72", "iwasm-O2-a72-bare"):
+            path = os.path.join(out, "bench", name)
+            if not os.path.isfile(path):
+                print("bench: no %s in this artifact: not measured" % name, file=sys.stderr)
+            else:
+                if not os.access(path, os.X_OK):
+                    os.chmod(path, 0o755)  # a downloaded artifact loses its modes
+                builds[name] = path
+        nat = {n: {0: [], a.rounds: []} for n in builds}
         checksums = set()
-        for _ in range(a.runs):
+        subjects = [("vm", c) for c in configs] + [("native", n) for n in builds]
+        for i in range(a.runs):
             for rounds in (0, a.rounds):
-                for c, (kernel, fuel) in configs.items():
-                    secs, cpu, line = once(kernel, mod, rounds, fuel)
-                    samples[c][rounds].append({"seconds": secs, "qemu_cpu_ms": cpu})
+                k = i % len(subjects)  # rotated: none always runs first, or last
+                for kind, c in subjects[k:] + subjects[:k]:
+                    if kind == "vm":
+                        kernel, fuel = configs[c]
+                        secs, cpu, line = once(kernel, mod, rounds, fuel)
+                        samples[c][rounds].append({"seconds": secs, "qemu_cpu_ms": cpu})
+                    else:
+                        secs, line = native(builds[c], mod, rounds)
+                        nat[c][rounds].append(secs)
                     if rounds:
                         checksums.add(line)
         if len(checksums) != 1:
-            m1.die("checksums differ between kernels: %s" % sorted(checksums))
+            m1.die("checksums differ between kernels and iwasm builds: %s" % sorted(checksums))
         results = {}
         for c in configs:
             med = {r: statistics.median(s["seconds"] for s in samples[c][r]) for r in samples[c]}
@@ -95,6 +133,16 @@ def main():
                           "boot_s_median": med[0], "total_s_median": med[a.rounds],
                           "work_s": round(med[a.rounds] - med[0], 4)}
         base = results["product"]["work_s"]
+        native_res = {}
+        for n in builds:
+            med = {r: statistics.median(nat[n][r]) for r in nat[n]}
+            native_res[n] = {"samples_s": nat[n], "start_s_median": round(med[0], 4),
+                             "work_s": round(med[a.rounds] - med[0], 4),
+                             "vs_product": round((med[a.rounds] - med[0]) / base - 1, 4),
+                             "sha256": m1.sha256(builds[n])}
+            print("bench: %-12s work %.3f s (%+.1f%% against the product kernel)"
+                  % (n, native_res[n]["work_s"], 100 * native_res[n]["vs_product"]),
+                  file=sys.stderr)
         overhead = {c: round(results[c]["work_s"] / base - 1, 4)
                     for c in ("fuel_kernel", "fuel_kernel_limit")}
         for c, v in results.items():
@@ -125,6 +173,8 @@ def main():
         "method": METHOD,
         "results": results,
         "overhead": overhead,
+        "native": native_res,
+        "iwasm_builds": m1.read(os.path.join(out, "bench", "iwasm.txt")),
     })
     path = a.out or os.path.join(
         ROOT, "bench", "results", f"m2-cpu-{now:%Y%m%dT%H%M%SZ}-{(commit or 'nocommit')[:12]}.json")
