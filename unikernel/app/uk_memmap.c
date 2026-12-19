@@ -16,7 +16,10 @@
  * would leave less than WASMBOX_HEAP_RESERVE of free RAM is refused.
  *
  * The interpreter never runs native code it generated, so no mapping here is
- * ever executable: a request for PROT_EXEC fails.
+ * ever executable: a request for PROT_EXEC fails. In the aot kernel (#111),
+ * os_mprotect() may make a mapping read-execute, never writable and
+ * executable at once (W^X, ADR 0003): WAMR's patched AOT loader maps code RW,
+ * relocates it, then asks for RX and fails the load if it can't have it.
  */
 #include <stddef.h> /* before WAMR's headers: musl then defines offsetof first */
 #include <string.h>
@@ -69,7 +72,8 @@ static size_t page_round(size_t size)
 static int map_prot(int prot)
 {
 	return ((prot & MMAP_PROT_READ) ? PROT_READ : 0) |
-	       ((prot & MMAP_PROT_WRITE) ? PROT_WRITE : 0);
+	       ((prot & MMAP_PROT_WRITE) ? PROT_WRITE : 0) |
+	       ((prot & MMAP_PROT_EXEC) ? PROT_EXEC : 0);
 }
 
 void *os_mmap(void *hint, size_t size, int prot, int flags, os_file_handle file)
@@ -99,10 +103,21 @@ int os_mprotect(void *addr, size_t size, int prot)
 {
 	size_t len = page_round(size);
 
-	if (!addr)
-		return 0;
-	if (!len || (prot & MMAP_PROT_EXEC))
+	/*
+	 * Nothing to change succeeds, as on Linux, but never as a grant of
+	 * execute, which needs a real range. A size that overflows fails.
+	 */
+	if (!addr || !size)
+		return (prot & MMAP_PROT_EXEC) ? -1 : 0;
+	if (!len)
 		return -1;
+#if defined(WASMBOX_AOT) && !defined(WASMBOX_TEST_DENY_EXEC)
+	if ((prot & MMAP_PROT_EXEC) && (prot & MMAP_PROT_WRITE))
+		return -1;
+#else /* the interpreter; aotdeny: shows a refusal fails the load */
+	if (prot & MMAP_PROT_EXEC)
+		return -1;
+#endif
 	return mprotect(addr, len, map_prot(prot));
 }
 
@@ -127,6 +142,14 @@ void os_dcache_flush(void) {}
 
 void os_icache_flush(void *start, size_t len)
 {
+#ifdef WASMBOX_AOT
+	/*
+	 * Unikraft, unlike Linux, doesn't sync the caches when it maps a page
+	 * executable: the code WAMR just wrote must reach the instruction side.
+	 */
+	__builtin___clear_cache((char *)start, (char *)start + len);
+#else
 	(void)start;
 	(void)len;
+#endif
 }

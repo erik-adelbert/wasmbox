@@ -3,7 +3,14 @@ $(eval $(call addlib,appwamr))
 
 APPWAMR_WAMR ?= $(APPWAMR_BASE)/../wamr
 # Generated from WAMR's CMake for this configuration; see ../README.md before regenerating.
+# The aot kernel (#111, spike): WAMR's AOT runtime too, from its own generated list; set only as
+# a make command-line variable, by build.sh.
+ifeq ($(origin WASMBOX_AOT),command line)
+include $(APPWAMR_BASE)/wamr-sources-aot.uk
+APPWAMR_CFLAGS-y += -DWASMBOX_AOT=1
+else
 include $(APPWAMR_BASE)/wamr-sources.uk
+endif
 
 # Unikraft compiles with -U __linux__, which drops WAMR's stack-bound code: without a bound,
 # WAMR silently skips its native stack overflow check (spike finding N3). uk_platform.c provides

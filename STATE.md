@@ -10,7 +10,11 @@ Last updated: 2026-12-19 by Claude.
 `design/milestones/m1-review.md`. **M2 (complete WASM execution platform) accepted the same day**;
 its issues are under the GitHub milestone "M2". **M2's work is done: its review,
 `design/milestones/m2-review.md`, waits for Erika's sign-off**, with ADR 0008 (THP off by
-default, #105) proposed. M0 follow-ups #8–#11 merged (#36). Issues #13–#17. Spike (#13), both approaches done under QEMU
+default, #105) proposed. **AOT spike (#111, Erika's request):** wamrc 2.4.6 builds
+against Debian's LLVM 19; an `aot` kernel (build.sh variant, WAMR's loader patched for W^X and
+checked mprotect) runs M1's behaviour tests AOT-compiled under TCG
+(`design/research/aot-spike/`). wamrc will run on the runner host, contained, with a cache
+(Erika). Next: CI builds it (harness PR) for Pi numbers, then ADR 0009. M0 follow-ups #8–#11 merged (#36). Issues #13–#17. Spike (#13), both approaches done under QEMU
 TCG, `-cpu cortex-a72`:
 - **native port works**: WAMR built into a Unikraft app over musl prints `hello from wasm`, exits
   cleanly with the module's exit code, traps out-of-bounds stores (far, at the edge, and 32-bit wrap),
