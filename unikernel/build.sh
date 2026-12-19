@@ -2,12 +2,14 @@
 # Builds the WasmBox unikernel (Unikraft + musl + WAMR fast interpreter) for QEMU arm64 virt,
 # Cortex-A72, plus the hello module. This is `make m1-build`.
 #
-# Usage: unikernel/build.sh [product|tight|wxprobe|fuel|quiet]...     (default: product)
+# Usage: unikernel/build.sh [product|tight|wxprobe|fuel|quiet|aot]...     (default: product)
 #   product  the image (ADRs 0002, 0003)
 #   tight    test-only variant: WAMR's native stack bound is set 2 KiB below the caller
 #   wxprobe  test-only: tests/security/wx/wxprobe.c in place of main.c, same config (W^X tests)
 #   fuel     product plus WAMR's instruction metering: wasmbox run --fuel uses it (ADR 0005)
 #   quiet    product, as the bench's workflow still builds it: the banner is off for all (#43)
+#   aot      spike (#111): product plus WAMR's AOT runtime, its loader patched for W^X
+#   aotdeny  test-only (#111): aot, but no mapping may become executable: an AOT load must fail
 # Work dir: $WASMBOX_WORK (default ~/.cache/wasmbox/unikernel, outside the repo so make check
 #   doesn't lint the fetched sources): sources, builds, and out/ with
 #   out/<variant>/wasmbox_qemu-arm64, out/hello.wasm and out/hello.cpio.
@@ -23,7 +25,7 @@ if [[ "${1:-}" != --inside ]]; then
   case "$(uname -m)" in arm64 | aarch64) ;; *) echo "arm64 hosts only" >&2; exit 1 ;; esac
   variants="${*:-product}"
   for v in $variants; do
-    case "$v" in product | tight | wxprobe | fuel | quiet) ;; *) echo "unknown variant: $v" >&2; exit 2 ;; esac
+    case "$v" in product | tight | wxprobe | fuel | quiet | aot | aotdeny) ;; *) echo "unknown variant: $v" >&2; exit 2 ;; esac
   done
   work="${WASMBOX_WORK:-${XDG_CACHE_HOME:-$HOME/.cache}/wasmbox/unikernel}"
   mkdir -p "$work/dl"
@@ -75,6 +77,10 @@ fetch wamr "$WAMR_REPO" "$WAMR_COMMIT"
 for p in /u/patches/unikraft-*.patch; do   # on the clean checkout fetch just made
   git -C "$W/src/unikraft" apply "$p" || { echo "$p does not apply" >&2; exit 1; }
 done
+# WAMR's: the AOT loader only (W^X, checked mprotect: ADR 0003), built only into the aot kernel.
+for p in /u/patches/wamr-*.patch; do
+  git -C "$W/src/wamr" apply "$p" || { echo "$p does not apply" >&2; exit 1; }
+done
 
 build() { # build <variant>
   local v="$1" app="$W/app-$1" out="$W/build/$1" k lse
@@ -84,6 +90,8 @@ build() { # build <variant>
   # about 8% on the Pi, so the product kernel goes without).
   [[ "$v" != fuel ]] ||
     extra=("WASMBOX_TEST_CFLAGS=-UWASM_ENABLE_INSTRUCTION_METERING -DWASM_ENABLE_INSTRUCTION_METERING=1")
+  [[ "$v" != aot ]] || extra=(WASMBOX_AOT=1)
+  [[ "$v" != aotdeny ]] || extra=(WASMBOX_AOT=1 WASMBOX_TEST_CFLAGS=-DWASMBOX_TEST_DENY_EXEC)
   rm -rf "$app" "$out"
   mkdir -p "$app" "$out/libmusl" "$W/out/$v"
   cp /u/app/* "$app/"
