@@ -50,9 +50,21 @@ bounds, stack and indirect-call checks.
 
 ## Decision (proposed)
 
-1. **AOT is opt-in, per run:** `wasmbox run --aot`, or a pool started with `--aot`. The
-   interpreter stays the default until the compile cost (below) is measured and Erika decides
-   otherwise.
+1. **Which runs are AOT** (amended for #123: Erika, 2026-12-19, after the Pi measurements
+   below and the threat model):
+   - **A blessed runtime is AOT by default.** When the wasm given to the CLI is, byte for byte,
+     a runtime pinned in the blessed list (decision 11), the run boots that runtime's pinned
+     `.aot`. CPython and QuickJS are the first two.
+   - **Any other wasm is interpreted by default.** AOT for it is opt-in, per run:
+     `wasmbox run --aot`, or a pool started with `--aot`. It is compiled as decisions 5 and 6
+     describe.
+   - **`--interp` forces the interpreter**, blessed or not. So does `--fuel`: WAMR meters only
+     the interpreter, and an explicit `--aot --fuel` is refused.
+   - **The mode is in the result:** `interp`, `aot-blessed` or `aot`. A run's mode now depends
+     on the module, but only on its exact digest, never on anything it does: decision 6's rule
+     that a failed compile never falls back to the interpreter stands.
+   - **Later:** interpreting a first run while the module compiles in the background, then
+     running AOT next time. Whether that uses a compile budget or a cache is decided then.
 2. **Two kernels.**
    - **The product kernel stays as it is:** no AOT loader, and M1's rule that no mapping ever
      becomes executable.
@@ -104,7 +116,9 @@ bounds, stack and indirect-call checks.
    The CLI treats the output as hostile:
    - it opens it with `O_NOFOLLOW` and requires a regular file below a size bound;
    - it copies it out of the scratch directory, rather than renaming it.
-7. **A cache, per user, written only by the CLI.**
+7. **A cache, per user, written only by the CLI.** *Deferred (#123):* until the background
+   compile above is decided, an opt-in `--aot` run compiles every time, with no persistent
+   cache. The rules below are what a cache would have to meet.
    - **The key** is the sha256 of:
      - the module;
      - the `wamrc` image digest, which covers the binary and `libLLVM`;
@@ -145,6 +159,11 @@ bounds, stack and indirect-call checks.
    - **The CLI:**
      - refuses an `.aot` as input;
      - refuses `--aot --fuel`;
+     - boots a blessed `.aot` only for a byte-identical wasm, and reports `aot-blessed`; a wasm
+       differing by one byte runs interpreted;
+     - refuses to boot a blessed `.aot` whose sha256 differs from the list;
+     - runs a blessed wasm interpreted with `--interp` or `--fuel`;
+     - never boots the aot kernel for any other wasm without `--aot`;
      - refuses a `:rw` grant over the cache, the kernels or the pool root;
      - refuses a cache directory with the wrong owner or mode;
      - ignores and recompiles a cache entry whose bytes don't match the recorded hash;
@@ -162,13 +181,47 @@ bounds, stack and indirect-call checks.
    - **The `.aot` itself** contains no LSE atomics.
    - **Pooled AOT runs** behave like cold ones.
 
-## Before AOT could become the default
+11. **Blessed runtimes are pinned and built like the kernels.**
+   - **The blessed list** is a file in the repository. Each entry names a runtime and pins:
+     - its wasm, by URL and sha256 (as `bench/fetch-modules.sh` pins CPython and QuickJS);
+     - its `.aot`, by sha256, and the `wamrc` build and flags that produce it (decision 5).
+   - **The `.aot` is built where the kernels are built** (`unikernel/build.sh`, in CI and on
+     the developer's machine), with the pinned `wamrc`, and the build refuses one whose sha256
+     differs from the list. `wamrc` is deterministic (every compile in #121 gave the same
+     bytes), so any build host reproduces the pinned file, and a mismatch means a different
+     toolchain or input.
+   - **The CLI** checks a blessed `.aot` against the list before every boot, as it checks the
+     kernel, and the `.aot`'s LSE check runs at build time.
+   - **The list decides what native code runs at EL1** for a matching wasm. It should become
+     a protected path (a harness PR), so that adding a runtime takes Erika's signature.
+   - **Why this is not the rejected "`wamrc` on the developer's Mac" (Alternatives):** that was
+     about the agent's own modules, compiled outside the CLI's control. A blessed `.aot` is one
+     of a few pinned files, reproducible anywhere from pinned inputs, and checked by digest at
+     every boot.
+   - **What it changes for security.** The agent's code in a blessed run is a script, data
+     to a pinned runtime. The native code is fixed, built from wasm we chose, and testable
+     once; LLVM never sees attacker-chosen wasm. The script stays inside the runtime's linear
+     memory, held there by the bounds checks `wamrc` emitted into that fixed code. Threat
+     model §4 applies in full only to opt-in `--aot`.
 
-- **The compile cost on the Pi:** `wamrc`'s time and peak memory, for `cpu_work` and for a
-  large module. A cold first run pays it; the cache pays it once per module and toolchain.
-- **Cold start with a large `.aot`:** loading and relocating it in the guest.
-- **What `--bounds-checks=1` costs:** WasmBox has no guard pages, so every memory access is
-  checked explicitly. `cpu_work`'s numbers already include that cost.
+## Measured on the Pi (#121)
+
+`bench/README.md`, "AOT on the Pi: results": the Pi 4 under KVM, CI run 50518728405.
+
+| Module | `wamrc`: time, peak RSS | Start, interpreted → AOT | Work, interpreted → AOT |
+|---|---|---|---|
+| `cpu_work` (170 KB) | 4.3 s, 85 MiB | 0.276 → 0.260 s | 4.165 → 0.189 s (22×) |
+| QuickJS (1.6 MB) | 194 s, 704 MiB | 0.585 → 0.353 s | 16.468 → 1.000 s (16×) |
+| CPython (32.5 MB) | 719 s, 3.1 GiB | 3.569 → 1.162 s | 36.281 → 2.034 s (18×) |
+
+- **Large `.aot` files start fine:** CPython's 16 MB `.aot` starts 3× faster than the
+  interpreter starts CPython.
+- **The compile is what rules out compiling on demand by default.** A first run of CPython would
+  wait 12 minutes; for a small module run once, compiling costs more than it saves (`cpu_work`:
+  4.3 s to compile, against 4.4 s interpreted). Hence blessed runtimes built ahead, and opt-in
+  for the rest.
+- **Still open:** what `--bounds-checks=1` costs on its own. WasmBox has no guard pages, so
+  every memory access is checked explicitly; the numbers above include that cost.
 
 ## Consequences
 
@@ -177,8 +230,11 @@ bounds, stack and indirect-call checks.
   give the module the host, unless QEMU or KVM has a bug as well.
 - **The host ships the `wamrc` image** (LLVM 19's library, about 100 MB), pinned and checked
   like the kernels.
-- **A per-module compile** runs on the host, in its own cgroup, outside the run's CPU limit
-  (ADR 0005). Its time is reported separately in the result.
+- **A per-module compile** (opt-in `--aot` only) runs on the host, in its own cgroup, outside
+  the run's CPU limit (ADR 0005). Its time is reported separately in the result.
+- **Blessed `.aot` files ship with the kernels:** 16 MB for CPython, 2.8 MB for QuickJS. The
+  build compiles them once per toolchain change (CPython: about 70 s on a fast arm64 host,
+  12 min on the Pi).
 - **Two kernels to build, test and pin.** The pool keeps a slot set per kernel.
 - **WAMR bumps** carry the loader patch forward; a patch that fails to apply fails the build.
   `gen-wamr-sources.sh --check --aot` catches source-list drift once #114 adds it to
@@ -200,7 +256,14 @@ bounds, stack and indirect-call checks.
   LLVM parsing hostile input than a uid, namespace and seccomp, at the cost of a boot per
   compile. A candidate if the compile's containment proves weak; the cache amortises the boot.
 - **No persistent cache.** It removes cache poisoning entirely, at the cost of a compile on
-  every run. It remains the fallback if the cache's rules (decision 7) prove hard to hold.
+  every run. Chosen for now for opt-in `--aot` (decision 7), until the background compile is
+  decided.
+- **AOT by default for every module, with a cache** (this ADR's question in #123). Rejected for
+  now: on the Pi the first run of a large module waits minutes, and every default run would put
+  attacker-chosen wasm through LLVM.
+- **A secure registry of compiled artifacts.** Compile once, on a large machine, for every
+  host, checked by signature; deterministic compiles would let anyone verify an artifact by
+  rebuilding it. Out of scope (Erika, #123); the blessed list is its smallest form.
 - **A MAC on the input disk**, or a cache addressed by a host-keyed HMAC. It adds nothing while
   same-uid processes are trusted and the module can't write WasmBox's state (decision 4).
   It becomes necessary when a less-trusted party builds disks or shares the cache.
