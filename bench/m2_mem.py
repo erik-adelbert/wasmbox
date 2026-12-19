@@ -10,7 +10,6 @@ qemu-system-aarch64 on the host; KVM for numbers worth publishing (CLAUDE.md).
 Usage: bench/m2_mem.py [--limits 16,64,256] [--runs 3] [--out FILE]
 """
 import argparse
-import ctypes
 import datetime
 import json
 import os
@@ -44,26 +43,47 @@ METHOD = {
              "mem_touch minus hello's, both at --memory TOUCH_MIB+16M (the same guest RAM). Once "
              "as the host runs QEMU (thp: the host's transparent huge pages, which QEMU asks "
              "for on guest RAM), once with prctl(PR_SET_THP_DISABLE) set on wasmbox, which its "
-             "QEMU inherits. Runs take turns.",
+             "QEMU inherits (checked first: a child's /proc status says THP_enabled 0). Under KVM "
+             "and TCG, to tell whether the gap is KVM's. extra includes mem_touch's larger "
+             "module (a few hundred KiB, the same in every arm). mem_touch_vmstat_delta: "
+             "/proc/vmstat's THP counters across each mem_touch run (system-wide; runs are one "
+             "at a time). Runs take turns, in an order rotated each run.",
 }
 TOUCH_MIB = 64
 PR_SET_THP_DISABLE = 41
 
 
-_PRCTL = ctypes.CDLL(None, use_errno=True).prctl
-
-
-def no_thp():
-    """In the child before exec: wasmbox, then its QEMU, inherit it."""
-    if _PRCTL(PR_SET_THP_DISABLE, 1, 0, 0, 0) != 0:
-        os._exit(126)
-
-
 def thp_setting():
-    out = {}
-    for k in ("enabled", "defrag"):
-        out[k] = m1.read("/sys/kernel/mm/transparent_hugepage/" + k)
+    out = {k: m1.read("/sys/kernel/mm/transparent_hugepage/" + k) for k in ("enabled", "defrag")}
+    out["khugepaged_max_ptes_none"] = m1.read(
+        "/sys/kernel/mm/transparent_hugepage/khugepaged/max_ptes_none")
+    out["ksm_run"] = m1.read("/sys/kernel/mm/ksm/run")
     return out
+
+
+def vmstat(keys=("thp_fault_alloc", "thp_fault_fallback", "thp_collapse_alloc")):
+    out = {}
+    try:
+        with open("/proc/vmstat") as f:
+            for line in f:
+                k, v = line.split()
+                if k in keys:
+                    out[k] = int(v)
+    except OSError:
+        pass
+    return out
+
+
+def result(p, what):
+    """wasmbox run --json's result, or die saying why there is none."""
+    i = p.stderr.find(b"{")
+    if i >= 0:
+        try:
+            return json.loads(p.stderr[i:])
+        except ValueError:
+            pass
+    m1.die("%s: no JSON result (exit %d): %s" % (what, p.returncode, m1.public(
+        p.stderr.decode(errors="replace")[-600:])))
 
 
 def touch(files, tmp, runs):
@@ -76,28 +96,58 @@ def touch(files, tmp, runs):
         with open(mods[name], "wb") as f:
             f.write(files[name])
     mem = "%dM" % (TOUCH_MIB + 16)
-    cases = [(thp, name) for thp in ("host", "disabled") for name in mods]
+    if not sys.platform.startswith("linux"):
+        print("bench: touch: no PR_SET_THP_DISABLE off Linux: skipped", file=sys.stderr)
+        return None
+    import ctypes  # here only: the lookup happens before any fork
+    prctl = ctypes.CDLL(None, use_errno=True).prctl
+    zero, one = ctypes.c_ulong(0), ctypes.c_ulong(1)
+
+    def no_thp():
+        """In the child before exec: wasmbox, then its QEMU, inherit it."""
+        if prctl(PR_SET_THP_DISABLE, one, zero, zero, zero) != 0:
+            os._exit(126)
+    # It must take, across exec: the kernel says so in the child's status.
+    probe = subprocess.run(["grep", "^THP_enabled:", "/proc/self/status"], capture_output=True,
+                           text=True, preexec_fn=no_thp)
+    if probe.returncode or probe.stdout.split() != ["THP_enabled:", "0"]:
+        m1.die("touch: PR_SET_THP_DISABLE didn't take (exit %d): %r"
+               % (probe.returncode, probe.stdout + probe.stderr))
+    # The accelerator matters too: TCG on the same host says whether the gap is KVM's.
+    accels = ["kvm", "tcg"] if os.access("/dev/kvm", os.R_OK | os.W_OK) else ["tcg"]
+    arms = [(accel, thp) for accel in accels for thp in ("host", "disabled")]
+    cases = [(arm, name) for arm in arms for name in mods]
     rss = {c: [] for c in cases}
+    deltas = {arm: [] for arm in arms}
     for i in range(runs):
         k = i % len(cases)
-        for thp, name in cases[k:] + cases[:k]:
+        for (accel, thp), name in cases[k:] + cases[:k]:
             args = [str(TOUCH_MIB)] if name == "mem_touch.wasm" else []
-            p = subprocess.run([sys.executable, WASMBOX, "run", "--memory", mem, "--json", "-",
-                                mods[name]] + args, capture_output=True,
+            before = vmstat()
+            p = subprocess.run([sys.executable, WASMBOX, "run", "--accel", accel, "--memory",
+                                mem, "--json", "-", mods[name]] + args, capture_output=True,
                                preexec_fn=no_thp if thp == "disabled" else None)
-            res = json.loads(p.stderr[p.stderr.index(b"{"):])
-            if res.get("status") != "exit" or res.get("code") != 0:
-                m1.die("touch %s %s: %s" % (thp, name, m1.public(json.dumps(res))))
-            rss[(thp, name)].append(res["qemu_peak_rss_kib"])
-    out = {"touch_mib": TOUCH_MIB, "memory": mem, "thp_setting": thp_setting()}
-    for thp in ("host", "disabled"):
-        h = statistics.median(rss[(thp, "hello.wasm")])
-        t = statistics.median(rss[(thp, "mem_touch.wasm")])
-        out[thp] = {"hello_kib": rss[(thp, "hello.wasm")],
-                    "mem_touch_kib": rss[(thp, "mem_touch.wasm")],
-                    "hello_median_kib": h, "mem_touch_median_kib": t, "extra_kib": t - h}
-        print("bench: touch %d MiB, THP %-8s hello %6.1f MiB, mem_touch %6.1f MiB, extra %5.1f MiB"
-              % (TOUCH_MIB, thp, h / 1024, t / 1024, (t - h) / 1024), file=sys.stderr)
+            after = vmstat()
+            what = "touch %s THP %s %s" % (accel, thp, name)
+            res = result(p, what)
+            if res.get("status") != "exit" or res.get("code") != 0 or res.get("accel") != accel:
+                m1.die("%s: %s" % (what, m1.public(json.dumps(res))))
+            rss[((accel, thp), name)].append(res["qemu_peak_rss_kib"])
+            if name == "mem_touch.wasm":  # system-wide, but the runs are one at a time
+                deltas[(accel, thp)].append({c: after[c] - before.get(c, 0) for c in after})
+    out = {"touch_mib": TOUCH_MIB, "memory": mem, "thp_setting": thp_setting(),
+           "probe": probe.stdout.strip()}
+    for accel, thp in arms:
+        h = statistics.median(rss[((accel, thp), "hello.wasm")])
+        t = statistics.median(rss[((accel, thp), "mem_touch.wasm")])
+        out["%s_thp_%s" % (accel, thp)] = {
+            "accel": accel, "thp": thp, "hello_kib": rss[((accel, thp), "hello.wasm")],
+            "mem_touch_kib": rss[((accel, thp), "mem_touch.wasm")],
+            "hello_median_kib": h, "mem_touch_median_kib": t, "extra_kib": t - h,
+            "mem_touch_vmstat_delta": deltas[(accel, thp)]}
+        print("bench: touch %d MiB, %s THP %-8s hello %6.1f MiB, mem_touch %6.1f MiB, "
+              "extra %5.1f MiB" % (TOUCH_MIB, accel, thp, h / 1024, t / 1024, (t - h) / 1024),
+              file=sys.stderr)
     return out
 
 
