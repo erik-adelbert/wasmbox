@@ -26,10 +26,11 @@ a native probe kernel:
   archives (names, types, links, repeats, order, limits, truncation) refused by the host's
   copy-back with the directory unchanged and nothing left beside it; a grant swapped for a
   symlink; malformed tree records stop the output parser. `test_state.py` (#134, threat model
-  G3): a `:rw` grant over WasmBox's own state (its code, the work directory, the kernel's and
-  initrd's directories, the pool's directory) is refused, equal, holding or inside, through
-  symlinks on either side, with the work directory moved, and before it exists; any grant over
-  the pool's directory too.
+  G3): a `:rw` grant over WasmBox's own state (its code and bytecode cache, the work directory
+  and the default one, the kernel's and initrd's directories, the pool's directory) is refused,
+  equal, holding or inside, through symlinks on either side (a symlinked kernel or pool socket
+  included), with the work directory moved, and before it exists; any grant over the pool's
+  directory too. Controls: grants beside the state, and inside the kernel's directory, pass.
 - `pool/`: the guest pool (#44, ADR 0006). `test_slots.py`, on the Pi (it needs a host QEMU,
   and its cgroup checks a delegated cgroup): input headers above a slot's ceilings refused,
   a version 1 disk given the slot's limits, output, CPU and timeout limits on the pooled path,

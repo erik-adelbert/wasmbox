@@ -229,13 +229,22 @@ blessed run once such a check is missing. With AOT:
 - **G2. An escaped QEMU runs as the user (cold) or the pool's uid (pooled).** Seccomp doesn't
   stop file or network access, and the cgroup doesn't hold it. Per-slot uids or user
   namespaces, and a filter that also denies the network, are the next steps (M2 review, gap 1).
-- **G3. Grants over WasmBox's own state:** closed for what exists today (#134). The CLI refuses
-  a `:rw` grant that is, holds or lies in WasmBox's code (`unikernel/`), the work directory,
-  the kernel's or initrd's directory, or the pool's directory (with `--pool`), and any grant
-  over the pool's directory. By real path, device and inode, so symlinks and aliases count.
-  Left: the AOT cache and blessed `.aot` files join the list when they exist (ADR 0009
-  decision 4); a pool the run doesn't name is unknown to the CLI; a cold run's temporary
-  directory isn't covered (its name is random, but a caller who learns it could grant it).
+- **G3. Grants over WasmBox's own state** (#134). The CLI refuses a `:rw` grant that is, holds
+  or lies in WasmBox's code (`unikernel/`), the work directory and the default one, or the
+  CLI's bytecode cache if `PYTHONPYCACHEPREFIX` moves it; one that is or holds the kernel's or
+  initrd's directory; and any grant reaching the pool's directory (with `--pool`). Compared by
+  device and inode of real paths, and a kernel, initrd or socket given through a symlink counts
+  as given and as resolved. Left:
+  - the AOT cache and blessed `.aot` files join the list when they exist (ADR 0009 decision 4);
+  - a pool the run doesn't name, and a cold run's temporary directory (a random name), aren't
+    known to the check;
+  - code outside WasmBox that later runs execute (`python3`, QEMU and Docker on `PATH`, the
+    user's site-packages) isn't WasmBox's state: a `:rw` grant over it is §5's copy-back
+    risk, the caller's choice;
+  - `--console` and `--json` write where the caller says, guest output included;
+  - copy-back re-checks only that the grant is still a directory, not that it is the same one:
+    a same-uid process retargeting a parent symlink mid-run could redirect it (trusted, §3;
+    hardening left).
 - **G4. W^X on heap memory rests on an assertion** (M1 review, gap 1). Assertions stay on; an
   upstream report is on hold (Erika).
 - **G5. The host's QEMU, kernel and firmware aren't pinned by WasmBox.** They come from

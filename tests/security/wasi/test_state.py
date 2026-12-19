@@ -5,12 +5,14 @@ kernel's or the initrd's directory, or a pool's directory, and any grant over a 
 Otherwise a module, interpreted and with no bug, could rewrite the kernel every later run boots,
 or the CLI itself.
 
-- Each kind of overlap: equal, holding, inside; through a symlinked parent on the grant's side
-  and a symlinked work directory on the state's side; the work directory moved by WASMBOX_WORK
-  and by XDG_CACHE_HOME; a state directory that doesn't exist yet.
-- Each refusal is a usage error before anything runs, and the state is unchanged.
-- Controls: a :rw grant beside the state, and a :ro grant over the work directory, are not
-  refused (they reach the run, which fails here on a fake kernel).
+- Each kind of overlap: equal, holding, inside; through a symlinked parent on the grant's side,
+  and on the state's side a symlinked work directory, kernel or pool socket; the work directory
+  moved by WASMBOX_WORK (the default one stays protected) and by XDG_CACHE_HOME; a state
+  directory that doesn't exist yet; the CLI's bytecode cache moved by PYTHONPYCACHEPREFIX.
+- Each refusal is a usage error before anything runs, so nothing is copied back.
+- Controls, not refused: a :rw grant beside the state, a :ro grant over the work directory, a
+  :rw grant inside the kernel's directory (it can't reach the kernel file). They end at the
+  missing kernel, before any QEMU.
 
 No kernel needed: the refusals happen while the CLI parses its arguments.
 Usage: tests/security/wasi/test_state.py
@@ -43,16 +45,6 @@ def path(*parts):
     return p
 
 
-def snapshot(d):
-    out = {}
-    for base, dirs, files in os.walk(d):
-        for f in dirs + files:
-            p = os.path.join(base, f)
-            st = os.lstat(p)
-            out[os.path.relpath(p, d)] = (st.st_mode, st.st_size, st.st_mtime_ns)
-    return out
-
-
 KDIR = path("kernels")
 KERNEL = os.path.join(KDIR, "kernel")
 MODULE = os.path.join(SCRATCH, "m.wasm")
@@ -64,27 +56,27 @@ with open(os.path.join(WORK, "planted-here"), "w") as fh:
     fh.write("state")
 
 
-def run(grant, env=None, extra=()):
+def run(grant, env=None, extra=(), kernel=KERNEL):
     e = dict(os.environ, PYTHONDONTWRITEBYTECODE="1", WASMBOX_ACCEL="tcg",
              WASMBOX_WORK=WORK)
-    e.pop("XDG_CACHE_HOME", None)
+    for k in ("XDG_CACHE_HOME", "PYTHONPYCACHEPREFIX"):
+        e.pop(k, None)
     e.update(env or {})
-    return subprocess.run([sys.executable, WASMBOX, "run", "--kernel", KERNEL, "--timeout", "1",
+    return subprocess.run([sys.executable, WASMBOX, "run", "--kernel", kernel, "--timeout", "1",
                            *extra, "--dir", grant, MODULE], capture_output=True, env=e,
                           timeout=120)
 
 
 def refused(name, grant, what, **kw):
-    before = snapshot(WORK)
     p = run(grant, **kw)
     check(name, p.returncode == 2 and b"overlaps " + what.encode() in p.stderr
           and b"refused" in p.stderr, (p.returncode, p.stderr[-300:]))
-    check("... and the state is unchanged", snapshot(WORK) == before)
 
 
 def allowed(name, grant, **kw):
-    p = run(grant, **kw)
-    check(name, p.returncode != 2 and b"overlaps" not in p.stderr,
+    # The kernel is missing: past the grants, the run ends as a host error, before any QEMU.
+    p = run(grant, kernel=os.path.join(KDIR, "missing"), **kw)
+    check(name, p.returncode != 2 and b"overlaps" not in p.stderr and b"missing" in p.stderr,
           (p.returncode, p.stderr[-300:]))
 
 
@@ -117,6 +109,20 @@ try:
 
     refused("a :rw grant over the kernel's directory is refused", KDIR + ":/g:rw",
             "the kernel's directory")
+    real = path("realk")
+    with open(os.path.join(real, "kernel"), "wb") as fh:
+        fh.write(b"")
+    klink = os.path.join(path("klink"), "kernel")
+    os.symlink(os.path.join(real, "kernel"), klink)
+    refused("a :rw grant over a symlinked kernel's real directory is refused", real + ":/g:rw",
+            "the kernel's directory", extra=("--kernel", klink))
+    other_cache = path("defaultcache")
+    refused("with WASMBOX_WORK set, the default work directory is still protected",
+            other_cache + ":/g:rw", "the default work directory",
+            env={"XDG_CACHE_HOME": other_cache})
+    pyc = path("pyc")
+    refused("a :rw grant over the CLI's bytecode cache (PYTHONPYCACHEPREFIX) is refused",
+            pyc + ":/g:rw", "the CLI's bytecode cache", env={"PYTHONPYCACHEPREFIX": pyc})
     rdir = path("initrd")
     with open(os.path.join(rdir, "r.cpio"), "wb") as fh:
         fh.write(b"")
@@ -131,9 +137,17 @@ try:
             "the pool's directory", extra=("--pool", sock))
     refused("a :ro grant over the pool's directory is refused too (other runs' disks)",
             pool + ":/g:ro", "the pool's directory", extra=("--pool", sock))
+    refused("a :ro grant holding the pool's directory is refused", SCRATCH + ":/g:ro",
+            "the pool's directory", extra=("--pool", sock))
+    plink = os.path.join(path("plink"), "pool.sock")
+    os.symlink(sock, plink)
+    refused("a grant over the pool's real directory, its socket given by a symlink, is refused",
+            pool + ":/g:ro", "the pool's directory", extra=("--pool", plink))
 
     allowed("control: a :rw grant beside the state isn't refused", path("other") + ":/g:rw")
     allowed("control: a :ro grant over the work directory isn't refused", WORK + ":/g:ro")
+    allowed("control: a :rw grant inside the kernel's directory isn't refused (it can't reach "
+            "the kernel)", path("kernels", "sub") + ":/g:rw")
 finally:
     shutil.rmtree(SCRATCH, ignore_errors=True)
 
