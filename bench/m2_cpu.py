@@ -41,7 +41,8 @@ METHOD = {
     "overhead": "work(fuel kernel) / work(product) - 1, without and with --fuel (the check "
                 "runs on every instruction either way); product_thp_off: the product kernel "
                 "with wasmbox run --thp off (QEMU without transparent huge pages, #105), "
-                "against the product kernel with the host's.",
+                "against the product kernel with the host's. aot_kernel_*: also against the product "
+                "kernel; aot_vs_interp: AOT against the interpreter on the aot kernel.",
     "aot": "#111 (spike): the aot kernel (the product plus WAMR's AOT runtime) running "
            "cpu_work.wasm interpreted (aot_kernel_interp) and cpu_work.aot (aot_kernel_aot), "
            "compiled by wamrc with the flags in aot_build, delivered on an input disk built "
@@ -114,7 +115,8 @@ def main():
         configs["aot_kernel_aot"] = (aot_kernel, None, "host")
     else:
         aot_mod = None
-        print("bench: no aot kernel in this artifact: AOT not measured", file=sys.stderr)
+        print("bench: no aot kernel or cpu_work.aot in this artifact: AOT not measured",
+              file=sys.stderr)
     files = wbio.read_cpio(os.path.join(out, "tests", "tests.cpio"))
     tmp = tempfile.mkdtemp(prefix="wasmbox-bench.")
     try:
@@ -125,7 +127,9 @@ def main():
         if aot_mod:
             for r in (0, a.rounds):
                 disks[r] = os.path.join(tmp, "aot-%d.img" % r)
-                wbio.build_input(disks[r], aot_mod, ["cpu_work.wasm", str(r)])
+                # A version 2 header with wasmbox run's defaults, as the other arms get.
+                wbio.build_input(disks[r], aot_mod, ["cpu_work.wasm", str(r)],
+                                 params=wbio.pack_params("0", 64 << 20, 1 << 20))
         samples = {c: {0: [], a.rounds: []} for c in configs}
         builds = {}
         for name in ("iwasm", "iwasm-Os", "iwasm-O2-a72", "iwasm-O2-a72-bare"):
@@ -159,6 +163,7 @@ def main():
         for c in configs:
             med = {r: statistics.median(s["seconds"] for s in samples[c][r]) for r in samples[c]}
             results[c] = {"kernel": configs[c][0], "fuel": configs[c][1], "thp": configs[c][2],
+                          "module": "cpu_work.aot" if c == "aot_kernel_aot" else "cpu_work.wasm",
                           "samples": samples[c],
                           "boot_s_median": med[0], "total_s_median": med[a.rounds],
                           "work_s": round(med[a.rounds] - med[0], 4)}
@@ -176,6 +181,9 @@ def main():
         overhead = {c: round(results[c]["work_s"] / base - 1, 4)
                     for c in ("fuel_kernel", "fuel_kernel_limit", "product_thp_off",
                               "aot_kernel_interp", "aot_kernel_aot") if c in results}
+        if "aot_kernel_aot" in results:
+            overhead["aot_vs_interp"] = round(results["aot_kernel_aot"]["work_s"] /
+                                              results["aot_kernel_interp"]["work_s"] - 1, 4)
         for c, v in results.items():
             print("bench: %-12s work %.3f s (boot %.3f s)" % (c, v["work_s"], v["boot_s_median"]),
                   file=sys.stderr)

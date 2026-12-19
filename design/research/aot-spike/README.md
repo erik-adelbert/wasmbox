@@ -109,12 +109,12 @@ From the review of the spike (#112):
    defense in depth: execute granted only once, on ranges the loader mapped, never writable
    again.
 
-## Pi numbers
+## Pi numbers (once CI builds it)
 
 `build-bench.sh` builds what the bench needs, where the other kernels are built, into
 `$WASMBOX_WORK/out/bench/aot/`:
 - the aot kernel;
-- `wamrc`, built from the pinned WAMR against `llvm-19-dev` pinned by version, and run from a
+- `wamrc`, built from the pinned WAMR (as patched; the patch touches only the guest's loader) against `llvm-19-dev` pinned by version, and run from a
   small image (`libllvm19`, same version) with no network, the module read-only;
 - `cpu_work.aot`;
 - `aot.txt`: versions, flags, checksums.
