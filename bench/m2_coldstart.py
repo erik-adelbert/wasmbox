@@ -566,10 +566,15 @@ def cli_bench(accel, runs, warmup, rng, tmp, thp="host"):
                 c.close()  # the pool kills those slots; the next full() waits for that
     finally:
         pool.send_signal(2)
+        stuck = False
         try:
             pool.wait(60)
         except subprocess.TimeoutExpired:
+            stuck = True
             pool.kill()
+            pool.wait()
+    if stuck:  # its slots' QEMUs might outlive it, beside the next section's (#105)
+        m1.die("the pool didn't stop within 60 s of SIGINT")
     if fallbacks:
         m1.die("%d pooled runs went cold: the comparison would be wrong" % fallbacks)
     out = {"thp": thp, "pool_size": size, "pool_cgroup": cg is not None, "pool_limits": limits,
