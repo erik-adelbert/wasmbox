@@ -41,7 +41,8 @@ TCG, `-cpu cortex-a72`:
 - Network approvals for any new M1 host, listed in `design/erika.md` §6 when it gets blocked
   (2026-12-17: kraftkit and unikraft.io hosts denied, `sourceware.org` and `fossies.org`
   denied; `www.musl-libc.org` approved, now unused: remove its rule).
-- Optional (M1 review §6.3): make `unikernel / kvm` a required check. Not decided.
+- `unikernel / kvm` stays an optional check (Erika, 2026-12-19; M1 review §6.3): Pi jobs are
+  watched after merge and fixed forward.
 
 ## Next (agent)
 
