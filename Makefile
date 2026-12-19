@@ -123,6 +123,7 @@ m1-run:
 m1-test: m1-build
 	unikernel/build.sh tight wxprobe fuel
 	unikernel/gen-wamr-sources.sh --check
+	unikernel/gen-wamr-sources.sh --check --aot
 	unikernel/tests/run-tests.sh
 	tests/security/wx/test_wx.sh
 	PYTHONDONTWRITEBYTECODE=1 tests/security/runio/test_runio.py

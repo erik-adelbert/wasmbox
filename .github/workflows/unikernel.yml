@@ -47,6 +47,10 @@ jobs:
         run: make m1-run
       - name: Build the quiet kernel (cold-start bench, issue 43)
         run: unikernel/build.sh quiet
+      # The AOT spike (issue 111): the aot kernel, wamrc (Debian LLVM 19, pinned) and
+      # cpu_work.aot, into out/bench/aot/ (uploaded with out/bench/) for m2_cpu's AOT arms.
+      - name: Build the AOT bench inputs (spike, issue 111)
+        run: design/research/aot-spike/build-bench.sh
       # The bench baselines (#17), built here: this runner has the Pi's Ubuntu 24.04 libc.
       - name: Build iwasm and the RSS helper
         run: bench/build-iwasm.sh
