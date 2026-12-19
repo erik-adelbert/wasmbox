@@ -77,9 +77,9 @@ bounds, stack and indirect-call checks.
      header says the run is AOT. It refuses wasm, and it refuses fuel (WAMR meters only the
      interpreter).
    - **The pool** matches the kernel, as it matches the accelerator and THP: an `--aot` pool
-     serves only `--aot` runs. *Open:* a blessed run needs the aot kernel, so a default pool
-     either keeps a set of aot slots for blessed runs, or blessed runs go cold. To decide with
-     the implementation.
+     serves only `--aot` runs. **Blessed runs don't use the pool: they run cold** (Erika,
+     2026-12-19). *Later:* if a pattern shows (an agent running Python again and again), a
+     blessed runtime could be promoted into the pool.
    - (With the fuel kernel, ADR 0005, that makes three kernels: product, fuel, aot.)
    - **Why two:** interpreted runs then contain neither the AOT loader nor any path that grants
      execute. This holds even against a bug that hijacks control flow; a gate inside one
@@ -178,6 +178,7 @@ bounds, stack and indirect-call checks.
        for `--aot` on a blessed wasm, `--aot --interp` and `--aot --fuel`;
      - never boots the aot kernel for any other wasm without `--aot`;
      - reports the mode for all three modes;
+     - runs a blessed run cold even when a pool is running;
      - refuses a blessed `.aot` that is a symlink or not a regular file, and checks the digest
        of the bytes it packs, not of the file's path or stat;
      - refuses a `:rw` grant overlapping the cache, the kernels, the blessed `.aot` files or the
@@ -196,8 +197,7 @@ bounds, stack and indirect-call checks.
    - **The loader's separate path:** a test kernel that refuses the merged mapping forces it,
      because the spike only read that path in review.
    - **The `.aot` itself** contains no LSE atomics.
-   - **Pooled AOT runs** behave like cold ones, blessed and `--aot`, and so does a blessed run
-     against a default pool (whatever decision 2's open point decides).
+   - **Pooled AOT runs** (`--aot` pools) behave like cold ones.
    - **Blessed runs pass the existing security suites** on the aot kernel: imports (`wasi/`),
      grants and copy-back, output framing and cap (`runio/`), `--memory` initial and grown,
      `--cpu-ms` and `--timeout` (`limits/`).
@@ -207,9 +207,9 @@ bounds, stack and indirect-call checks.
      sha256 differs from the list, and one with LSE atomics.
 
 11. **Blessed runtimes are pinned and built like the kernels.**
-   - **The blessed list**, *proposed:* a file in the repository, embedded into the CLI when it
-     is installed rather than read from a writable file at run time (whether Erika also wants
-     a per-user list is open). Each entry names a runtime and pins:
+   - **The blessed list is a file in the repository** (Erika, 2026-12-19: one per repository,
+     no per-user list). *Proposed:* it is embedded into the CLI when it is installed, rather
+     than read from a writable file at run time. Each entry names a runtime and pins:
      - its wasm, by URL and sha256 (as `bench/fetch-modules.sh` pins CPython and QuickJS);
      - its `.aot`, by sha256, and the `wamrc` build and flags that produce it (decision 5).
    - **The `.aot` is built in CI** (Erika), with the pinned `wamrc` image, and the build refuses
