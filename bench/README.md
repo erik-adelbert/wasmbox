@@ -346,20 +346,21 @@ beforehand), and the product path waits for ADR 0009.
 ## AOT on the Pi: results (#121)
 
 `aot-20261219T190201Z-c2b53a701a91.json`: CI run 50518728405 (#125's merge on `main`), the Pi 4
-under KVM, QEMU 8.2.2, `libllvm19` 1:19.1.1-1ubuntu1~24.04.2, 3 compiles and 5 interleaved runs
-per workload, governor `ondemand` at 1.8 GHz before and after. Medians; every spread is within a
-few percent.
+under KVM, QEMU 8.2.2, `libllvm19` 1:19.1.1-1ubuntu1~24.04.2, 3 compiles and 5 runs per
+workload, governor `ondemand` at 1.8 GHz before and after. Medians. The compiles vary by under
+1%; the runs by up to 13% (max − min over the median), the most on the short `cpu_work` and
+QuickJS runs. `work` is a difference of two medians, so it is noisier still.
 
 **What `wamrc` costs**, on the Pi itself (not contained yet, ADR 0009 decision 6). Every compile
 gave the same bytes.
 
 | Module | wasm | `.aot` | Wall time | Peak RSS |
 |---|---|---|---|---|
-| `cpu_work` | 170 KB | 67 KB | 4.3 s | 85 MiB |
-| QuickJS | 1.6 MB | 2.8 MB | 194 s | 704 MiB |
+| `cpu_work` | 170 KB | 67 KB | 4.3 s | 86 MiB |
+| QuickJS | 1.6 MB | 2.8 MB | 194 s | 705 MiB |
 | CPython 3.15 | 32.5 MB | 16.2 MB | 719 s (12 min) | 3.1 GiB |
 
-CPU time equals wall time: `wamrc` uses one core.
+CPU time is 99.7% of wall time: `wamrc` ran on one core. Peak RSS is the largest of the three.
 
 **What AOT gives** (seconds; `work` = median(work) − median(start), same guest RAM per module):
 
@@ -370,16 +371,20 @@ CPU time equals wall time: `wamrc` uses one core.
 | CPython (`py_n` 1e6) | 3.569 | 1.162 | 36.281 | 2.034 | 18× |
 
 What it means for ADR 0009 (#123):
-- **AOT runs real code 16–22× faster**, and starts CPython 3× faster (3.6 s → 1.2 s), because
-  the interpreter no longer runs CPython's own startup.
+- **AOT runs these arithmetic loops 16–22× faster** (end to end, start included: 10–13×), and
+  starts CPython 3× faster (3.6 s → 1.2 s), likely because CPython's own startup then runs
+  native. One loop per runtime: other workloads will differ.
 - **The compile is the price, and it is large on the Pi.** A first run of an uncached CPython
   would wait 12 minutes and 3.1 GiB before starting; QuickJS, 3 minutes. Saving 2.4 s a start,
   CPython's compile pays for itself after about 300 starts; QuickJS's (0.23 s a start) after
-  about 840, sooner when the runs do real work. AOT as the default needs the compile cache, and
-  a first run that doesn't wait for the compile.
+  about 840, sooner when the runs do real work. Erika's decision (#123): blessed runtimes such
+  as CPython and QuickJS are compiled ahead, like the kernels, and AOT by default; other wasm
+  is AOT only with `--aot`.
 - **Memory:** 3.1 GiB for one compile is half the runner service's `MemoryMax=6G` and 40% of
   the Pi's RAM: compiles need a limit and a queue of their own.
-- The guest RAM was the same in both modes (726 MiB for CPython): AOT didn't need more.
+- **AOT ran in the guest RAM sized for the interpreter** (726 MiB for CPython; the script sets
+  both modes to it). QEMU's peak RSS was lower under AOT: 141 against 319 MiB for CPython, 55
+  against 77 MiB for QuickJS (medians of the work runs).
 
 ## M2: baselines (#45)
 
