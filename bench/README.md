@@ -191,11 +191,22 @@ with the kernels. `m2-cpu-20261219T004357Z-5f4b648068ae.json` (CI run 5041540060
 | iwasm at `-O2 -mcpu=cortex-a72` | 4.255 s | +1.6% |
 | the same without Ubuntu gcc's FORTIFY, stack protector, stack-clash protection, and with `-fno-semantic-interposition` | 4.082 s | −2.5% |
 
-- **`-Os` was the gap.** At `-O2`, WAMR on Linux and in WasmBox's KVM guest run within 1%:
-  the VM costs this workload next to nothing. Tuning for the A72 changes nothing measurable;
-  Ubuntu's default hardening and `-fPIC`'s interposition cost iwasm about 4%.
-- **`iwasm` is now the `-O2` build**, which matches how the unikernel compiles WAMR;
-  `iwasm-Os` stays, for comparison with results before #94 (#45's baselines among them).
+In this JSON (before #94's change) the key `iwasm` is the `-Os` build and `iwasm-O2` the `-O2`
+one; from #94 on, `iwasm` is `-O2` and `iwasm-Os` the old build.
+
+- **`-Os` was the gap:** +35%, against a 3–4% spread between runs.
+- **What the VM costs:** the closest native build (`-O2`, A72-tuned, no hardening) is 2.5%
+  faster than WasmBox, so the KVM guest, together with gcc 14 against 13 and musl against
+  glibc, costs this workload about 2–3%. Plain `-O2` iwasm is within about 1% of WasmBox, its
+  hardening offsetting that.
+- **Ubuntu's default hardening** with `-fPIC`'s interposition costs iwasm about 4% (no overlap
+  between runs); **A72 tuning** changes nothing measurable at 5 runs.
+- **Not identical still:** the unikernel builds WAMR without `NDEBUG` (its plain `assert()`
+  calls stay on, `unikernel/gen-wamr-sources.sh`), every iwasm build with it; that slightly
+  favours native.
+- **`iwasm` is now the `-O2` build**, which matches how the unikernel compiles WAMR, so from
+  #94 on M1's iwasm start-up and RSS and the baselines' iwasm numbers (start, CPU, size) come
+  from it; `iwasm-Os` stays, for comparison with earlier results (#45's baselines among them).
 
 ## M2: baselines (#45)
 
@@ -240,7 +251,7 @@ allowing `runsc` user namespaces). Times are from the spawn; memory is the run's
 - **Compute:** on `cpu_work`, WasmBox takes 2.07 s where wasmtime takes 82–94 ms, isolated or
   not: about 22–25 times slower. WAMR's interpreter, not the isolation, is the cost. iwasm's 2.84 s against WasmBox's 2.07 s was its build: CMake's
   `MinSizeRel` compiled it at `-Os`, where Unikraft compiles the same WAMR at `-O2` (#94).
-  At `-O2`, iwasm on Linux runs `cpu_work` within 1% of WasmBox.
+  At `-O2`, iwasm on Linux runs `cpu_work` within about 1% of WasmBox.
 - **Spread:** only the result line and memory are shown with quartiles here; the JSON has them
   for every time and memory number.
 - **Size:** WasmBox's kernel, QEMU and CLI take 31.7 MiB; wasmtime alone 64.8 MiB. These are not
