@@ -228,8 +228,35 @@ under KVM and TCG, once as the host runs QEMU and once with `PR_SET_THP_DISABLE`
   64 MiB costs 64.0 MiB. Not KVM's: TCG shows the same. `/proc/vmstat` counts 41 huge-page
   faults per run with THP, none without.
 - **The cost of that:** THP adds about 23 MiB to every VM that touches little (hello: 69.2
-  against 46.5 MiB), a third of its footprint. Whether WasmBox should run QEMU without THP,
-  and what it would cost in time, is #105.
+  against 46.5 MiB), a third of its footprint. Running QEMU without THP is #105 (below).
+
+## M2: QEMU without transparent huge pages, what it costs (#105)
+
+`wasmbox run --thp off` and `wasmbox pool --thp off` (#107) start QEMU with
+`PR_SET_THP_DISABLE`. CI run 50436208417 (the Pi under KVM) measured both sides:
+`m2-coldstart-20261219T034749Z-c00fba83bfa6.json` (the `cli` and `cli_thp_off` sections, 15 runs each, the pools in delegated
+cgroups, no pooled run fell back cold) and `m2-cpu-20261219T034611Z-c00fba83bfa6.json` (`product_thp_off`, 5 runs, interleaved).
+
+| | THP host | THP off | change |
+|---|---|---|---|
+| cold `wasmbox run` hello, end to end | 429.6 ms | 455.3 ms | +25.7 ms (+6%) |
+| cold, QEMU's spawn to its exit | 263 ms | 281 ms | +18 ms |
+| **cold, QEMU's peak RSS** | **70.7 MiB** | **47.5 MiB** | **−23.2 MiB (−33%)** |
+| pooled `wasmbox run` hello, end to end | 257.3 ms | 263.4 ms | +6.1 ms (+2.4%) |
+| pooled, from go to the exit | 91 ms | 99 ms | +8 ms |
+| a paused slot, anonymous memory | 27.2 MiB | 21.7 MiB | −5.5 MiB (−20%) |
+| refill, 2 slots | 265 ms | 270 ms | +5 ms |
+| `cpu_work`, 2000 rounds | 4.165 s | 4.189 s | +0.6% (within the runs' spread) |
+
+- **Memory:** a running VM is a third smaller (cold peak RSS, the only per-run peak measured);
+  a paused slot a fifth. The guest touches RAM in small pieces, and with THP each piece backs
+  2 MiB.
+- **Time:** 4 KiB pages mean more faults while the guest first touches its RAM: about 18 ms on a
+  cold run, 8 ms on a pooled one (part of the boot is done before the pause). Compute, once the
+  RAM is touched, doesn't change.
+- **Caveat:** one run, and the two sections ran in the order host, then off (`cli_order`, a
+  seeded draw); the quartiles (in the JSON) don't overlap for cold; for pooled they do (host 255–263, off 260–269 ms).
+- Making `off` the default is ADR 0008 (proposed).
 
 ## M2: baselines (#45)
 
