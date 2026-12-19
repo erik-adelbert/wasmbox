@@ -1,6 +1,6 @@
 # STATE
 
-Last updated: 2026-12-17 by Claude.
+Last updated: 2026-12-19 by Claude.
 
 ## Now
 
@@ -8,7 +8,9 @@ Last updated: 2026-12-17 by Claude.
 (`design/erika.md`, end of file). Follow-ups are open issues under the GitHub milestone "M0: Harness".
 **M1 (Unikraft + WAMR "hello") done: Erika signed it off on 2026-12-17** after the review in
 `design/milestones/m1-review.md`. **M2 (complete WASM execution platform) accepted the same day**;
-its issues are under the GitHub milestone "M2". M0 follow-ups #8–#11 merged (#36). Issues #13–#17. Spike (#13), both approaches done under QEMU
+its issues are under the GitHub milestone "M2". **M2's work is done: its review,
+`design/milestones/m2-review.md`, waits for Erika's sign-off**, with ADR 0008 (THP off by
+default, #105) proposed. M0 follow-ups #8–#11 merged (#36). Issues #13–#17. Spike (#13), both approaches done under QEMU
 TCG, `-cpu cortex-a72`:
 - **native port works**: WAMR built into a Unikraft app over musl prints `hello from wasm`, exits
   cleanly with the module's exit code, traps out-of-bounds stores (far, at the edge, and 32-bit wrap),
