@@ -343,6 +343,44 @@ CI run 50445322945 (#114's, the Pi under KVM, 5 runs interleaved with the other 
 These are spike numbers. The guest's AOT path is still test-only (an input disk built
 beforehand), and the product path waits for ADR 0009.
 
+## AOT on the Pi: results (#121)
+
+`aot-20261219T190201Z-c2b53a701a91.json`: CI run 50518728405 (#125's merge on `main`), the Pi 4
+under KVM, QEMU 8.2.2, `libllvm19` 1:19.1.1-1ubuntu1~24.04.2, 3 compiles and 5 interleaved runs
+per workload, governor `ondemand` at 1.8 GHz before and after. Medians; every spread is within a
+few percent.
+
+**What `wamrc` costs**, on the Pi itself (not contained yet, ADR 0009 decision 6). Every compile
+gave the same bytes.
+
+| Module | wasm | `.aot` | Wall time | Peak RSS |
+|---|---|---|---|---|
+| `cpu_work` | 170 KB | 67 KB | 4.3 s | 85 MiB |
+| QuickJS | 1.6 MB | 2.8 MB | 194 s | 704 MiB |
+| CPython 3.15 | 32.5 MB | 16.2 MB | 719 s (12 min) | 3.1 GiB |
+
+CPU time equals wall time: `wamrc` uses one core.
+
+**What AOT gives** (seconds; `work` = median(work) − median(start), same guest RAM per module):
+
+| Module | Start, interpreted | Start, AOT | Work, interpreted | Work, AOT | Work speed-up |
+|---|---|---|---|---|---|
+| `cpu_work` (2000 rounds) | 0.276 | 0.260 | 4.165 | 0.189 | 22× |
+| QuickJS (`js_n` 2e6) | 0.585 | 0.353 | 16.468 | 1.000 | 16× |
+| CPython (`py_n` 1e6) | 3.569 | 1.162 | 36.281 | 2.034 | 18× |
+
+What it means for ADR 0009 (#123):
+- **AOT runs real code 16–22× faster**, and starts CPython 3× faster (3.6 s → 1.2 s), because
+  the interpreter no longer runs CPython's own startup.
+- **The compile is the price, and it is large on the Pi.** A first run of an uncached CPython
+  would wait 12 minutes and 3.1 GiB before starting; QuickJS, 3 minutes. Saving 2.4 s a start,
+  CPython's compile pays for itself after about 300 starts; QuickJS's (0.23 s a start) after
+  about 840, sooner when the runs do real work. AOT as the default needs the compile cache, and
+  a first run that doesn't wait for the compile.
+- **Memory:** 3.1 GiB for one compile is half the runner service's `MemoryMax=6G` and 40% of
+  the Pi's RAM: compiles need a limit and a queue of their own.
+- The guest RAM was the same in both modes (726 MiB for CPython): AOT didn't need more.
+
 ## M2: baselines (#45)
 
 `bench/m2_baselines.py` compares WasmBox (cold, and pooled) with WAMR's iwasm, and with wasmtime
