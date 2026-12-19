@@ -1,0 +1,294 @@
+{
+  "benchmark": "m2-cpu-metering",
+  "date": "2026-12-19T00:43:57+00:00",
+  "commit": "5f4b648068ae8547d09b98ea33c802d5cf8876d5",
+  "kvm": true,
+  "machine": {
+    "model": "Raspberry Pi 4 Model B Rev 1.5",
+    "cpu": "0xd08",
+    "lscpu_model": "Cortex-A72",
+    "cpus": 4,
+    "ram": "7989308 kB",
+    "arch": "aarch64"
+  },
+  "kernel": "6.8.0-1068-raspi",
+  "toolchain": {
+    "qemu": "QEMU emulator version 8.2.2 (Debian 1:8.2.2+ds-0ubuntu1.20)",
+    "unikernel": "binutils 2.44-3\ngcc-14 14.2.0-19\nqemu-system-arm 1:10.0.13+ds-0+deb13u1",
+    "python": "3.12.3"
+  },
+  "cpufreq": {
+    "governor": "ondemand",
+    "cur_khz": "1800000",
+    "max_khz": "1800000"
+  },
+  "module": {
+    "path": "cpu_work.wasm",
+    "size_bytes": 170157,
+    "sha256": "2688679dfec1cb219a96d7390e66eb20351009cdc353920a92be54092943755c",
+    "rounds": 2000,
+    "output": "cpu_work: 2000 rounds, checksum dd665b3b"
+  },
+  "method": {
+    "module": "unikernel/tests/cpu_work.c: per round, a sieve, an insertion sort of 256 words and a 16x16 i32 matrix product (about 443k fast-interp instructions a round).",
+    "time": "wasmbox run --json seconds (wall clock, QEMU start to exit) and qemu_cpu_ms; work = median(rounds) - median(0 rounds) for the same kernel and flags.",
+    "overhead": "work(fuel kernel) / work(product) - 1, without and with --fuel (the check runs on every instruction either way).",
+    "native": "#94: cpu_work under iwasm on the host, no VM, in turn with the rest: iwasm (the unikernel's WAMR configuration, CMake MinSizeRel: -Os), iwasm-O2 (the same at -O2, the unikernel's CONFIG_OPTIMIZE_PERF), iwasm-O2-a72 (also -mcpu=cortex-a72, as the unikernel), iwasm-O2-a72-bare (also without the compiler's default FORTIFY, stack protector and stack-clash protection, which the unikernel lacks, and -fno-semantic-interposition for its -fPIC). Built by bench/build-iwasm.sh, all on the same host compiler (iwasm_builds: each one's real flags). Time: wall clock from spawn to exit; work as above. All subjects take turns, in an order rotated each run."
+  },
+  "results": {
+    "product": {
+      "kernel": "$WASMBOX_WORK/out/product/wasmbox_qemu-arm64",
+      "fuel": null,
+      "samples": {
+        "0": [
+          {
+            "seconds": 0.261,
+            "qemu_cpu_ms": 244
+          },
+          {
+            "seconds": 0.257,
+            "qemu_cpu_ms": 237
+          },
+          {
+            "seconds": 0.259,
+            "qemu_cpu_ms": 239
+          },
+          {
+            "seconds": 0.263,
+            "qemu_cpu_ms": 239
+          },
+          {
+            "seconds": 0.26,
+            "qemu_cpu_ms": 239
+          }
+        ],
+        "2000": [
+          {
+            "seconds": 4.465,
+            "qemu_cpu_ms": 4434
+          },
+          {
+            "seconds": 4.447,
+            "qemu_cpu_ms": 4419
+          },
+          {
+            "seconds": 4.35,
+            "qemu_cpu_ms": 4318
+          },
+          {
+            "seconds": 4.365,
+            "qemu_cpu_ms": 4343
+          },
+          {
+            "seconds": 4.497,
+            "qemu_cpu_ms": 4475
+          }
+        ]
+      },
+      "boot_s_median": 0.26,
+      "total_s_median": 4.447,
+      "work_s": 4.187
+    },
+    "fuel_kernel": {
+      "kernel": "$WASMBOX_WORK/out/fuel/wasmbox_qemu-arm64",
+      "fuel": null,
+      "samples": {
+        "0": [
+          {
+            "seconds": 0.265,
+            "qemu_cpu_ms": 241
+          },
+          {
+            "seconds": 0.261,
+            "qemu_cpu_ms": 238
+          },
+          {
+            "seconds": 0.258,
+            "qemu_cpu_ms": 239
+          },
+          {
+            "seconds": 0.256,
+            "qemu_cpu_ms": 238
+          },
+          {
+            "seconds": 0.254,
+            "qemu_cpu_ms": 234
+          }
+        ],
+        "2000": [
+          {
+            "seconds": 5.049,
+            "qemu_cpu_ms": 5023
+          },
+          {
+            "seconds": 4.926,
+            "qemu_cpu_ms": 4902
+          },
+          {
+            "seconds": 4.92,
+            "qemu_cpu_ms": 4901
+          },
+          {
+            "seconds": 5.07,
+            "qemu_cpu_ms": 5046
+          },
+          {
+            "seconds": 4.978,
+            "qemu_cpu_ms": 4956
+          }
+        ]
+      },
+      "boot_s_median": 0.258,
+      "total_s_median": 4.978,
+      "work_s": 4.72
+    },
+    "fuel_kernel_limit": {
+      "kernel": "$WASMBOX_WORK/out/fuel/wasmbox_qemu-arm64",
+      "fuel": 2147483647,
+      "samples": {
+        "0": [
+          {
+            "seconds": 0.255,
+            "qemu_cpu_ms": 240
+          },
+          {
+            "seconds": 0.267,
+            "qemu_cpu_ms": 243
+          },
+          {
+            "seconds": 0.254,
+            "qemu_cpu_ms": 240
+          },
+          {
+            "seconds": 0.257,
+            "qemu_cpu_ms": 241
+          },
+          {
+            "seconds": 0.269,
+            "qemu_cpu_ms": 244
+          }
+        ],
+        "2000": [
+          {
+            "seconds": 5.137,
+            "qemu_cpu_ms": 5109
+          },
+          {
+            "seconds": 5.059,
+            "qemu_cpu_ms": 5032
+          },
+          {
+            "seconds": 5.075,
+            "qemu_cpu_ms": 5047
+          },
+          {
+            "seconds": 5.053,
+            "qemu_cpu_ms": 5032
+          },
+          {
+            "seconds": 5.037,
+            "qemu_cpu_ms": 5009
+          }
+        ]
+      },
+      "boot_s_median": 0.257,
+      "total_s_median": 5.059,
+      "work_s": 4.802
+    }
+  },
+  "overhead": {
+    "fuel_kernel": 0.1273,
+    "fuel_kernel_limit": 0.1469
+  },
+  "native": {
+    "iwasm": {
+      "samples_s": {
+        "0": [
+          0.01508702599676326,
+          0.014936175983166322,
+          0.013049893022980541,
+          0.013994829991133884,
+          0.013054114999249578
+        ],
+        "2000": [
+          5.684010707016569,
+          5.517558993975399,
+          5.687421582988463,
+          5.68556844998966,
+          5.68473516299855
+        ]
+      },
+      "start_s_median": 0.014,
+      "work_s": 5.6707,
+      "vs_product": 0.3544,
+      "sha256": "53f56f0953a75ca651bb3db379ee375dc98224765f5d29d39dc1725b709e652a"
+    },
+    "iwasm-O2": {
+      "samples_s": {
+        "0": [
+          0.010878352011786774,
+          0.011980548006249592,
+          0.01220406498759985,
+          0.010788834013510495,
+          0.011236146005103365
+        ],
+        "2000": [
+          4.173755701020127,
+          4.334148109017406,
+          4.181966383010149,
+          4.244701249990612,
+          4.255436692008516
+        ]
+      },
+      "start_s_median": 0.0112,
+      "work_s": 4.2335,
+      "vs_product": 0.0111,
+      "sha256": "e704b92614b0637010715c08875ae1b62d39263db9544dde579aacbbc93b0ef6"
+    },
+    "iwasm-O2-a72": {
+      "samples_s": {
+        "0": [
+          0.010905592003837228,
+          0.01335622399346903,
+          0.012092584016500041,
+          0.01082259399117902,
+          0.010295800981111825
+        ],
+        "2000": [
+          4.265847279981244,
+          4.25461172600626,
+          4.485630560986465,
+          4.5508037459803745,
+          4.238567291002255
+        ]
+      },
+      "start_s_median": 0.0109,
+      "work_s": 4.2549,
+      "vs_product": 0.0162,
+      "sha256": "7606c2083186964793d5cd660ba246178c1e1c9106f342ca33fb3097fa5a38b4"
+    },
+    "iwasm-O2-a72-bare": {
+      "samples_s": {
+        "0": [
+          0.010827129997778684,
+          0.010539242997765541,
+          0.01190814099390991,
+          0.010835574998054653,
+          0.010474520997377113
+        ],
+        "2000": [
+          4.1264161209983286,
+          4.108481964998646,
+          4.033598231006181,
+          3.9633527410042007,
+          4.093015706981532
+        ]
+      },
+      "start_s_median": 0.0108,
+      "work_s": 4.0822,
+      "vs_product": -0.025,
+      "sha256": "e27cefd0dc842ece27581fcf7baa7c1732684c71059d25cf1a4367d9e60089b5"
+    }
+  },
+  "iwasm_builds": "wamr: 0fa421193212b3fb45c7f59ec53662cc2851fcc7\ncmake flags: -DCMAKE_BUILD_TYPE=MinSizeRel -DWAMR_BUILD_INTERP=1 -DWAMR_BUILD_FAST_INTERP=1 -DWAMR_BUILD_AOT=0 -DWAMR_BUILD_JIT=0 -DWAMR_BUILD_FAST_JIT=0 -DWAMR_BUILD_LIBC_WASI=1 -DWAMR_BUILD_LIBC_BUILTIN=0 -DWAMR_BUILD_LIB_PTHREAD=0 -DWAMR_BUILD_THREAD_MGR=0 -DWAMR_BUILD_SHARED_MEMORY=0 -DWAMR_DISABLE_HW_BOUND_CHECK=1 -DWAMR_BUILD_SIMD=0 \niwasm-O2: the same, C flags -O2 -DNDEBUG\niwasm-O2-a72: the same, C flags -O2 -mcpu=cortex-a72 -DNDEBUG\niwasm-O2-a72-bare: the same, C flags -O2 -mcpu=cortex-a72 -DNDEBUG -fno-semantic-interposition -fno-stack-protector -fno-stack-clash-protection -U_FORTIFY_SOURCE\ncc defaults:  -fPIC [enabled]; -fPIE [enabled]; -fsemantic-interposition [enabled]; -fstack-clash-protection [enabled]; -fstack-protector [disabled]; -fstack-protector-all [disabled]; -fstack-protector-explicit [disabled]; -fstack-protector-strong [enabled];\ncc FORTIFY at -O2: _FORTIFY_SOURCE 3\niwasm-build vmlib: C_FLAGS = -std=gnu99 -ffunction-sections -fdata-sections -Wall -Wno-unused-parameter -Wno-pedantic -fPIC -Wall -Wextra -Wformat -Wformat-security -Wshadow -Os -DNDEBUG -std=gnu99 -fPIC\niwasm-build-O2 vmlib: C_FLAGS = -std=gnu99 -ffunction-sections -fdata-sections -Wall -Wno-unused-parameter -Wno-pedantic -fPIC -Wall -Wextra -Wformat -Wformat-security -Wshadow -O2 -DNDEBUG -std=gnu99 -fPIC\niwasm-build-O2-a72 vmlib: C_FLAGS = -std=gnu99 -ffunction-sections -fdata-sections -Wall -Wno-unused-parameter -Wno-pedantic -fPIC -Wall -Wextra -Wformat -Wformat-security -Wshadow -O2 -mcpu=cortex-a72 -DNDEBUG -std=gnu99 -fPIC\niwasm-build-O2-a72-bare vmlib: C_FLAGS = -std=gnu99 -ffunction-sections -fdata-sections -Wall -Wno-unused-parameter -Wno-pedantic -fPIC -Wall -Wextra -Wformat -Wformat-security -Wshadow -O2 -mcpu=cortex-a72 -DNDEBUG -fno-semantic-interposition -fno-stack-protector -fno-stack-clash-protection -U_FORTIFY_SOURCE -std=gnu99 -fPIC\ncc: cc (Ubuntu 13.3.0-6ubuntu2~24.04.2) 13.3.0\ncmake: cmake version 3.31.6\nlibc: ldd (Ubuntu GLIBC 2.39-0ubuntu8.13) 2.39"
+}

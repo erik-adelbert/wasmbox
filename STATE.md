@@ -125,8 +125,11 @@ the `harness` PR test/44-pool-security:
    wasmbox pooled 346 ms, cold 469, Podman 449 (exit 707), gVisor 545, Firecracker 551; memory
    per hello run 57 MiB for WasmBox and Firecracker, 19-20 MiB Podman and gVisor; cpu_work
    2.07 s in WasmBox against 82-94 ms for wasmtime anywhere (the interpreter, 22-25x). Open:
-   WasmBox's WAMR beats iwasm on Linux (2.07 against 2.84 s; compilers and flags differ), and
-   64 MiB in use costs WasmBox 52-54 MiB, not 64. gVisor needed an AppArmor profile (erika.md 6e).
+   64 MiB in use costs WasmBox 52-54 MiB, not 64 (#95). #94 (done): iwasm's -Os (CMake MinSizeRel) was
+   the gap; at -O2 iwasm runs cpu_work within about 1% of WasmBox (4.23 against 4.19 s on
+   the Pi); the closest native build (A72, no hardening) is 2.5% faster, so the VM with gcc 14
+   and musl costs ~2-3%; A72 tuning changes nothing measurable, Ubuntu's hardening ~4%; the iwasm baseline is now
+   -O2 (iwasm-Os kept). gVisor needed an AppArmor profile (erika.md 6e).
 2. M1: the product build lives in `unikernel/` (#15, done): `make m1-build`/`m1-run`/`m1-test`,
    16 behaviour tests, the `unikernel` workflow (TCG, then KVM on the Pi). Paging and W^X are on,
    with `tests/security/wx/` (#24, done); host allocations can't crash the guest (#28, done).
