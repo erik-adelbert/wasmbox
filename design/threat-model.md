@@ -164,7 +164,12 @@ The CLI, the pool and the caller run as one user, and that user is trusted. So:
 
 ## 4. AOT: what changes
 
-ADR 0009 proposes AOT; Erika wants it as the default (#123). With AOT:
+ADR 0009 proposes AOT. As amended for #123, blessed runtimes (CPython, QuickJS) are AOT by
+default, from pinned `.aot` files built in CI; any other wasm is AOT only with `--aot`. In a
+blessed run LLVM never sees attacker-chosen wasm and the native code is fixed, but the first
+point below still applies: a script that takes control inside its runtime is contained only by
+the checks compiled into that fixed code. The other points apply in full to `--aot`, and to a
+blessed run once such a check is missing. With AOT:
 
 - **L1 disappears.** The module runs as native code `wamrc` and LLVM 19 produced. What keeps it
   inside its linear memory is the code they emitted: bounds checks (`--bounds-checks=1`;
@@ -173,8 +178,8 @@ ADR 0009 proposes AOT; Erika wants it as the default (#123). With AOT:
 - **The trusted base grows** by LLVM's code generation, `wamrc` and their build. `wamrc` also
   parses hostile wasm on the host, so it runs contained (ADR 0009 decision 6, proposed).
 - **The runtime can't verify how an `.aot` was compiled.** ADR 0009 (proposed) answers with
-  provenance: the CLI compiles with fixed flags (decision 5) and only the CLI's output reaches
-  an AOT guest (decision 4). The guest checks nothing itself. None of this is built yet.
+  provenance: the CLI compiles with fixed flags (decision 5), and only its output or a pinned
+  blessed `.aot` reaches an AOT guest (decisions 4, 11). The guest checks nothing itself. None of this is built yet.
 - **L2 no longer binds the module's own code.** It can rewrite page tables, clear `WXN`, call
   `mprotect`, skip WASI and write the output disk directly, status record included. Each guest
   is used once (ADR 0006), so the guest itself doesn't outlive the run. **What does outlive it**
@@ -189,7 +194,7 @@ ADR 0009 proposes AOT; Erika wants it as the default (#123). With AOT:
   - read the virtual counter and the PMU, and build speculative-execution gadgets on the A72
     (Spectre v2 and BHB, speculative store bypass).
 
-  So L4 matters more: G2 should be closed before AOT is the default.
+  So L4 matters more: G2 should be closed before blessed runtimes are AOT by default.
 - **Fuel has no meaning:** WAMR meters only the interpreter. `--cpu-ms` and `--timeout`
   remain.
 
@@ -258,7 +263,8 @@ ADR 0009 proposes AOT; Erika wants it as the default (#123). With AOT:
 
 ## 8. What would change this model
 
-- **AOT as the default** (#123): §4 applies to every run; G2, G3 and G8 weigh more.
+- **Blessed runtimes AOT by default** (#123): §4's first point applies to every blessed run,
+  and the rest after a missing check; G2, G3 and G8 weigh more.
 - **A remote client of the pool**, or disks built by anyone but the user: same-uid trust (§3)
   no longer covers the disk's writer. That needs a MAC on the input disk (ADR 0009,
   Alternatives).
