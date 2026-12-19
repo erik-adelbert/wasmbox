@@ -22,7 +22,7 @@ interpreted (21×), comparable to wasmtime within the noise of a cross-run ratio
 the Pi, `bench/README.md` "AOT on the Pi: results": AOT runs cpu_work, QuickJS and CPython
 16-22x faster on the work part of an arithmetic loop, but wamrc takes 194 s for QuickJS and 12 min and 3.1 GiB for CPython; Erika: benchmarks run only in manual and weekly CI runs, never per
 merge, `bench/README.md`), G2 tier 1 (QEMU in a Landlock and seccomp jail on Linux hosts) is #135; #122 (the guest threat model, `design/threat-model.md`, merged; it found that cold runs ran QEMU without seccomp: #126 now
-puts `-sandbox on` on every run whose QEMU runs on Linux, cold or pooled), then #123 (amend ADR 0009: Erika decided blessed runtimes, pinned in a config file, are AOT
+puts `-sandbox on` on every run whose QEMU runs on Linux, cold or pooled), G3 (grants over WasmBox's own state) closed for today's state by #134; then #123 (amend ADR 0009: Erika decided blessed runtimes, pinned in a config file, are AOT
 by default, compiled in CI like the kernels; the agent's own wasm is opt-in `--aot`; a
 background compile with a budget or a cache comes later). M0 follow-ups #8–#11 merged (#36). Issues #13–#17. Spike (#13), both approaches done under QEMU
 TCG, `-cpu cortex-a72`:

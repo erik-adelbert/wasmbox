@@ -25,7 +25,12 @@ a native probe kernel:
   timeout) leaves the host directory as it was; escapes from a `:rw` grant; hostile copy-out
   archives (names, types, links, repeats, order, limits, truncation) refused by the host's
   copy-back with the directory unchanged and nothing left beside it; a grant swapped for a
-  symlink; malformed tree records stop the output parser.
+  symlink; malformed tree records stop the output parser. `test_state.py` (#134, threat model
+  G3): a `:rw` grant over WasmBox's own state (its code and bytecode cache, the work directory
+  and the default one, the kernel's and initrd's directories, the pool's directory) is refused,
+  equal, holding or inside, through symlinks on either side (a symlinked kernel or pool socket
+  included), with the work directory moved, and before it exists; any grant over the pool's
+  directory too. Controls: grants beside the state, and inside the kernel's directory, pass.
 - `qemu/`: QEMU's confinement on a Linux host (#135, threat model G2 tier 1). `test_confine.py`:
   a probe in QEMU's place, under the jail `wasmbox run` builds (Landlock and WasmBox's seccomp
   filter), tries each escape, and each must fail with the errno of the layer meant to stop it:

@@ -103,7 +103,9 @@ bounds, stack and indirect-call checks.
      the blessed list if it is installed as a file, or the pool's root, comparing real paths
      on both sides so a symlink can't slip a grant past. A
      `--dir ~/.cache:rw` would otherwise let any module, even an interpreted one, plant EL1
-     code for later runs.
+     code for later runs. Built for the state that exists today (#134: the CLI's code and
+     bytecode cache, the work directories, the kernels, the pool; threat model G3 lists what's
+     left); the cache and the blessed files join it when they are built.
    - **No MAC on the disk**, while those two rules hold. A MAC becomes necessary if disks are
      ever built by a less-trusted party, for example a remote client of the pool.
 5. **`wamrc` is pinned, and its flags are fixed.**
