@@ -125,6 +125,12 @@ beforehand, through `wasmbox run --input-disk`, the test-only path the security 
 CLI itself still takes only wasm. CI must run `build-bench.sh` in its build job: that is a
 `harness` PR (the workflow).
 
+## Result
+
+On the Pi under KVM (`bench/README.md`, "M2: AOT"), `cpu_work` takes 0.191 s compiled ahead
+of time against 4.085 s interpreted on the same kernel, about 21× faster. By ratio, that is
+within about 2% of wasmtime's compute. Adding the AOT runtime doesn't slow the interpreter.
+
 ## Not done yet
 
 - **Cold start with the AOT load.**

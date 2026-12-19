@@ -267,6 +267,38 @@ cgroups, no pooled run fell back cold) and `m2-cpu-20261219T034611Z-c00fba83bfa6
   quartiles don't overlap; for pooled they do (host 255–263, off 260–269 ms).
 - Making `off` the default is ADR 0008 (proposed).
 
+## M2: AOT, the spike (#111)
+
+CI run 50445322945 (#114's, the Pi under KVM, 5 runs interleaved with the other subjects):
+`m2-cpu-20261219T054134Z-0be6b5cc525f.json`. `cpu_work` at 2000 rounds ran on the aot kernel
+(the product plus WAMR's AOT runtime and the W^X-patched loader, #112) as wasm and as
+`cpu_work.aot`. `wamrc` 2.4.6 compiled the `.aot` with LLVM 19, using
+`--target=aarch64v8 --cpu=cortex-a72 --bounds-checks=1 --stack-bounds-checks=1 --disable-simd`
+(the JSON's `aot_build`).
+
+| | work (2000 rounds) | 0 rounds (boot, load, exit) | total |
+|---|---|---|---|
+| product kernel, interpreted | 4.117 s | 0.273 s | 4.390 s |
+| aot kernel, interpreted | 4.085 s | 0.259 s | 4.344 s |
+| **aot kernel, `cpu_work.aot`** | **0.191 s** | 0.257 s | **0.448 s** |
+
+- **AOT does the work 21× faster than the interpreter** (−95.3%), on the same kernel.
+- **Adding the AOT runtime doesn't slow the interpreter** (−0.8%, within the noise).
+- **Against wasmtime (Cranelift),** by ratio across runs: #45's baselines gave wasmtime
+  4.55% of WasmBox's interpreted work time (94.3 ms against 2072 ms). AOT here is 4.64% of
+  the product's. Those baselines used a different round count and run, so read this only
+  as AOT closing the compute gap to about 2%, not as a direct measurement.
+- **Loading the `.aot`** costs nothing visible at 0 rounds (0.257 s against 0.259 s
+  interpreted). This module is small (67 KB), so cold start with a large module is still
+  unmeasured.
+- **Reproducible:** CI's `cpu_work.aot` has the same sha256 as the one built in the sandbox
+  (`a67c50cc…`).
+- **What isn't measured:** the host-side `wamrc` compile (a per-module cost the cache
+  amortises), and anything but `cpu_work`.
+
+These are spike numbers. The guest's AOT path is still test-only (an input disk built
+beforehand), and the product path waits for ADR 0009.
+
 ## M2: baselines (#45)
 
 `bench/m2_baselines.py` compares WasmBox (cold, and pooled) with WAMR's iwasm, and with wasmtime

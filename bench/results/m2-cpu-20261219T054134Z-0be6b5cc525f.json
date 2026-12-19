@@ -1,0 +1,471 @@
+{
+  "benchmark": "m2-cpu-metering",
+  "date": "2026-12-19T05:41:34+00:00",
+  "commit": "0be6b5cc525f976381eb8d1bdb0ec628266ddd16",
+  "kvm": true,
+  "machine": {
+    "model": "Raspberry Pi 4 Model B Rev 1.5",
+    "cpu": "0xd08",
+    "lscpu_model": "Cortex-A72",
+    "cpus": 4,
+    "ram": "7989308 kB",
+    "arch": "aarch64"
+  },
+  "kernel": "6.8.0-1068-raspi",
+  "toolchain": {
+    "qemu": "QEMU emulator version 8.2.2 (Debian 1:8.2.2+ds-0ubuntu1.20)",
+    "unikernel": "binutils 2.44-3\ngcc-14 14.2.0-19\nqemu-system-arm 1:10.0.13+ds-0+deb13u1",
+    "python": "3.12.3"
+  },
+  "cpufreq": {
+    "governor": "ondemand",
+    "cur_khz": "1800000",
+    "max_khz": "1800000"
+  },
+  "module": {
+    "path": "cpu_work.wasm",
+    "size_bytes": 170157,
+    "sha256": "2688679dfec1cb219a96d7390e66eb20351009cdc353920a92be54092943755c",
+    "rounds": 2000,
+    "output": "cpu_work: 2000 rounds, checksum dd665b3b"
+  },
+  "method": {
+    "module": "unikernel/tests/cpu_work.c: per round, a sieve, an insertion sort of 256 words and a 16x16 i32 matrix product (about 443k fast-interp instructions a round).",
+    "time": "wasmbox run --json seconds (wall clock, QEMU start to exit) and qemu_cpu_ms; work = median(rounds) - median(0 rounds) for the same kernel and flags.",
+    "overhead": "work(fuel kernel) / work(product) - 1, without and with --fuel (the check runs on every instruction either way); product_thp_off: the product kernel with wasmbox run --thp off (QEMU without transparent huge pages, #105), against the product kernel with the host's. aot_kernel_*: also against the product kernel; aot_vs_interp: AOT against the interpreter on the aot kernel.",
+    "aot": "#111 (spike): the aot kernel (the product plus WAMR's AOT runtime) running cpu_work.wasm interpreted (aot_kernel_interp) and cpu_work.aot (aot_kernel_aot), compiled by wamrc with the flags in aot_build, delivered on an input disk built beforehand (wasmbox run --input-disk; the module still sizes guest RAM). Same rounds, same checksum, same timing as the rest.",
+    "native": "#94: cpu_work under iwasm on the host, no VM, in turn with the rest: iwasm (the unikernel's WAMR configuration at -O2, as Unikraft's CONFIG_OPTIMIZE_PERF compiles it), iwasm-Os (the same at CMake MinSizeRel's -Os, iwasm before #94), iwasm-O2-a72 (-O2 and -mcpu=cortex-a72, as the unikernel), iwasm-O2-a72-bare (also without the compiler's default FORTIFY, stack protector and stack-clash protection, which the unikernel lacks, and -fno-semantic-interposition for its -fPIC). Built by bench/build-iwasm.sh, all on the same host compiler (iwasm_builds: each one's real flags). Time: wall clock from spawn to exit; work as above. All subjects take turns, in an order rotated each run."
+  },
+  "results": {
+    "product": {
+      "kernel": "$WASMBOX_WORK/out/product/wasmbox_qemu-arm64",
+      "fuel": null,
+      "thp": "host",
+      "module": "cpu_work.wasm",
+      "samples": {
+        "0": [
+          {
+            "seconds": 0.273,
+            "qemu_cpu_ms": 249
+          },
+          {
+            "seconds": 0.264,
+            "qemu_cpu_ms": 244
+          },
+          {
+            "seconds": 0.271,
+            "qemu_cpu_ms": 243
+          },
+          {
+            "seconds": 0.294,
+            "qemu_cpu_ms": 244
+          },
+          {
+            "seconds": 0.273,
+            "qemu_cpu_ms": 243
+          }
+        ],
+        "2000": [
+          {
+            "seconds": 4.37,
+            "qemu_cpu_ms": 4344
+          },
+          {
+            "seconds": 4.39,
+            "qemu_cpu_ms": 4358
+          },
+          {
+            "seconds": 4.376,
+            "qemu_cpu_ms": 4343
+          },
+          {
+            "seconds": 4.433,
+            "qemu_cpu_ms": 4412
+          },
+          {
+            "seconds": 4.425,
+            "qemu_cpu_ms": 4398
+          }
+        ]
+      },
+      "boot_s_median": 0.273,
+      "total_s_median": 4.39,
+      "work_s": 4.117
+    },
+    "fuel_kernel": {
+      "kernel": "$WASMBOX_WORK/out/fuel/wasmbox_qemu-arm64",
+      "fuel": null,
+      "thp": "host",
+      "module": "cpu_work.wasm",
+      "samples": {
+        "0": [
+          {
+            "seconds": 0.264,
+            "qemu_cpu_ms": 239
+          },
+          {
+            "seconds": 0.277,
+            "qemu_cpu_ms": 245
+          },
+          {
+            "seconds": 0.256,
+            "qemu_cpu_ms": 243
+          },
+          {
+            "seconds": 0.311,
+            "qemu_cpu_ms": 242
+          },
+          {
+            "seconds": 0.265,
+            "qemu_cpu_ms": 239
+          }
+        ],
+        "2000": [
+          {
+            "seconds": 4.974,
+            "qemu_cpu_ms": 4956
+          },
+          {
+            "seconds": 5.026,
+            "qemu_cpu_ms": 5005
+          },
+          {
+            "seconds": 5.026,
+            "qemu_cpu_ms": 5002
+          },
+          {
+            "seconds": 4.971,
+            "qemu_cpu_ms": 4945
+          },
+          {
+            "seconds": 5.098,
+            "qemu_cpu_ms": 5069
+          }
+        ]
+      },
+      "boot_s_median": 0.265,
+      "total_s_median": 5.026,
+      "work_s": 4.761
+    },
+    "fuel_kernel_limit": {
+      "kernel": "$WASMBOX_WORK/out/fuel/wasmbox_qemu-arm64",
+      "fuel": 2147483647,
+      "thp": "host",
+      "module": "cpu_work.wasm",
+      "samples": {
+        "0": [
+          {
+            "seconds": 0.262,
+            "qemu_cpu_ms": 238
+          },
+          {
+            "seconds": 0.253,
+            "qemu_cpu_ms": 238
+          },
+          {
+            "seconds": 0.268,
+            "qemu_cpu_ms": 244
+          },
+          {
+            "seconds": 0.292,
+            "qemu_cpu_ms": 243
+          },
+          {
+            "seconds": 0.261,
+            "qemu_cpu_ms": 240
+          }
+        ],
+        "2000": [
+          {
+            "seconds": 5.017,
+            "qemu_cpu_ms": 4993
+          },
+          {
+            "seconds": 4.944,
+            "qemu_cpu_ms": 4926
+          },
+          {
+            "seconds": 5.016,
+            "qemu_cpu_ms": 5002
+          },
+          {
+            "seconds": 5.031,
+            "qemu_cpu_ms": 5008
+          },
+          {
+            "seconds": 5.107,
+            "qemu_cpu_ms": 5085
+          }
+        ]
+      },
+      "boot_s_median": 0.262,
+      "total_s_median": 5.017,
+      "work_s": 4.755
+    },
+    "product_thp_off": {
+      "kernel": "$WASMBOX_WORK/out/product/wasmbox_qemu-arm64",
+      "fuel": null,
+      "thp": "off",
+      "module": "cpu_work.wasm",
+      "samples": {
+        "0": [
+          {
+            "seconds": 0.273,
+            "qemu_cpu_ms": 251
+          },
+          {
+            "seconds": 0.287,
+            "qemu_cpu_ms": 259
+          },
+          {
+            "seconds": 0.283,
+            "qemu_cpu_ms": 257
+          },
+          {
+            "seconds": 0.274,
+            "qemu_cpu_ms": 254
+          },
+          {
+            "seconds": 0.282,
+            "qemu_cpu_ms": 255
+          }
+        ],
+        "2000": [
+          {
+            "seconds": 4.487,
+            "qemu_cpu_ms": 4460
+          },
+          {
+            "seconds": 4.472,
+            "qemu_cpu_ms": 4443
+          },
+          {
+            "seconds": 4.444,
+            "qemu_cpu_ms": 4423
+          },
+          {
+            "seconds": 4.384,
+            "qemu_cpu_ms": 4339
+          },
+          {
+            "seconds": 4.488,
+            "qemu_cpu_ms": 4462
+          }
+        ]
+      },
+      "boot_s_median": 0.282,
+      "total_s_median": 4.472,
+      "work_s": 4.19
+    },
+    "aot_kernel_interp": {
+      "kernel": "$WASMBOX_WORK/out/bench/aot/wasmbox_qemu-arm64",
+      "fuel": null,
+      "thp": "host",
+      "module": "cpu_work.wasm",
+      "samples": {
+        "0": [
+          {
+            "seconds": 0.279,
+            "qemu_cpu_ms": 248
+          },
+          {
+            "seconds": 0.259,
+            "qemu_cpu_ms": 242
+          },
+          {
+            "seconds": 0.259,
+            "qemu_cpu_ms": 239
+          },
+          {
+            "seconds": 0.28,
+            "qemu_cpu_ms": 244
+          },
+          {
+            "seconds": 0.247,
+            "qemu_cpu_ms": 238
+          }
+        ],
+        "2000": [
+          {
+            "seconds": 4.332,
+            "qemu_cpu_ms": 4298
+          },
+          {
+            "seconds": 4.441,
+            "qemu_cpu_ms": 4411
+          },
+          {
+            "seconds": 4.344,
+            "qemu_cpu_ms": 4328
+          },
+          {
+            "seconds": 4.466,
+            "qemu_cpu_ms": 4410
+          },
+          {
+            "seconds": 4.33,
+            "qemu_cpu_ms": 4302
+          }
+        ]
+      },
+      "boot_s_median": 0.259,
+      "total_s_median": 4.344,
+      "work_s": 4.085
+    },
+    "aot_kernel_aot": {
+      "kernel": "$WASMBOX_WORK/out/bench/aot/wasmbox_qemu-arm64",
+      "fuel": null,
+      "thp": "host",
+      "module": "cpu_work.aot",
+      "samples": {
+        "0": [
+          {
+            "seconds": 0.253,
+            "qemu_cpu_ms": 233
+          },
+          {
+            "seconds": 0.257,
+            "qemu_cpu_ms": 233
+          },
+          {
+            "seconds": 0.253,
+            "qemu_cpu_ms": 230
+          },
+          {
+            "seconds": 0.282,
+            "qemu_cpu_ms": 233
+          },
+          {
+            "seconds": 0.26,
+            "qemu_cpu_ms": 238
+          }
+        ],
+        "2000": [
+          {
+            "seconds": 0.448,
+            "qemu_cpu_ms": 427
+          },
+          {
+            "seconds": 0.446,
+            "qemu_cpu_ms": 426
+          },
+          {
+            "seconds": 0.447,
+            "qemu_cpu_ms": 426
+          },
+          {
+            "seconds": 0.495,
+            "qemu_cpu_ms": 433
+          },
+          {
+            "seconds": 0.453,
+            "qemu_cpu_ms": 429
+          }
+        ]
+      },
+      "boot_s_median": 0.257,
+      "total_s_median": 0.448,
+      "work_s": 0.191
+    }
+  },
+  "overhead": {
+    "fuel_kernel": 0.1564,
+    "fuel_kernel_limit": 0.155,
+    "product_thp_off": 0.0177,
+    "aot_kernel_interp": -0.0078,
+    "aot_kernel_aot": -0.9536,
+    "aot_vs_interp": -0.9532
+  },
+  "native": {
+    "iwasm": {
+      "samples_s": {
+        "0": [
+          0.011473000020487234,
+          0.011297087010461837,
+          0.012156618991866708,
+          0.012979353981791064,
+          0.013247149006929249
+        ],
+        "2000": [
+          4.3357249929977115,
+          4.3311987800116185,
+          4.329552554001566,
+          4.523010326985968,
+          4.335700570984045
+        ]
+      },
+      "start_s_median": 0.0122,
+      "work_s": 4.3235,
+      "vs_product": 0.0502,
+      "sha256": "e704b92614b0637010715c08875ae1b62d39263db9544dde579aacbbc93b0ef6"
+    },
+    "iwasm-Os": {
+      "samples_s": {
+        "0": [
+          0.014775793999433517,
+          0.013838068989571184,
+          0.013669273990672082,
+          0.012297915003728122,
+          0.012028435012325644
+        ],
+        "2000": [
+          5.685872026981087,
+          5.6837914919888135,
+          5.47708063601749,
+          5.68575838097604,
+          5.684677262994228
+        ]
+      },
+      "start_s_median": 0.0137,
+      "work_s": 5.671,
+      "vs_product": 0.3775,
+      "sha256": "53f56f0953a75ca651bb3db379ee375dc98224765f5d29d39dc1725b709e652a"
+    },
+    "iwasm-O2-a72": {
+      "samples_s": {
+        "0": [
+          0.011432927014539018,
+          0.01046909301658161,
+          0.010406982997665182,
+          0.010781832999782637,
+          0.010881535999942571
+        ],
+        "2000": [
+          4.31629431899637,
+          4.545441374997608,
+          4.091769176011439,
+          4.2462346559914295,
+          4.166972564999014
+        ]
+      },
+      "start_s_median": 0.0108,
+      "work_s": 4.2355,
+      "vs_product": 0.0288,
+      "sha256": "7606c2083186964793d5cd660ba246178c1e1c9106f342ca33fb3097fa5a38b4"
+    },
+    "iwasm-O2-a72-bare": {
+      "samples_s": {
+        "0": [
+          0.01041911798529327,
+          0.010714017000282183,
+          0.01074094299110584,
+          0.010696776997065172,
+          0.010666981979738921
+        ],
+        "2000": [
+          4.3195871470088605,
+          4.157070764980745,
+          4.097156559990253,
+          4.193037760996958,
+          4.068570868024835
+        ]
+      },
+      "start_s_median": 0.0107,
+      "work_s": 4.1464,
+      "vs_product": 0.0071,
+      "sha256": "e27cefd0dc842ece27581fcf7baa7c1732684c71059d25cf1a4367d9e60089b5"
+    }
+  },
+  "iwasm_builds": "wamr: 0fa421193212b3fb45c7f59ec53662cc2851fcc7\ncmake flags: -DCMAKE_BUILD_TYPE=MinSizeRel -DWAMR_BUILD_INTERP=1 -DWAMR_BUILD_FAST_INTERP=1 -DWAMR_BUILD_AOT=0 -DWAMR_BUILD_JIT=0 -DWAMR_BUILD_FAST_JIT=0 -DWAMR_BUILD_LIBC_WASI=1 -DWAMR_BUILD_LIBC_BUILTIN=0 -DWAMR_BUILD_LIB_PTHREAD=0 -DWAMR_BUILD_THREAD_MGR=0 -DWAMR_BUILD_SHARED_MEMORY=0 -DWAMR_DISABLE_HW_BOUND_CHECK=1 -DWAMR_BUILD_SIMD=0  C flags -O2 -DNDEBUG\niwasm-Os: the same, C flags -Os -DNDEBUG\niwasm-O2-a72: the same, C flags -O2 -mcpu=cortex-a72 -DNDEBUG\niwasm-O2-a72-bare: the same, C flags -O2 -mcpu=cortex-a72 -DNDEBUG -fno-semantic-interposition -fno-stack-protector -fno-stack-clash-protection -U_FORTIFY_SOURCE\ncc defaults:  -fPIC [enabled]; -fPIE [enabled]; -fsemantic-interposition [enabled]; -fstack-clash-protection [enabled]; -fstack-protector [disabled]; -fstack-protector-all [disabled]; -fstack-protector-explicit [disabled]; -fstack-protector-strong [enabled];\ncc FORTIFY at -O2: _FORTIFY_SOURCE 3\niwasm vmlib: C_FLAGS = -std=gnu99 -ffunction-sections -fdata-sections -Wall -Wno-unused-parameter -Wno-pedantic -fPIC -Wall -Wextra -Wformat -Wformat-security -Wshadow -O2 -DNDEBUG -std=gnu99 -fPIC\niwasm-Os vmlib: C_FLAGS = -std=gnu99 -ffunction-sections -fdata-sections -Wall -Wno-unused-parameter -Wno-pedantic -fPIC -Wall -Wextra -Wformat -Wformat-security -Wshadow -Os -DNDEBUG -std=gnu99 -fPIC\niwasm-O2-a72 vmlib: C_FLAGS = -std=gnu99 -ffunction-sections -fdata-sections -Wall -Wno-unused-parameter -Wno-pedantic -fPIC -Wall -Wextra -Wformat -Wformat-security -Wshadow -O2 -mcpu=cortex-a72 -DNDEBUG -std=gnu99 -fPIC\niwasm-O2-a72-bare vmlib: C_FLAGS = -std=gnu99 -ffunction-sections -fdata-sections -Wall -Wno-unused-parameter -Wno-pedantic -fPIC -Wall -Wextra -Wformat -Wformat-security -Wshadow -O2 -mcpu=cortex-a72 -DNDEBUG -fno-semantic-interposition -fno-stack-protector -fno-stack-clash-protection -U_FORTIFY_SOURCE -std=gnu99 -fPIC\ncc: cc (Ubuntu 13.3.0-6ubuntu2~24.04.2) 13.3.0\ncmake: cmake version 3.31.6\nlibc: ldd (Ubuntu GLIBC 2.39-0ubuntu8.13) 2.39",
+  "aot_build": "wamr: 0fa421193212b3fb45c7f59ec53662cc2851fcc7 (+ unikernel/patches/wamr-*.patch)\nwamrc: wamrc 2.4.6 (image wasmbox-wamrc:0b4926e4468b)\nwamrc flags: --target=aarch64v8 --cpu=cortex-a72 --bounds-checks=1 --stack-bounds-checks=1 --disable-simd\nbase image: debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0\npackage: cmake 3.31.6-2\npackage: g++ 4:14.2.0-1\npackage: gcc 4:14.2.0-1\npackage: libllvm19 1:19.1.7-3+b1\npackage: llvm-19-dev 1:19.1.7-3+b1\ncpu_work.wasm sha256: 2688679dfec1cb219a96d7390e66eb20351009cdc353920a92be54092943755c\ncpu_work.aot sha256: a67c50ccd7e83e2c3e817a0cf628cf4ff7224ef4a0b6bf7fd43b0e451db07640\nkernel sha256: cdc1c1c30879a44dac1af9b887cd7728671f57e26a1058dd3ff6f641fafd95ea"
+}
