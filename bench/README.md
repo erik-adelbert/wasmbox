@@ -267,6 +267,44 @@ cgroups, no pooled run fell back cold) and `m2-cpu-20261219T034611Z-c00fba83bfa6
   quartiles don't overlap; for pooled they do (host 255–263, off 260–269 ms).
 - Making `off` the default is ADR 0008 (proposed).
 
+## M2: AOT, the spike (#111)
+
+CI run 50445322945 (#114's, the Pi under KVM, 5 runs interleaved with the other subjects):
+`m2-cpu-20261219T054134Z-0be6b5cc525f.json`. `cpu_work` at 2000 rounds ran on the aot kernel
+(the product plus WAMR's AOT runtime and the W^X-patched loader, #112) as wasm and as
+`cpu_work.aot`. `wamrc` 2.4.6 compiled the `.aot` with LLVM 19, using
+`--target=aarch64v8 --cpu=cortex-a72 --bounds-checks=1 --stack-bounds-checks=1 --disable-simd`
+(the JSON's `aot_build`).
+
+| | work (2000 rounds) | 0 rounds (boot, load, exit) | total |
+|---|---|---|---|
+| product kernel, interpreted | 4.117 s | 0.273 s | 4.390 s |
+| aot kernel, interpreted | 4.085 s | 0.259 s | 4.344 s |
+| **aot kernel, `cpu_work.aot`** | **0.191 s** | 0.257 s | **0.448 s** |
+
+- **AOT does the work 21× faster than the interpreter** (−95.3%), on the same kernel.
+- **No measurable slowdown from adding the AOT runtime to the interpreter:** −0.8%, inside
+  a run-to-run spread of 1–3% (2000-round totals 4.370–4.433 s on the product kernel,
+  4.330–4.466 s on the aot kernel). A cost of 1–2% isn't ruled out.
+- **Against wasmtime (Cranelift), comparable, within the noise.** By ratio across runs, #45's
+  baselines gave wasmtime 4.55% of WasmBox's interpreted work time (94.3 ms against
+  2072 ms); AOT here is 4.64% of the product's. But that wasmtime figure is a difference of
+  two medians and good to only about ±7%. The same file's other wasmtime subjects
+  (Firecracker 82.5 ms, Podman 85.3 ms, gVisor 92.2 ms) would put AOT 2–17% behind. The
+  baselines also used another run and round count. A direct comparison needs both in one
+  run.
+- **Loading the `.aot`:** nothing visible at 0 rounds, at a resolution of about 10–20 ms
+  (median 0.257 s against 0.259 s interpreted; QEMU CPU 233 ms against 242 ms). That
+  comparison includes the delivery path, since only the AOT arm uses `--input-disk`. The
+  module is small (66,964 bytes), so cold start with a large module is still unmeasured.
+- **Reproducible:** CI's `cpu_work.aot` (sha256 `a67c50ccd7e83e2c3e817a0cf628cf4ff7224ef4a0b6bf7fd43b0e451db07640`, in the JSON's
+  `aot_build`) is byte for byte the one built in the sandbox from the same inputs.
+- **What isn't measured:** the host-side `wamrc` compile (a per-module cost the cache
+  amortises), and anything but `cpu_work`.
+
+These are spike numbers. The guest's AOT path is still test-only (an input disk built
+beforehand), and the product path waits for ADR 0009.
+
 ## M2: baselines (#45)
 
 `bench/m2_baselines.py` compares WasmBox (cold, and pooled) with WAMR's iwasm, and with wasmtime

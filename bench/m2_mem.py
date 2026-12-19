@@ -124,8 +124,10 @@ def touch(files, tmp, runs):
         for (accel, thp), name in cases[k:] + cases[:k]:
             args = [str(TOUCH_MIB)] if name == "mem_touch.wasm" else []
             before = vmstat()
-            p = subprocess.run([sys.executable, WASMBOX, "run", "--accel", accel, "--memory",
-                                mem, "--json", "-", mods[name]] + args, capture_output=True,
+            # --thp host: the CLI leaves THP alone; the arm decides (ADR 0008 made off the default)
+            p = subprocess.run([sys.executable, WASMBOX, "run", "--thp", "host", "--accel", accel,
+                                "--memory", mem, "--json", "-", mods[name]] + args,
+                               capture_output=True,
                                preexec_fn=no_thp if thp == "disabled" else None)
             after = vmstat()
             what = "touch %s THP %s %s" % (accel, thp, name)
@@ -178,7 +180,7 @@ def main():
         for lim in (int(x) for x in a.limits.split(",")):
             rss, ram = [], None
             for _ in range(a.runs):
-                p = subprocess.run([sys.executable, WASMBOX, "run", "--memory", "%dM" % lim,
+                p = subprocess.run([sys.executable, WASMBOX, "run", "--thp", "host", "--memory", "%dM" % lim,
                                     "--json", "-", mod, str(lim * MiB)], capture_output=True)
                 res = json.loads(p.stderr[p.stderr.index(b"{"):])
                 if res.get("status") != "exit" or res.get("code") != 0:

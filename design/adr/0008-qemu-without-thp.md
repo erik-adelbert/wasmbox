@@ -1,6 +1,7 @@
 # ADR 0008: QEMU without transparent huge pages by default
 
-- Status: proposed
+- Status: accepted (Erika, 2026-12-19: "make thp off by default where it applies";
+  implemented in #105's follow-up PR)
 - Date: 2026-12-19
 - Deciders: Erika
 - Evidence: #95 (`bench/results/m2-mem-20261219T013352Z-4f10db5c9e3d.json`), #105
@@ -41,7 +42,7 @@ About 14 ms of the cold run's 25.7 ms is how #107 sets the flag, not THP: the CL
 falls while QEMU runs, and the two sides' ranges overlap there; pooled, 6–8 ms from the go,
 also overlapping. One run, host side first (bench/README.md #105, caveats).
 
-## Decision (proposed)
+## Decision
 
 1. **Off by default where it applies:** host QEMU on Linux. Elsewhere (the container fallback,
    or no `prctl`) the default resolves to `host`. Every result's `thp` reports the resolved
@@ -53,8 +54,9 @@ also overlapping. One run, host side first (bench/README.md #105, caveats).
    core limit). The `ctypes` load (about 7 ms cold) remains; it is re-measured with the change.
 3. **Matching without version skew:** a run that doesn't ask for a THP setting takes a slot
    whatever the pool runs (the result reports the pool's). Only an explicit `--thp` must
-   match. So a pool started before the change and a CLI after it still pair up, and an old
-   CLI's take (no `thp`) is served by any pool.
+   match. So a pool started before the change (THP host) and a CLI after it still pair up.
+   The other way round, only a CLI from before #107 (no `thp` in its take) is served by any
+   pool: a #107-era CLI always sends `host`, so against a new default pool its runs go cold.
 
 - **Why:** a third less memory per running VM and a fifth less per paused slot, for about 6 ms
   (2%) on the product path (pooled). Density is what the sandbox needs.

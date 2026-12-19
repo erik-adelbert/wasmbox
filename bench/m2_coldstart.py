@@ -3,8 +3,11 @@
 removes.
 
 Each variant is the product run's QEMU command (unikernel/host/wbcli.py qemu_command, hello.wasm
-on the run disks) with one change. They take turns, one run each per round, so heat and clock
-changes spread over all of them alike. Per run, from just before QEMU is spawned (monotonic
+on the run disks) with one change. QEMU is started directly, so the variants keep the host's
+transparent huge pages: on memory, `base` is the product as launched with --thp host, not
+wasmbox's default since ADR 0008 (off). The cli and cli_thp_off sections pass --thp explicitly.
+They take turns, one run each per round, so heat and clock changes spread over all of them
+alike. Per run, from just before QEMU is spawned (monotonic
 clock): the first console byte, the guest's "main at" line (and the guest's own clock there,
 -B 1), the module's exit line, and QEMU's exit. "qemu-alone" times QEMU itself: the same
 machine with no guest running (-S), to its reply to qmp_capabilities, then quit.
@@ -181,7 +184,10 @@ def variants(base_cmd, padded_cmd, initrd_cmd, ram):
     m = base_cmd[base_cmd.index("-machine") + 1]
     q = base_cmd.index("qemu-system-aarch64")
     v = {
-        "base": ("the product run, as wasmbox launches it (-m %dM)" % ram, base_cmd),
+        # QEMU started directly, with the host's THP: since ADR 0008, wasmbox's own default
+        # is off, so on memory this is the product as launched with --thp host.
+        "base": ("the product run, as wasmbox launches it with --thp host (-m %dM)" % ram,
+                 base_cmd),
         "qemu-alone": ("the same machine and devices, no guest code (-S), to the qmp_capabilities reply",
                        drop(base_cmd, ("-serial", None), ("-monitor", None)) +
                        ["-S", "-qmp", "stdio"]),
