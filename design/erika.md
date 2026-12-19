@@ -327,7 +327,7 @@ What it needs, and why:
 ## 6f. Pi: LLVM 19's library for wamrc (#121)
 
 AOT runs `wamrc` on the host (ADR 0009). The `wamrc` CI builds for the Pi links Ubuntu's
-`libLLVM.so.19.1`, because Ubuntu ships no static LLVM. So the Pi needs Ubuntu's `libllvm19`,
+`libLLVM.so.19.1` (Ubuntu builds LLVM with `LLVM_LINK_LLVM_DYLIB`, which WAMR's compiler follows). So the Pi needs Ubuntu's `libllvm19`,
 at the version `bench/build-wamrc.sh` pins (about 130 MB with its dependencies).
 
 - [ ] On the Pi, from your admin account:

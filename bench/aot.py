@@ -2,26 +2,28 @@
 """AOT on the host that runs WasmBox (#121, ADR 0009): what wamrc costs, and what AOT gives
 for large, real modules.
 
-1. compile: wamrc (bench/build-wamrc.sh, run as the product would, on this host) compiles each
-   module --compiles times: wall time, CPU time and peak RSS (wait4), the .aot's size, and
-   whether every compile gives the same bytes.
+1. compile: wamrc (bench/build-wamrc.sh), run on this host but not contained as ADR 0009 would
+   run it, compiles each module --compiles times: wall time, CPU time (all its processes), peak
+   RSS (through bench/rusage, so not Python's), the .aot's size, and whether every compile gives
+   the same bytes.
 2. run: each module runs interpreted (`wasmbox run` on the product kernel) and as the .aot
    compiled in step 1 (the aot kernel, on an input disk built beforehand: wasmbox run takes only
-   wasm), each with a start workload (the runtime's startup alone) and a work workload; the
-   work time is median(work) - median(start). Runs interleave, in an order rotated each run.
+   wasm), with the same argv, environment, grant and guest RAM, each with a start workload (the
+   runtime's startup alone) and a work workload; work = median(work) - median(start). After a
+   warm-up, runs interleave, in an order rotated each run.
 
 Modules: cpu_work.wasm (tests.cpio), QuickJS and CPython (bench/fetch-modules.sh). Needs
-qemu-system-aarch64, libllvm19 at the version bench/build-wamrc.sh names, and KVM for numbers
-worth publishing (CLAUDE.md).
+qemu-system-aarch64, KVM (or --allow-tcg, whose numbers aren't to be published: CLAUDE.md), the
+artifact's bench/rusage, and libllvm19 at the version bench/build-wamrc.sh names.
 
-Usage: bench/aot.py [--runs 5] [--compiles 3] [--out FILE]
+Usage: bench/aot.py [--runs 5] [--compiles 3] [--allow-tcg] [--out FILE]
 """
 import argparse
 import datetime
-import hashlib
 import json
 import os
 import platform
+import resource
 import shutil
 import statistics
 import subprocess
@@ -42,20 +44,28 @@ WASMBOX = os.path.join(ROOT, "unikernel", "host", "wasmbox")
 # The flags ADR 0009 decision 5 fixes.
 WAMRC_FLAGS = ["--target=aarch64v8", "--cpu=cortex-a72", "--bounds-checks=1",
                "--stack-bounds-checks=1", "--disable-simd"]
+RUN_TIMEOUT_S = 1800
+COMPILE_TIMEOUT_S = 1800
 PY_ENV = ["PYTHONHOME=/", "PYTHONDONTWRITEBYTECODE=1"]
-JS_WORK = ("let s=0;for(let i=0;i<%d;i++)s=(s+i*i)%%1000003;console.log('r',s)")
-PY_WORK = ("s=0\nfor i in range(%d): s=(s+i*i)%%1000003\nprint('r',s)")
+JS_START = "console.log('r',0)"
+JS_WORK = "let s=0;for(let i=0;i<%d;i++)s=(s+i*i)%%1000003;console.log('r',s)"
+PY_START = "print('r',0)"
+PY_WORK = "s=0\nfor i in range(%d): s=(s+i*i)%%1000003\nprint('r',s)"
 METHOD = {
-    "compile": "wamrc %s, from a fresh empty working directory, timed from spawn to exit "
-               "(wall), with its rusage (user+system CPU, ru_maxrss as peak RSS)." %
-               " ".join(WAMRC_FLAGS),
-    "run": "wasmbox run --json seconds (QEMU start to exit) and qemu_cpu_ms; THP off (the "
-           "default). Interpreted: the product kernel, the module given as wasm (CPython with "
-           "its standard library as a read-only --dir grant at /lib). AOT: the aot kernel, the "
-           ".aot compiled in the compile step, on an input disk built before the run (the "
-           "same argv, environment and grant) and given with --input-disk; the CLI still sizes "
-           "guest RAM from the wasm. work = median(work) - median(start).",
-    "check": "every run's output line is the one Python computes for the same arithmetic.",
+    "compile": "wamrc %s, from a fresh empty working directory, under bench/rusage: wall time "
+               "from spawn to exit, CPU (user+system, from this process's RUSAGE_CHILDREN), "
+               "peak RSS (ru_maxrss: at least rusage_floor_kib, the helper's own). Not "
+               "contained as ADR 0009 decision 6 would run it." % " ".join(WAMRC_FLAGS),
+    "run": "wasmbox run --json seconds (QEMU start to exit) and qemu_cpu_ms, --thp off. "
+           "Interpreted: the product kernel, the module given as wasm (CPython with its "
+           "standard library as a read-only --dir grant at /lib). AOT: the aot kernel, the .aot "
+           "from the compile step on an input disk built before the run (the same argv, "
+           "environment and grant), given with --input-disk. Both modes get the guest RAM the "
+           "CLI sizes for the interpreted run (--guest-ram). A warm-up runs each start workload "
+           "once in each mode, unrecorded. work = median(work) - median(start).",
+    "check": "QuickJS and CPython: the last output line is exactly the one this script computes "
+             "for the same arithmetic. cpu_work: its checksum line. Every workload: every run, "
+             "in both modes, prints the same last line.",
 }
 
 
@@ -66,32 +76,53 @@ def expected(n):
     return "r %d" % s
 
 
+def children_cpu():
+    r = resource.getrusage(resource.RUSAGE_CHILDREN)
+    return r.ru_utime + r.ru_stime
+
+
 def compile_once(wamrc, wasm, out):
-    with tempfile.TemporaryDirectory() as cwd:
-        t0 = time.monotonic()
-        p = subprocess.Popen([wamrc, *WAMRC_FLAGS, "-o", out, wasm], cwd=cwd,
-                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
-        log = p.stdout.read()
-        _, status, ru = os.wait4(p.pid, 0)
-        wall = time.monotonic() - t0
-    if os.waitstatus_to_exitcode(status) != 0:
-        m1.die("wamrc %s: %s" % (os.path.basename(wasm), m1.public(log.decode()[-600:])))
-    return {"wall_s": round(wall, 3), "cpu_s": round(ru.ru_utime + ru.ru_stime, 3),
-            "peak_rss_kib": ru.ru_maxrss}
+    with tempfile.TemporaryDirectory() as cwd, tempfile.NamedTemporaryFile() as rss:
+        cpu0, t0 = children_cpu(), time.monotonic()
+        try:
+            p = subprocess.run([m1.RUSAGE, rss.name, wamrc, *WAMRC_FLAGS, "-o", out, wasm],
+                               cwd=cwd, capture_output=True, timeout=COMPILE_TIMEOUT_S)
+        except subprocess.TimeoutExpired:
+            m1.die("wamrc %s: over %d s" % (os.path.basename(wasm), COMPILE_TIMEOUT_S))
+        wall, cpu = time.monotonic() - t0, children_cpu() - cpu0
+        with open(rss.name) as f:
+            peak = int(f.read() or 0)
+    if p.returncode != 0:
+        m1.die("wamrc %s: exit %d: %s" % (os.path.basename(wasm), p.returncode,
+                                          m1.public((p.stdout + p.stderr).decode()[-600:])))
+    return {"wall_s": round(wall, 3), "cpu_s": round(cpu, 3), "peak_rss_kib": peak}
 
 
-def run_once(cmd, want):
-    p = subprocess.run(cmd, capture_output=True, timeout=1800)
+def run_once(cmd):
     try:
-        i = p.stderr.rfind(b"\n{\n")  # the JSON, after anything the CLI printed first
-        res = json.loads(p.stderr[i + 1 if i >= 0 else p.stderr.index(b"{"):])
+        # The CLI's own --timeout stops QEMU first; this one only catches a stuck CLI.
+        p = subprocess.run(cmd, capture_output=True, timeout=RUN_TIMEOUT_S + 120)
+    except subprocess.TimeoutExpired:
+        m1.die("wasmbox run: no result after %d s" % (RUN_TIMEOUT_S + 120))
+    err = p.stderr
+    try:
+        i = err.rfind(b"\n{\n")  # the JSON, after anything the CLI printed first
+        res = json.loads(err[i + 1 if i >= 0 else err.index(b"{"):])
     except ValueError:
-        m1.die("no JSON: %s" % m1.public(p.stderr.decode(errors="replace")[-600:]))
-    out = p.stdout.decode(errors="replace").strip()
-    if res.get("status") != "exit" or res.get("code") != 0 or want not in out:
-        m1.die("expected %r: %s, output %r" % (want, m1.public(json.dumps(res)),
-                                               m1.public(out[-200:])))
-    return res["seconds"], res.get("qemu_cpu_ms"), res.get("qemu_peak_rss_kib")
+        m1.die("no JSON: %s" % m1.public(err.decode(errors="replace")[-600:]))
+    lines = [ln for ln in p.stdout.decode(errors="replace").splitlines() if ln.strip()]
+    if res.get("status") != "exit" or res.get("code") != 0 or not lines or \
+            res.get("thp") != "off":
+        m1.die("%s: %s, output %r" % (" ".join(cmd[-3:]), m1.public(json.dumps(res)),
+                                      m1.public(lines[-3:])))
+    return {"seconds": res["seconds"], "qemu_cpu_ms": res.get("qemu_cpu_ms"),
+            "qemu_peak_rss_kib": res.get("qemu_peak_rss_kib"),
+            "guest_ram_mib": res.get("guest_ram_mib"), "accel": res.get("accel"),
+            "last_line": lines[-1].strip()}
+
+
+def mem_bytes(s):
+    return int(s[:-1]) << {"K": 10, "M": 20, "G": 30}[s[-1]]
 
 
 def main():
@@ -100,6 +131,7 @@ def main():
     ap.add_argument("--compiles", type=int, default=3)
     ap.add_argument("--js-n", type=int, default=2_000_000, help="the JS work loop's length")
     ap.add_argument("--py-n", type=int, default=1_000_000, help="the Python work loop's length")
+    ap.add_argument("--allow-tcg", action="store_true")
     ap.add_argument("--out")
     a = ap.parse_args()
     work = os.environ.get("WASMBOX_WORK") or os.path.join(
@@ -109,29 +141,43 @@ def main():
     m1.scrub(ROOT, "$REPO")
     if not shutil.which("qemu-system-aarch64"):
         m1.die("needs qemu-system-aarch64 on the host")
+    kvm = os.access("/dev/kvm", os.R_OK | os.W_OK)
+    if not kvm and not a.allow_tcg:
+        m1.die("no usable /dev/kvm: numbers worth publishing need KVM (--allow-tcg to try)")
     product = os.path.join(out, "product", "wasmbox_qemu-arm64")
     aot_kernel = os.path.join(out, "bench", "aot", "wasmbox_qemu-arm64")
     wamrc = os.path.join(out, "bench", "wamrc", "wamrc")
     mods_dir = os.path.join(out, "bench", "modules")
-    for f in (product, aot_kernel, wamrc, os.path.join(mods_dir, "qjs-wasi.wasm")):
+    tests_cpio = os.path.join(out, "tests", "tests.cpio")
+    qjs = os.path.join(mods_dir, "qjs-wasi.wasm")
+    py_zip = os.path.join(mods_dir, "python-3.15.3-wasi_sdk-33.zip")
+    m1.RUSAGE = os.path.join(out, "bench", "rusage")
+    for f in (product, aot_kernel, wamrc, qjs, py_zip, tests_cpio, m1.RUSAGE):
         if not os.path.isfile(f):
-            m1.die("missing %s (the CI artifact, or bench/build-wamrc.sh, "
-                   "bench/fetch-modules.sh, design/research/aot-spike/build-bench.sh)" % f)
-    os.chmod(wamrc, 0o755)  # artifacts drop the mode
+            m1.die("missing %s (the CI artifact; or unikernel/build.sh, bench/build-iwasm.sh, "
+                   "bench/build-wamrc.sh, bench/fetch-modules.sh, "
+                   "design/research/aot-spike/build-bench.sh)" % m1.public(f))
+    for f in (wamrc, m1.RUSAGE):
+        os.chmod(f, 0o755)  # artifacts drop the mode
     v = subprocess.run([wamrc, "--version"], capture_output=True, text=True)
     if v.returncode:
         m1.die("wamrc doesn't run here (%s): install libllvm19 at the version in "
                "bench/build-wamrc.sh" % m1.public(v.stderr.strip()[-300:]))
+    floor = m1.maxrss_of(["/bin/true"])
+    cpufreq_before = m1.cpufreq()
 
     tmp = tempfile.mkdtemp(prefix="wasmbox-aot.")
+    m1.scrub(tmp, "$TMP")
     try:
-        files = wbio.read_cpio(os.path.join(out, "tests", "tests.cpio"))
-        cpu = os.path.join(tmp, "cpu_work.wasm")
-        with open(cpu, "wb") as f:
-            f.write(files["cpu_work.wasm"])
-        qjs = os.path.join(mods_dir, "qjs-wasi.wasm")
-        with zipfile.ZipFile(os.path.join(mods_dir, "python-3.15.3-wasi_sdk-33.zip")) as z:
-            z.extractall(os.path.join(tmp, "py"))
+        try:
+            files = wbio.read_cpio(tests_cpio)
+            cpu = os.path.join(tmp, "cpu_work.wasm")
+            with open(cpu, "wb") as f:
+                f.write(files["cpu_work.wasm"])
+            with zipfile.ZipFile(py_zip) as z:
+                z.extractall(os.path.join(tmp, "py"))
+        except (OSError, KeyError, ValueError, zipfile.BadZipFile) as e:
+            m1.die("the modules: %s" % m1.public(str(e)))
         py = os.path.join(tmp, "py", "python.wasm")
         pylib = os.path.join(tmp, "py", "lib")
         mods = {"cpu_work": cpu, "quickjs": qjs, "cpython": py}
@@ -143,8 +189,7 @@ def main():
             for i in range(a.compiles):
                 o = os.path.join(tmp, "%s-%d.aot" % (name, i))
                 samples.append(compile_once(wamrc, wasm, o))
-                with open(o, "rb") as f:
-                    digests.add(hashlib.sha256(f.read()).hexdigest())
+                digests.add(m1.sha256(o))
             aots[name] = o
             compile_res[name] = {
                 "wasm_bytes": os.path.getsize(wasm), "wasm_sha256": m1.sha256(wasm),
@@ -158,68 +203,91 @@ def main():
                 compile_res[name]["peak_rss_kib_max"] // 1024, os.path.getsize(wasm),
                 os.path.getsize(o)), file=sys.stderr)
 
-        # 2. run: (module, workload) -> argv, env, grant, the line to expect, --memory
+        # 2. run: (module, workload) -> argv after argv[0], env, grant, the last line, --memory
         loads = {
-            ("cpu_work", "start"): (["cpu_work.wasm", "0"], [], None, "checksum", "64M"),
-            ("cpu_work", "work"): (["cpu_work.wasm", "2000"], [], None, "checksum", "64M"),
-            ("quickjs", "start"): (["qjs", "-e", "console.log('r',0)"], [], None, "r 0", "64M"),
-            ("quickjs", "work"): (["qjs", "-e", JS_WORK % a.js_n], [], None,
-                                  expected(a.js_n), "64M"),
-            ("cpython", "start"): (["python", "-c", "print('r',0)"], PY_ENV, pylib, "r 0",
-                                   "256M"),
-            ("cpython", "work"): (["python", "-c", PY_WORK % a.py_n], PY_ENV, pylib,
-                                  expected(a.py_n), "256M"),
+            ("cpu_work", "start"): (["0"], [], None, None, "64M"),
+            ("cpu_work", "work"): (["2000"], [], None, None, "64M"),
+            ("quickjs", "start"): (["-e", JS_START], [], None, "r 0", "64M"),
+            ("quickjs", "work"): (["-e", JS_WORK % a.js_n], [], None, expected(a.js_n), "64M"),
+            ("cpython", "start"): (["-c", PY_START], PY_ENV, pylib, "r 0", "256M"),
+            ("cpython", "work"): (["-c", PY_WORK % a.py_n], PY_ENV, pylib, expected(a.py_n),
+                                  "256M"),
         }
-        cmds = {}
-        for (name, wl), (argv, env, grant, want, mem) in loads.items():
-            base = [sys.executable, WASMBOX, "run", "--json", "-", "--timeout", "1800",
-                    "--memory", mem]
-            extra = sum((["--env", e] for e in env), [])
-            if grant:
-                extra += ["--dir", grant + ":/lib:ro"]
-            cmds[(name, wl, "interp")] = (base + ["--kernel", product] + extra +
-                                          [mods[name]] + argv[1:], want)
-            disk = os.path.join(tmp, "in-%s-%s.img" % (name, wl))
-            tree = wbio.build_tree([(grant, "/lib", False)], 64 << 20) if grant else None
-            wbio.build_input(disk, aots[name], argv, env=env, tree=tree,
-                             params=wbio.pack_params("0", wbio_size(mem), 1 << 20, 0))
-            cmds[(name, wl, "aot")] = (base + ["--kernel", aot_kernel, "--input-disk", disk] +
-                                       [mods[name]] + argv[1:], want)
-        keys = sorted(cmds)
+
+        def cmd(name, wl, mode, ram=None):
+            args, env, grant, _, mem = loads[(name, wl)]
+            c = [sys.executable, WASMBOX, "run", "--json", "-", "--timeout", str(RUN_TIMEOUT_S),
+                 "--thp", "off", "--memory", mem] + sum((["--env", e] for e in env), [])
+            if ram:
+                c += ["--guest-ram", str(ram)]
+            if mode == "interp":
+                c += ["--kernel", product] + (["--dir", grant + ":/lib:ro"] if grant else [])
+            else:
+                c += ["--kernel", aot_kernel, "--input-disk",
+                      os.path.join(tmp, "in-%s-%s.img" % (name, wl))]
+            return c + [mods[name]] + args
+
+        try:
+            for (name, wl), (args, env, grant, _, mem) in loads.items():
+                tree = wbio.build_tree([(grant, "/lib", False)], 64 << 20) if grant else None
+                # argv[0] as the CLI gives it for the wasm: the module file's name
+                wbio.build_input(os.path.join(tmp, "in-%s-%s.img" % (name, wl)), aots[name],
+                                 [os.path.basename(mods[name])] + args, env=env, tree=tree,
+                                 params=wbio.pack_params("0", mem_bytes(mem), 1 << 20, 0))
+        except (OSError, ValueError) as e:
+            m1.die("the AOT input disks: %s" % m1.public(str(e)))
+        # Warm-up, and the guest RAM the CLI sizes for each interpreted module.
+        ram = {}
+        for name in mods:
+            ram[name] = run_once(cmd(name, "start", "interp"))["guest_ram_mib"]
+            run_once(cmd(name, "start", "aot", ram[name]))
+        keys = [(n, wl, m) for n in mods for wl in ("start", "work") for m in ("interp", "aot")]
         samples = {k: [] for k in keys}
         for i in range(a.runs):
             k0 = i % len(keys)
             for k in keys[k0:] + keys[:k0]:
-                cmd, want = cmds[k]
-                samples[k].append(run_once(cmd, want))
+                samples[k].append(run_once(cmd(*k, ram=ram[k[0]])))
+        for (name, wl), (_, _, _, want, _) in loads.items():
+            seen = {s["last_line"] for m in ("interp", "aot") for s in samples[(name, wl, m)]}
+            if len(seen) != 1 or (want and seen != {want}) or \
+                    (not want and "checksum" not in next(iter(seen))):
+                m1.die("%s %s: outputs %r, expected %r" % (name, wl, sorted(seen), want))
         runs = {}
         for name in mods:
             for mode in ("interp", "aot"):
-                st = [s[0] for s in samples[(name, "start", mode)]]
-                wk = [s[0] for s in samples[(name, "work", mode)]]
+                st = [s["seconds"] for s in samples[(name, "start", mode)]]
+                wk = [s["seconds"] for s in samples[(name, "work", mode)]]
                 runs["%s_%s" % (name, mode)] = {
+                    "guest_ram_mib": ram[name],
                     "start_s_median": statistics.median(st),
                     "work_total_s_median": statistics.median(wk),
                     "work_s": round(statistics.median(wk) - statistics.median(st), 3),
-                    "samples": {wl: [{"seconds": s[0], "qemu_cpu_ms": s[1],
-                                      "qemu_peak_rss_kib": s[2]} for s in samples[(name, wl, mode)]]
-                                for wl in ("start", "work")}}
+                    "samples": {wl: samples[(name, wl, mode)] for wl in ("start", "work")}}
             r_i, r_a = runs["%s_interp" % name], runs["%s_aot" % name]
             print("bench: %-8s start %.3f -> %.3f s, work %.3f -> %.3f s" % (
                 name, r_i["start_s_median"], r_a["start_s_median"], r_i["work_s"],
                 r_a["work_s"]), file=sys.stderr)
-        workloads = {"%s_%s" % k: {"argv": v[0][:1] + ["..."] if "work" in k else v[0],
-                                   "expect": v[3], "memory": v[4]} for k, v in loads.items()}
+        accels = {s["accel"] for v in samples.values() for s in v}
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
 
+    workloads = {
+        "cpu_work": {"argv": ["cpu_work.wasm", "0 | 2000"], "memory": "64M"},
+        "quickjs": {"argv": ["qjs-wasi.wasm", "-e", "SCRIPT"], "start": JS_START,
+                    "work": JS_WORK % a.js_n, "memory": "64M"},
+        "cpython": {"argv": ["python.wasm", "-c", "SCRIPT"], "start": PY_START,
+                    "work": PY_WORK % a.py_n, "env": PY_ENV,
+                    "grant": "the zip's lib/ at /lib, read-only", "memory": "256M"},
+    }
+    aot_txt = m1.read(os.path.join(out, "bench", "aot", "aot.txt")) or ""
     commit = m1.sh(["git", "-C", ROOT, "rev-parse", "HEAD"]) or os.environ.get("GITHUB_SHA")
     now = datetime.datetime.now(datetime.timezone.utc)
     result = m1.public({
         "benchmark": "aot",
         "date": now.isoformat(timespec="seconds"),
         "commit": commit,
-        "kvm": os.access("/dev/kvm", os.R_OK | os.W_OK),
+        "kvm": kvm,
+        "accel": sorted(accels),
         "machine": m1.machine(),
         "kernel": platform.release(),
         "toolchain": {
@@ -227,11 +295,15 @@ def main():
             "unikernel": m1.read(os.path.join(out, "versions.txt")),
             "wamrc_build": m1.read(os.path.join(out, "bench", "wamrc", "wamrc.txt")),
             "libllvm19": m1.sh(["dpkg-query", "-W", "-f=${Version}", "libllvm19"]),
-            "aot_kernel": m1.read(os.path.join(out, "bench", "aot", "aot.txt")),
+            # Only the kernel's line: aot.txt's wamrc is the CI spike's, not the one timed here.
+            "aot_kernel_sha256": next((ln.split(": ", 1)[1] for ln in aot_txt.splitlines()
+                                       if ln.startswith("kernel sha256: ")), None),
             "modules": m1.read(os.path.join(mods_dir, "modules.txt")),
             "python": platform.python_version(),
         },
-        "cpufreq": m1.cpufreq(),
+        "cpufreq_before": cpufreq_before,
+        "cpufreq_after": m1.cpufreq(),
+        "rusage_floor_kib": floor,
         "params": {"runs": a.runs, "compiles": a.compiles, "js_n": a.js_n, "py_n": a.py_n},
         "method": METHOD,
         "workloads": workloads,
@@ -245,10 +317,6 @@ def main():
         json.dump(result, f, indent=2)
         f.write("\n")
     print(m1.public(f"bench: wrote {path}"), file=sys.stderr)
-
-
-def wbio_size(s):
-    return int(s[:-1]) << {"K": 10, "M": 20, "G": 30}[s[-1]]
 
 
 if __name__ == "__main__":

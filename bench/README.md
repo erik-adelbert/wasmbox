@@ -270,11 +270,13 @@ cgroups, no pooled run fell back cold) and `m2-cpu-20261219T034611Z-c00fba83bfa6
 ## AOT: what wamrc costs, and large modules (#121)
 
 For ADR 0009's question, whether AOT should be the default, `bench/aot.py` measures on the Pi:
-- **`wamrc`'s compile** (wall time, CPU, peak RSS, whether it's deterministic), the way the
-  product would run it on the host. Three modules: `cpu_work.wasm` (170 KB), QuickJS (1.6 MB)
+- **`wamrc`'s compile** (wall time, CPU, peak RSS through `bench/rusage`, whether it's
+  deterministic), on the host, without the containment ADR 0009 would add. Three modules: `cpu_work.wasm` (170 KB), QuickJS (1.6 MB)
   and CPython 3.15 (32 MB).
-- **Each module interpreted against its `.aot`**, with a startup workload and a work loop.
-  CPython runs with its standard library as a read-only `--dir` grant.
+- **Each module interpreted against its `.aot`**, with a startup workload and a work loop: the
+  same argv, environment, grant and guest RAM in both modes, every run's last output line
+  checked and equal across modes. CPython runs with its standard library as a read-only
+  `--dir` grant.
 
 Inputs:
 - `bench/build-wamrc.sh`: `wamrc` from the pinned WAMR, against Ubuntu 24.04's `llvm-19-dev`
@@ -284,7 +286,8 @@ Inputs:
 - The aot kernel, from `design/research/aot-spike/build-bench.sh`.
 
 A first run in the sandbox (TCG and a fast host, so no numbers to publish) showed the shape:
-compiling CPython takes about 70 s there, with `wamrc` peaking at about 3.1 GiB. The Pi
+compiling CPython takes about 70 s there, with `wamrc` peaking at about 3.1 GiB (its VmHWM,
+read from `/proc`). The Pi
 runner's service has `MemoryMax=6G`.
 
 ## M2: AOT, the spike (#111)

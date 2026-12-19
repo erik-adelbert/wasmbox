@@ -12,8 +12,8 @@ set -euo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
 # shellcheck source=../unikernel/pins.sh
 . "$here/../unikernel/pins.sh"
-# Ubuntu 24.04's LLVM 19 (noble-updates). Ubuntu ships no static LLVM libraries, so wamrc links
-# libLLVM.so.19.1: the host running it needs the same libllvm19.
+# Ubuntu 24.04's LLVM 19 (noble-updates). Ubuntu's LLVM is configured with LLVM_LINK_LLVM_DYLIB,
+# so wamr-compiler links libLLVM.so.19.1: the host running wamrc needs the same libllvm19.
 LLVM_VERSION="1:19.1.1-1ubuntu1~24.04.2"
 work="${WASMBOX_WORK:-${XDG_CACHE_HOME:-$HOME/.cache}/wasmbox/unikernel}"
 src="$work/bench/wamr"
@@ -39,9 +39,10 @@ cmake -S "$src/wamr-compiler" -B "$bld" -DWAMR_BUILD_WITH_CUSTOM_LLVM=1 \
 cmake --build "$bld" -j "$(nproc)" > "$work/bench/wamrc-build.log" 2>&1 ||
   { tail -40 "$work/bench/wamrc-build.log" >&2; exit 1; }
 cp -L "$bld/wamrc" "$out/wamrc"
+version="$("$out/wamrc" --version)" || { echo "the new wamrc doesn't run" >&2; exit 1; }
 {
   echo "wamr: $WAMR_COMMIT (unpatched: the loader patch touches only the guest's runtime)"
-  echo "wamrc: $("$out/wamrc" --version)"
+  echo "wamrc: $version"
   echo "llvm-19-dev: $have"
   echo "links: $(ldd "$out/wamrc" | awk '/=>/ {print $1}' | tr '\n' ' ')"
   echo "c++: $(c++ --version | head -1)"
