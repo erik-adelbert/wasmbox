@@ -158,7 +158,8 @@ SANDBOX_WANT = (b"obsolete=deny", b"elevateprivileges=deny", b"spawn=deny",
 
 def qemu_seccomp(pid, parent):
     """A QEMU's own seccomp filter (#126): its cmdline asks for it with every deny, and it has
-    one filter more than its parent (so not only one it inherited). QEMU installs it a few ms
+    two filters more than its parent: WasmBox's jail (wbjail, #135) and QEMU's own, so not only
+    one it inherited. QEMU installs it a few ms
     after exec: read until it shows, up to 2 s. "ok", or what was seen."""
     with open("/proc/%d/cmdline" % pid, "rb") as f:
         c = f.read().split(b"\0")
@@ -168,7 +169,7 @@ def qemu_seccomp(pid, parent):
     end, n = time.monotonic() + 2, base
     while time.monotonic() < end:
         n = int(status_field(pid, "Seccomp_filters"))
-        if n == base + 1 and status_field(pid, "Seccomp") == "2":
+        if n == base + 2 and status_field(pid, "Seccomp") == "2":
             return "ok"
         time.sleep(0.01)
     return "filters %d, its parent's %d" % (n, base)
@@ -334,16 +335,21 @@ try:
     check("a cold run's QEMU runs under its own seccomp filter too (#126), and the kernel says so",
           seen_sc == ["ok"], seen_sc)
 
-    cmds, filters = [], []
+    cmds, filters, extra = [], [], []
     for pid in qemus():
         with open("/proc/%d/cmdline" % pid, "rb") as f:
             cmds.append(f.read().split(b"\0"))
         with open("/proc/%d/status" % pid) as f:
             filters += [ln.split()[1] for ln in f if ln.startswith("Seccomp:")]
+        # Two filters more than the pool: WasmBox's jail (#135) and QEMU's own.
+        extra.append(int(status_field(pid, "Seccomp_filters")) -
+                     int(status_field(int(status_field(pid, "PPid")), "Seccomp_filters")))
     want = (b"obsolete=deny", b"elevateprivileges=deny", b"spawn=deny", b"resourcecontrol=deny")
     check("every slot's QEMU runs under seccomp (-sandbox on, deny all), and the kernel says so",
           cmds and all(b"-sandbox" in c and all(w in c[c.index(b"-sandbox") + 1] for w in want)
                        for c in cmds) and filters == ["2"] * len(cmds), (cmds, filters))
+    check("every slot's QEMU also runs in WasmBox's jail (#135): two filters over the pool's",
+          extra == [2] * len(cmds), extra)
 
     # Protocol abuse: a go before a take, an oversized frame, a non-object. Each costs the
     # client its connection, and the pool serves on.

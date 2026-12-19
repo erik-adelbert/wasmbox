@@ -26,6 +26,13 @@ a native probe kernel:
   archives (names, types, links, repeats, order, limits, truncation) refused by the host's
   copy-back with the directory unchanged and nothing left beside it; a grant swapped for a
   symlink; malformed tree records stop the output parser.
+- `qemu/`: QEMU's confinement on a Linux host (#135, threat model G2 tier 1). `test_confine.py`:
+  a probe in QEMU's place, under the jail `wasmbox run` builds (Landlock and WasmBox's seccomp
+  filter), is denied reading, listing, writing and executing outside the allowlist, creating
+  files in the run's directory, TCP and Unix socket connects, AF_INET sockets, io_uring,
+  ptrace and process_vm_readv on a sibling, and, where Landlock scopes signals, kill(); it can
+  still read the kernel and the input disk and write the output disk. Unconfined, the same
+  probe reaches every target (the control).
 - `pool/`: the guest pool (#44, ADR 0006). `test_slots.py`, on the Pi (it needs a host QEMU,
   and its cgroup checks a delegated cgroup): input headers above a slot's ceilings refused,
   a version 1 disk given the slot's limits, output, CPU and timeout limits on the pooled path,

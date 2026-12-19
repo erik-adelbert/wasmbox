@@ -460,21 +460,35 @@ def run_ram_mib(opts, module):
     return ram
 
 
-def spawn(cmd, cpu_ms_limit, container):
+def spawn(cmd, cpu_ms_limit, container, jail=None):
     """Start QEMU (or its container) with its console on a pipe. On host QEMU with a CPU
-    limit, the kernel's backstop: RLIMIT_CPU in whole seconds (SIGXCPU), and no core dump."""
+    limit, the kernel's backstop: RLIMIT_CPU in whole seconds (SIGXCPU), and no core dump.
+    With a jail (wbjail, host QEMU on Linux), QEMU is confined last, just before exec."""
     backstop_s = -(-cpu_ms_limit // 1000) + 1 if cpu_ms_limit else None
 
     def setup():
         if cpu_ms_limit:
             resource.setrlimit(resource.RLIMIT_CPU, (backstop_s, backstop_s + 1))
             resource.setrlimit(resource.RLIMIT_CORE, (0, 0))  # no core of guest RAM
+        if jail:
+            jail.setup()
 
     proc = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                             stderr=subprocess.STDOUT, start_new_session=True,
-                            preexec_fn=setup if cpu_ms_limit and not container
+                            preexec_fn=setup if (cpu_ms_limit or jail) and not container
                             else None)
     return proc, backstop_s
+
+
+def make_jail(files_ro, run_dir):
+    """QEMU's confinement where it runs on a Linux host (threat model G2, #135), else None."""
+    if not sys.platform.startswith("linux"):
+        return None
+    import wbjail  # ctypes: only where it applies
+    try:
+        return wbjail.Jail(files_ro, run_dir)
+    except wbjail.Unsupported as e:
+        raise RuntimeError(str(e))
 
 
 def finish(opts, result, out_path, out_size, proc, container, stopped, console, backstop_s):
@@ -707,7 +721,13 @@ def run(opts, module, argv):
         console = Console(opts.console, tag)
         start = time.monotonic()
         mark("cold_spawn", start)  # the spawn begins
-        proc, backstop_s = spawn(cmd, opts.cpu_ms, container)
+        jail = None if container else make_jail([opts.kernel, rootfs], tmp)
+        result["confined"] = jail is not None
+        try:
+            proc, backstop_s = spawn(cmd, opts.cpu_ms, container, jail)
+        finally:
+            if jail:
+                jail.close()
         mark("cold_spawned")
         try:
             stopped = watch(proc, console, start + opts.timeout,
@@ -806,7 +826,8 @@ def pool_main(opts):
         die("--memory-overhead must be 16M..16G")
     pool = wbpool.Pool(root, opts.size, make_cmd, lambda path: wbio.make_output(path, cap),
                        limits, kernel, accel, opts.max_age, cgroup=cgroup,
-                       memory_overhead=opts.memory_overhead, thp=thp)
+                       memory_overhead=opts.memory_overhead, thp=thp,
+                       confine=lambda d: make_jail([kernel, rootfs], d))
     try:
         pool.open()  # creates root (0700), kills an earlier pool's QEMUs, clears its slots
     except (OSError, RuntimeError) as e:
