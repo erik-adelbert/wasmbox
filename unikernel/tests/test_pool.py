@@ -119,6 +119,13 @@ def run(module, *args, flags=(), sock=SOCK, wait=True):
     return p, res
 
 
+def thp_enabled(pid):
+    """The kernel's word on a process's transparent huge pages: 1, or 0 under
+    PR_SET_THP_DISABLE (#105)."""
+    with open("/proc/%d/status" % pid) as f:
+        return [ln.split()[1] for ln in f if ln.startswith("THP_enabled:")][0]
+
+
 def qemus():
     """Live QEMUs of this pool (their command lines name its directory)."""
     n = []
@@ -249,6 +256,36 @@ try:
     check("a pool of another accelerator: cold, and the JSON names the right one",
           r.get("path") == "cold" and "the pool runs" in r.get("pool_fallback", "") and
           r.get("accel") == other, r)
+
+    # THP (#105): the pool's slots run as the host does; a run asking THP off runs cold, and its
+    # QEMU is off them (seen while it loops, before its timeout).
+    wait_paused(SIZE)
+    ons = [thp_enabled(q) for q in qemus()]
+    check("a default pool's slot QEMUs keep the host's THP", ons == ["1"] * SIZE, ons)
+    with tempfile.TemporaryDirectory() as d:
+        j = os.path.join(d, "r.json")
+        cold = subprocess.Popen([sys.executable, WASMBOX, "run", "--pool", SOCK, "--json", j,
+                                 "--thp", "off", "--timeout", "8",
+                                 os.path.join(MODS, "loop.wasm")],
+                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        seen_thp, end = [], time.monotonic() + 120
+        while not seen_thp and time.monotonic() < end and cold.poll() is None:
+            for pid in os.listdir("/proc"):
+                try:
+                    with open("/proc/%s/stat" % pid) as f:
+                        ppid = int(f.read().rsplit(")", 1)[1].split()[1])
+                    if pid.isdigit() and ppid == cold.pid:
+                        with open("/proc/%s/cmdline" % pid, "rb") as f:
+                            if f.read().split(b"\0")[0].endswith(b"qemu-system-aarch64"):
+                                seen_thp.append(thp_enabled(int(pid)))
+                except (OSError, ValueError, IndexError):
+                    continue
+            time.sleep(0.05)
+        cold.wait(120)  # its timeout stops it and its QEMU: never killed from here
+    p, r = run("io_args.wasm", flags=["--thp", "off"])
+    check("THP off against a default pool: cold, its QEMU off THP, and the JSON says so",
+          seen_thp == ["0"] and r.get("path") == "cold" and r.get("thp") == "off" and
+          "THP host" in r.get("pool_fallback", ""), (seen_thp, r))
 
     cmds, filters = [], []
     for pid in qemus():
@@ -386,6 +423,18 @@ try:
     left = [n for n in os.listdir(POOL) if n.startswith("slot-")]
     check("SIGTERM: no QEMU and no slot left", rc == 0 and not qemus() and not left,
           (rc, qemus(), left))
+
+    # A pool with THP off (#105): its slot QEMUs are off them; runs asking it are pooled.
+    pool = start_pool("--thp", "off")
+    offs = [thp_enabled(q) for q in qemus()]
+    p, r = run("io_args.wasm", flags=["--thp", "off"])
+    p, r2 = run("io_args.wasm")
+    check("a pool with THP off: its slot QEMUs are off THP, a run asking it is pooled, one "
+          "that doesn't runs cold", offs == ["0"] * SIZE and r.get("path") == "pooled" and
+          r.get("thp") == "off" and status()["thp"] == "off" and r2.get("path") == "cold" and
+          r2.get("thp") == "host", (offs, r, r2))
+    pool.send_signal(signal.SIGTERM)
+    pool.wait(60)
 
     # An earlier pool's slot cgroup, with a process in it: the next pool in the same cgroup kills
     # it whole. (A pool in a fresh cgroup each time has none: there PR_SET_PDEATHSIG does this.)

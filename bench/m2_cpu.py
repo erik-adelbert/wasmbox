@@ -39,7 +39,9 @@ METHOD = {
     "time": "wasmbox run --json seconds (wall clock, QEMU start to exit) and qemu_cpu_ms; "
             "work = median(rounds) - median(0 rounds) for the same kernel and flags.",
     "overhead": "work(fuel kernel) / work(product) - 1, without and with --fuel (the check "
-                "runs on every instruction either way).",
+                "runs on every instruction either way); product_thp_off: the product kernel "
+                "with wasmbox run --thp off (QEMU without transparent huge pages, #105), "
+                "against the product kernel with the host's.",
     "native": "#94: cpu_work under iwasm on the host, no VM, in turn with the rest: iwasm "
               "(the unikernel's WAMR configuration at -O2, as Unikraft's CONFIG_OPTIMIZE_PERF "
               "compiles it), iwasm-Os (the same at CMake MinSizeRel's -Os, iwasm before #94), "
@@ -63,13 +65,15 @@ def native(binary, mod, rounds):
     return secs, p.stdout.decode().strip()
 
 
-def once(kernel, mod, rounds, fuel):
-    cmd = [sys.executable, WASMBOX, "run", "--kernel", kernel, "--json", "-", "--timeout", "600"]
+def once(kernel, mod, rounds, fuel, thp="host"):
+    cmd = [sys.executable, WASMBOX, "run", "--kernel", kernel, "--json", "-", "--timeout", "600",
+           "--thp", thp]
     if fuel:
         cmd += ["--fuel", str(fuel)]
     p = subprocess.run(cmd + [mod, str(rounds)], capture_output=True)
     res = json.loads(p.stderr[p.stderr.index(b"{"):])
-    if res.get("status") != "exit" or res.get("code") != 0 or b"checksum" not in p.stdout:
+    if res.get("status") != "exit" or res.get("code") != 0 or b"checksum" not in p.stdout or \
+            res.get("thp") != thp:
         m1.die("%s rounds=%d fuel=%s: %s" % (kernel, rounds, fuel, m1.public(json.dumps(res))))
     return res["seconds"], res.get("qemu_cpu_ms"), p.stdout.decode().strip()
 
@@ -91,8 +95,9 @@ def main():
     fuel_kernel = os.path.join(out, "fuel", "wasmbox_qemu-arm64")
     if a.rounds * 443_000 * 1.1 > FUEL:
         m1.die("--rounds too large for a 2^31-1 fuel limit")
-    configs = {"product": (product, None), "fuel_kernel": (fuel_kernel, None),
-               "fuel_kernel_limit": (fuel_kernel, FUEL)}
+    configs = {"product": (product, None, "host"), "fuel_kernel": (fuel_kernel, None, "host"),
+               "fuel_kernel_limit": (fuel_kernel, FUEL, "host"),
+               "product_thp_off": (product, None, "off")}
     files = wbio.read_cpio(os.path.join(out, "tests", "tests.cpio"))
     tmp = tempfile.mkdtemp(prefix="wasmbox-bench.")
     try:
@@ -117,8 +122,8 @@ def main():
                 k = i % len(subjects)  # rotated: none always runs first, or last
                 for kind, c in subjects[k:] + subjects[:k]:
                     if kind == "vm":
-                        kernel, fuel = configs[c]
-                        secs, cpu, line = once(kernel, mod, rounds, fuel)
+                        kernel, fuel, thp = configs[c]
+                        secs, cpu, line = once(kernel, mod, rounds, fuel, thp)
                         samples[c][rounds].append({"seconds": secs, "qemu_cpu_ms": cpu})
                     else:
                         secs, line = native(builds[c], mod, rounds)
@@ -130,7 +135,8 @@ def main():
         results = {}
         for c in configs:
             med = {r: statistics.median(s["seconds"] for s in samples[c][r]) for r in samples[c]}
-            results[c] = {"kernel": configs[c][0], "fuel": configs[c][1], "samples": samples[c],
+            results[c] = {"kernel": configs[c][0], "fuel": configs[c][1], "thp": configs[c][2],
+                          "samples": samples[c],
                           "boot_s_median": med[0], "total_s_median": med[a.rounds],
                           "work_s": round(med[a.rounds] - med[0], 4)}
         base = results["product"]["work_s"]
@@ -145,7 +151,7 @@ def main():
                   % (n, native_res[n]["work_s"], 100 * native_res[n]["vs_product"]),
                   file=sys.stderr)
         overhead = {c: round(results[c]["work_s"] / base - 1, 4)
-                    for c in ("fuel_kernel", "fuel_kernel_limit")}
+                    for c in ("fuel_kernel", "fuel_kernel_limit", "product_thp_off")}
         for c, v in results.items():
             print("bench: %-12s work %.3f s (boot %.3f s)" % (c, v["work_s"], v["boot_s_median"]),
                   file=sys.stderr)
