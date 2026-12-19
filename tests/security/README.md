@@ -26,6 +26,13 @@ a native probe kernel:
   archives (names, types, links, repeats, order, limits, truncation) refused by the host's
   copy-back with the directory unchanged and nothing left beside it; a grant swapped for a
   symlink; malformed tree records stop the output parser.
+- `pool/`: the guest pool (#44, ADR 0006). `test_slots.py`, on the Pi (it needs a host QEMU,
+  and its cgroup checks a delegated cgroup): input headers above a slot's ceilings refused,
+  a version 1 disk given the slot's limits, output, CPU and timeout limits on the pooled path,
+  a run needing more than a slot going cold, a `:rw` write never reaching the next run,
+  `random_get` differing between slots, each slot used once, a take's descriptors being its
+  slot's, a client that drops its slot or is killed mid-run leaving no QEMU, and the client
+  refusing a socket directory others can write.
 
 The corpus is protected: tests can be added
 through `harness` PRs, and a test is never removed or loosened without Erika's signature.
