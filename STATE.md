@@ -18,11 +18,13 @@ checked mprotect) runs M1's behaviour tests AOT-compiled under TCG
 (`design/research/aot-spike/`). wamrc will run on the runner host, contained, with a cache
 (Erika). CI builds it (#114); on the Pi, `cpu_work` takes 0.191 s AOT against 4.085 s
 interpreted (21×), comparable to wasmtime within the noise of a cross-run ratio
-(`bench/README.md`). ADR 0009 proposed. Erika wants AOT as the default (2026-12-19): first #121 (measure
-`wamrc` and large modules on the Pi: `bench/aot.py`, QuickJS and CPython 3.15 both run under
-WasmBox interpreted and AOT; Erika: benchmarks run only in manual and weekly CI runs, never per
+(`bench/README.md`). ADR 0009 proposed. Erika wants AOT as the default (2026-12-19): first #121 (measured on
+the Pi, `bench/README.md` "AOT on the Pi: results": AOT runs cpu_work, QuickJS and CPython
+16-22x faster on the work part of an arithmetic loop, but wamrc takes 194 s for QuickJS and 12 min and 3.1 GiB for CPython; Erika: benchmarks run only in manual and weekly CI runs, never per
 merge, `bench/README.md`), #122 (the guest threat model, `design/threat-model.md`, merged; it found that cold runs ran QEMU without seccomp: #126 now
-puts `-sandbox on` on every run whose QEMU runs on Linux, cold or pooled), then #123 (amend ADR 0009). M0 follow-ups #8–#11 merged (#36). Issues #13–#17. Spike (#13), both approaches done under QEMU
+puts `-sandbox on` on every run whose QEMU runs on Linux, cold or pooled), then #123 (amend ADR 0009: Erika decided blessed runtimes, pinned in a config file, are AOT
+by default, compiled in CI like the kernels; the agent's own wasm is opt-in `--aot`; a
+background compile with a budget or a cache comes later). M0 follow-ups #8–#11 merged (#36). Issues #13–#17. Spike (#13), both approaches done under QEMU
 TCG, `-cpu cortex-a72`:
 - **native port works**: WAMR built into a Unikraft app over musl prints `hello from wasm`, exits
   cleanly with the module's exit code, traps out-of-bounds stores (far, at the edge, and 32-bit wrap),
