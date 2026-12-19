@@ -54,8 +54,9 @@ also overlapping. One run, host side first (bench/README.md #105, caveats).
    core limit). The `ctypes` load (about 7 ms cold) remains; it is re-measured with the change.
 3. **Matching without version skew:** a run that doesn't ask for a THP setting takes a slot
    whatever the pool runs (the result reports the pool's). Only an explicit `--thp` must
-   match. So a pool started before the change and a CLI after it still pair up, and an old
-   CLI's take (no `thp`) is served by any pool.
+   match. So a pool started before the change (THP host) and a CLI after it still pair up.
+   The other way round, only a CLI from before #107 (no `thp` in its take) is served by any
+   pool: a #107-era CLI always sends `host`, so against a new default pool its runs go cold.
 
 - **Why:** a third less memory per running VM and a fifth less per paused slot, for about 6 ms
   (2%) on the product path (pooled). Density is what the sandbox needs.

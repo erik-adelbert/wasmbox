@@ -56,10 +56,13 @@ SUBJECTS = ("wasmbox-cold", "wasmbox-pooled", "iwasm", "wasmtime", "wasmtime-pod
 METHOD = {
     "subjects": {
         "wasmbox-cold": "`wasmbox run` (this checkout's CLI) on the artifact's product kernel: "
-                        "a fresh QEMU (KVM) per run, guest RAM sized for the run.",
+                        "a fresh QEMU (KVM) per run, guest RAM sized for the run, without "
+                        "transparent huge pages (--thp off, the default since ADR 0008; "
+                        "results before it ran with the host's THP).",
         "wasmbox-pooled": "the same through a `wasmbox pool --size 2` running beside the bench "
                           "(its slots in their own cgroups, 256 MiB guests): a paused QEMU per "
-                          "run, used once. A run that falls back cold fails the bench.",
+                          "run, used once, THP off as cold. A run that falls back cold fails the "
+                          "bench.",
         "iwasm": "WAMR's iwasm on Linux, the unikernel's WAMR commit and configuration (fast "
                  "interpreter): what WasmBox runs, without the VM.",
         "wasmtime": "the pinned wasmtime release on Linux (Cranelift), compilation cache off.",
@@ -335,7 +338,8 @@ class Pool:
         self.proc = subprocess.Popen(
             [sys.executable, WASMBOX, "pool", "--dir", self.dir, "--size", str(POOL_SIZE),
              "--accel", ACCEL, "--memory", str(POOL_MEMORY), "--guest-ram", str(GUEST_MIB),
-             "--cgroup", pcg], stdout=subprocess.DEVNULL, stderr=self.log, env=env)
+             "--cgroup", pcg, "--thp", "off"], stdout=subprocess.DEVNULL, stderr=self.log,
+            env=env)
 
     def status(self):
         c = wbpool.PoolClient(self.sock)
@@ -434,7 +438,7 @@ def build(a, tmp, cg, want, pools):
         def cmd(w):
             mod, args, _, mem = work[w]
             c = [sys.executable, WASMBOX, "run", "--accel", ACCEL, "--timeout", str(TIMEOUT_S),
-                 "--memory", "%dM" % mem, "--json", json_out]
+                 "--memory", "%dM" % mem, "--json", json_out, "--thp", "off"]
             return c + (["--pool", pool.sock] if pool else []) + [mods[mod]] + args
         return cmd
     cli_files = [os.path.join(HOST, f) for f in ("wasmbox", "wbcli.py", "wbio.py", "wbpool.py")]
@@ -600,6 +604,8 @@ def check(name, s, w, res, tmp):
         want = "pooled" if name == "wasmbox-pooled" else "cold"
         if out.get("path") != want:
             return "ran %s, not %s: %s" % (out.get("path"), want, out.get("pool_fallback"))
+        if out.get("thp") != "off":
+            return "ran with THP %s, not off" % out.get("thp")
         if name == "wasmbox-pooled":
             if out.get("slot_memory_peak_kib") is None:
                 return "the pooled run reported no slot cgroup peak"

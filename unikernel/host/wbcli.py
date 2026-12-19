@@ -657,8 +657,7 @@ def run_pooled(opts, module, argv):
 def run(opts, module, argv):
     """The cold path: a fresh QEMU for this run, in its own 0700 directory."""
     result = {"status": "host-error", "code": None, "stdout_bytes": 0, "stderr_bytes": 0,
-              "truncated": False, "error": None, "accel": opts.accel, "path": "cold",
-              "thp": opts.thp}
+              "truncated": False, "error": None, "accel": opts.accel, "path": "cold"}
     tag = os.urandom(8).hex()
     with tempfile.TemporaryDirectory(prefix="wasmbox.") as tmp:  # 0700
         in_path, out_path = os.path.join(tmp, "in.img"), os.path.join(tmp, "out.img")
@@ -757,13 +756,16 @@ def pool_main(opts):
         work_dir(), "out", "product", "wasmbox_qemu-arm64"))
     if not os.path.isfile(kernel):
         die("missing %s (unikernel/build.sh builds the kernel)" % kernel)
-    try:  # here, not in every slot's spawn, which would only back off and retry
-        wbpool.thp_off_fn()
-        thp = opts.thp or "off"  # ADR 0008: off by default where it applies
-    except OSError as e:
-        if opts.thp == "off":
-            die(str(e))
-        thp = "host"
+    thp = opts.thp or "off"  # ADR 0008: off by default where it applies
+    if thp == "off":
+        # Here, in the pool's own process, which the slots inherit: a prctl that fails here
+        # would fail in every slot child, which would only back off and retry forever.
+        try:
+            wbpool.thp_off_self()
+        except OSError as e:
+            if opts.thp == "off":
+                die(str(e))
+            thp = "host"
     root = os.path.abspath(opts.dir)
     rootfs = os.path.join(root, "rootfs.cpio")
     cap = opts.max_output + (tree_room_n(opts.dir_out_max, GRANTS_MAX) if opts.dir_out_max else 0)

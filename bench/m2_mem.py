@@ -126,8 +126,8 @@ def touch(files, tmp, runs):
             before = vmstat()
             # --thp host: the CLI leaves THP alone; the arm decides (ADR 0008 made off the default)
             p = subprocess.run([sys.executable, WASMBOX, "run", "--thp", "host", "--accel", accel,
-                                "--memory",
-                                mem, "--json", "-", mods[name]] + args, capture_output=True,
+                                "--memory", mem, "--json", "-", mods[name]] + args,
+                               capture_output=True,
                                preexec_fn=no_thp if thp == "disabled" else None)
             after = vmstat()
             what = "touch %s THP %s %s" % (accel, thp, name)
