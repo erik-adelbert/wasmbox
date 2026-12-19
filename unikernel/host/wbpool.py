@@ -66,6 +66,8 @@ TAKE_TIMEOUT = 10.0  # taken to go, or the slot is killed
 QMP_REPLY_TIMEOUT = 10.0  # cont sent to its reply
 SUN_PATH_MAX = 107
 PR_SET_PDEATHSIG = 1
+PR_SET_THP_DISABLE = 41  # inherited across fork and exec (#105)
+THP_MODES = ("host", "off")
 
 
 # --- processes -------------------------------------------------------------------------------
@@ -264,7 +266,20 @@ class Cgroups:
                 time.sleep(0.05)
 
 
-def _slot_child(parent, cgroup_procs):
+def thp_off_fn():
+    """A pre-exec step that keeps the child, and what it execs, off transparent huge pages
+    (#95, #105). Loaded here, in the parent: the child only calls it."""
+    import ctypes
+    prctl = ctypes.CDLL(None, use_errno=True).prctl
+    one, zero = ctypes.c_ulong(1), ctypes.c_ulong(0)
+
+    def off():
+        if prctl(PR_SET_THP_DISABLE, one, zero, zero, zero) != 0:
+            os._exit(127)
+    return off
+
+
+def _slot_child(parent, cgroup_procs, thp="host"):
     """In the QEMU child, before exec: into the slot's cgroup first (everything after is
     accounted there), no core dump of guest RAM, preferred by the OOM killer, killed if the
     pool dies. Runs in the pool, and the returned setup in the child: the import, libc's
@@ -272,6 +287,7 @@ def _slot_child(parent, cgroup_procs):
     ctypes: #83)."""
     import ctypes
     prctl = ctypes.CDLL(None, use_errno=True).prctl
+    thp_off = thp_off_fn() if thp == "off" else None
 
     def setup():
         if cgroup_procs is not None:  # raises: Popen fails in the pool, which backs off
@@ -283,6 +299,8 @@ def _slot_child(parent, cgroup_procs):
         except (OSError, ValueError):
             pass
         resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
+        if thp_off:
+            thp_off()
         if prctl(PR_SET_PDEATHSIG, signal.SIGKILL, 0, 0, 0) != 0:
             os._exit(127)
         if os.getppid() != parent:  # the pool died before prctl
@@ -378,7 +396,8 @@ class Slot:
                 if pool.cgroups else None
             self.proc = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                                          stderr=subprocess.STDOUT, start_new_session=True,
-                                         preexec_fn=_slot_child(os.getpid(), procs))
+                                         preexec_fn=_slot_child(os.getpid(), procs,
+                                                                pool.thp))
         except BaseException:
             shutil.rmtree(self.dir, ignore_errors=True)
             if pool.cgroups:
@@ -425,7 +444,7 @@ class Pool:
     spawned or paused, size taken or running. max_age: a paused slot older is replaced."""
 
     def __init__(self, root, size, make_cmd, make_output, limits, kernel, accel,
-                 max_age=3600.0, log=None, cgroup=None, memory_overhead=256 << 20):
+                 max_age=3600.0, log=None, cgroup=None, memory_overhead=256 << 20, thp="host"):
         self.root = root
         self.cgroup_path = cgroup  # a delegated cgroup v2 directory, or None: no cgroups
         self.cgroups = None
@@ -437,6 +456,9 @@ class Pool:
         self.limits = dict(limits)
         self.kernel = kernel
         self.accel = accel
+        if thp not in THP_MODES:
+            raise ValueError("thp: one of %s" % ", ".join(THP_MODES))
+        self.thp = thp
         self.max_age = max_age
         # Long enough to write a full input disk at 16 MiB/s (an SD card, say).
         self.take_timeout = TAKE_TIMEOUT + self.limits["in_size"] / (16 << 20)
@@ -811,7 +833,7 @@ class Pool:
             elif op == "status" and c.slot is None:
                 states = [s.state for s in self.slots]
                 st = {k: states.count(k) for k in ("spawned", "paused", "taken", "running")}
-                st.update(accel=self.accel, kernel_sha256=self.kernel_sha256,
+                st.update(accel=self.accel, thp=self.thp, kernel_sha256=self.kernel_sha256,
                           cgroup=self.cgroups.path if self.cgroups else None,
                           slot_memory_max=self.slot_memory_max if self.cgroups else None,
                           limits=self.limits)
@@ -830,6 +852,9 @@ class Pool:
                 return
         if match.get("accel", self.accel) != self.accel:
             self.send(c, jframe({"ok": False, "error": "the pool runs %s" % self.accel}))
+            return
+        if match.get("thp", "host") != self.thp:  # absent: the default
+            self.send(c, jframe({"ok": False, "error": "the pool runs THP %s" % self.thp}))
             return
         want = match.get("kernel_sha256", self.kernel_sha256)
         if want is None and self.kernel_stat is not None and \
@@ -851,6 +876,7 @@ class Pool:
             fds = [os.open(s.in_path, os.O_RDWR | os.O_CLOEXEC),
                    os.open(s.out_path, os.O_RDWR | os.O_CLOEXEC)]
             msg = jframe({"ok": True, "slot": s.id, "limits": self.limits, "accel": self.accel,
+                          "thp": self.thp,
                           "kernel": os.path.basename(os.path.dirname(self.kernel)),
                           "kernel_sha256": s.kernel_sha256,
                           "cgroup": bool(self.cgroups),

@@ -450,18 +450,24 @@ def run_ram_mib(opts, module):
     return ram
 
 
-def spawn(cmd, cpu_ms_limit, container):
+def spawn(cmd, cpu_ms_limit, container, thp="host"):
     """Start QEMU (or its container) with its console on a pipe. On host QEMU with a CPU
-    limit, the kernel's backstop: RLIMIT_CPU in whole seconds (SIGXCPU), and no core dump."""
+    limit, the kernel's backstop: RLIMIT_CPU in whole seconds (SIGXCPU), and no core dump.
+    thp "off": host QEMU without transparent huge pages (#105)."""
     backstop_s = -(-cpu_ms_limit // 1000) + 1 if cpu_ms_limit else None
+    thp_off = wbpool.thp_off_fn() if thp == "off" and not container else None
 
-    def limit_cpu():
-        resource.setrlimit(resource.RLIMIT_CPU, (backstop_s, backstop_s + 1))
-        resource.setrlimit(resource.RLIMIT_CORE, (0, 0))  # no core of guest RAM
+    def setup():
+        if thp_off:
+            thp_off()
+        if cpu_ms_limit:
+            resource.setrlimit(resource.RLIMIT_CPU, (backstop_s, backstop_s + 1))
+            resource.setrlimit(resource.RLIMIT_CORE, (0, 0))  # no core of guest RAM
 
     proc = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                             stderr=subprocess.STDOUT, start_new_session=True,
-                            preexec_fn=limit_cpu if cpu_ms_limit and not container else None)
+                            preexec_fn=setup if (cpu_ms_limit or thp_off) and not container
+                            else None)
     return proc, backstop_s
 
 
@@ -556,7 +562,7 @@ def run_pooled(opts, module, argv):
     # The kernel's identity: its stat first (hashing it costs ~16 ms on the Pi); a pool that
     # didn't hash that very file finds no slot "of that kernel", and then gets the hash.
     try:
-        match = {"accel": opts.accel, "kernel_sha256": None,
+        match = {"accel": opts.accel, "thp": opts.thp, "kernel_sha256": None,
                  "kernel_stat": wbpool.stat_key(os.stat(opts.kernel))}
     except OSError as e:
         return None, "the kernel: %s" % e, None
@@ -571,7 +577,8 @@ def run_pooled(opts, module, argv):
             got, why = client.take(needs, match)
             kernel_match = "stat"
             if got is None and why.endswith("of that kernel"):
-                match = {"accel": opts.accel, "kernel_sha256": wbpool.file_sha256(opts.kernel)}
+                match = {"accel": opts.accel, "thp": opts.thp,
+                         "kernel_sha256": wbpool.file_sha256(opts.kernel)}
                 got, why = client.take(needs, match)
                 kernel_match = "sha256"
         except (OSError, ValueError) as e:
@@ -600,6 +607,7 @@ def run_pooled(opts, module, argv):
         mark("pool_input")
         result = {"status": "host-error", "code": None, "stdout_bytes": 0, "stderr_bytes": 0,
                   "truncated": False, "error": None, "accel": desc["accel"], "path": "pooled",
+                  "thp": desc.get("thp", "host"),
                   "slot": desc["slot"], "slot_age_ms": desc["age_ms"], "memory": opts.memory,
                   "guest_ram_mib": lim["guest_ram_mib"], "tree_bytes": len(opts.tree or b""),
                   "kernel": desc["kernel"], "kernel_sha256": desc["kernel_sha256"],
@@ -650,7 +658,8 @@ def run_pooled(opts, module, argv):
 def run(opts, module, argv):
     """The cold path: a fresh QEMU for this run, in its own 0700 directory."""
     result = {"status": "host-error", "code": None, "stdout_bytes": 0, "stderr_bytes": 0,
-              "truncated": False, "error": None, "accel": opts.accel, "path": "cold"}
+              "truncated": False, "error": None, "accel": opts.accel, "path": "cold",
+              "thp": opts.thp}
     tag = os.urandom(8).hex()
     with tempfile.TemporaryDirectory(prefix="wasmbox.") as tmp:  # 0700
         in_path, out_path = os.path.join(tmp, "in.img"), os.path.join(tmp, "out.img")
@@ -674,7 +683,7 @@ def run(opts, module, argv):
         console = Console(opts.console, tag)
         start = time.monotonic()
         mark("cold_spawn", start)  # the spawn begins
-        proc, backstop_s = spawn(cmd, opts.cpu_ms, container)
+        proc, backstop_s = spawn(cmd, opts.cpu_ms, container, opts.thp)
         mark("cold_spawned")
         try:
             stopped = watch(proc, console, start + opts.timeout,
@@ -767,7 +776,7 @@ def pool_main(opts):
         die("--memory-overhead must be 16M..16G")
     pool = wbpool.Pool(root, opts.size, make_cmd, lambda path: wbio.make_output(path, cap),
                        limits, kernel, accel, opts.max_age, cgroup=cgroup,
-                       memory_overhead=opts.memory_overhead)
+                       memory_overhead=opts.memory_overhead, thp=opts.thp)
     try:
         pool.open()  # creates root (0700), kills an earlier pool's QEMUs, clears its slots
     except (OSError, RuntimeError) as e:
@@ -817,6 +826,8 @@ def main(start=None):
     r.add_argument("--json")
     r.add_argument("--console")
     r.add_argument("--accel", choices=["kvm", "tcg"], default=os.environ.get("WASMBOX_ACCEL"))
+    r.add_argument("--thp", choices=wbpool.THP_MODES, default="host",
+                   help="QEMU's transparent huge pages: the host's setting, or off (#105)")
     r.add_argument("--kernel")
     r.add_argument("--rootfs")
     r.add_argument("--pool", help="a pool's socket: run in one of its paused QEMUs if one "
@@ -837,6 +848,8 @@ def main(start=None):
     p.add_argument("--input-size", type=parse_size, default="64M",
                    help="each slot's input disk, sparse (default 64M)")
     p.add_argument("--accel", choices=["kvm", "tcg"], default=os.environ.get("WASMBOX_ACCEL"))
+    p.add_argument("--thp", choices=wbpool.THP_MODES, default="host",
+                   help="the slots' transparent huge pages: the host's setting, or off (#105)")
     p.add_argument("--kernel")
     p.add_argument("--cgroup", default="auto",
                    help="the delegated cgroup v2 directory the pool puts its slots in (auto: "

@@ -108,7 +108,10 @@ METHOD = {
            "counted in full); and, with a cgroup, the slot cgroup's memory.stat anon and file "
            "(file pages are charged to the cgroup that read them first, often another, so "
            "file is small and order-dependent). slot_age_ms: how long the slot a pooled run "
-           "got had waited paused.",
+           "got had waited paused. cli is all of this with the host's transparent huge pages "
+           "(QEMU asks for them on guest RAM); cli_thp_off the same again, after it, with "
+           "--thp off for the pool and the CLI (#105): QEMU without them. Each cold run's "
+           "qemu_peak_rss_kib is kept too.",
     "qemu-alone": "The base machine and devices with -S (no guest code runs) and -qmp stdio. "
                   "t_first_ms is the QMP greeting, which QEMU sends before it builds the board; "
                   "t_main_ms is the reply to qmp_capabilities, which comes from the main loop, "
@@ -393,19 +396,22 @@ def bytecode_current(src):
         word(8) == int(st.st_mtime) & 0xFFFFFFFF and word(12) == st.st_size & 0xFFFFFFFF
 
 
-def cli_bench(accel, runs, warmup, rng, tmp):
-    """The "cli" section: `wasmbox run` cold against pooled, end to end (METHOD["cli"])."""
+def cli_bench(accel, runs, warmup, rng, tmp, thp="host"):
+    """The "cli" section: `wasmbox run` cold against pooled, end to end (METHOD["cli"]); thp:
+    the pool's and the CLI's --thp."""
     cli = os.path.join(ROOT, "unikernel", "host", "wasmbox")
     hello_ = os.path.join(os.environ.get("WASMBOX_WORK") or os.path.join(
         os.environ.get("XDG_CACHE_HOME") or os.path.expanduser("~/.cache"), "wasmbox",
         "unikernel"), "out", "hello.wasm")
-    pdir = os.path.join(tmp, "pool")
+    pdir = os.path.join(tmp, "pool-" + thp)
     sock = os.path.join(pdir, "pool.sock")
     cg = bench_cgroup()
     size = 2
-    with open(os.path.join(tmp, "pool.log"), "wb") as log:
+    plog = os.path.join(tmp, "pool-%s.log" % thp)
+    with open(plog, "wb") as log:
         pool = subprocess.Popen([sys.executable, cli, "pool", "--dir", pdir, "--size",
-                                 str(size), "--accel", accel, "--cgroup", cg or "none"],
+                                 str(size), "--accel", accel, "--cgroup", cg or "none",
+                                 "--thp", thp],
                                 stdout=subprocess.DEVNULL, stderr=log)
 
     def status():
@@ -435,7 +441,7 @@ def cli_bench(accel, runs, warmup, rng, tmp):
             if pool.poll() is not None:
                 break
             time.sleep(0.001)
-        with open(os.path.join(tmp, "pool.log"), "rb") as f:
+        with open(plog, "rb") as f:
             m1.die("the pool never settled: %s" % f.read()[-1500:].decode("utf-8", "replace"))
 
     def kib(path, key):
@@ -477,7 +483,7 @@ def cli_bench(accel, runs, warmup, rng, tmp):
         j = os.path.join(tmp, "cli.json")
         if os.path.exists(j):
             os.remove(j)
-        cmd = [sys.executable, cli, "run", "--json", j, "--accel", accel]
+        cmd = [sys.executable, cli, "run", "--json", j, "--accel", accel, "--thp", thp]
         if pooled:
             cmd += ["--pool", sock]
         t0 = time.monotonic()
@@ -495,7 +501,7 @@ def cli_bench(accel, runs, warmup, rng, tmp):
             m1.die("cli run wrote no JSON (exit %s): %s" % (p.returncode, stderr[-800:]))
         with open(j) as f:
             res = json.load(f)
-        if res.get("status") != "exit" or res.get("code") != 0 or \
+        if res.get("status") != "exit" or res.get("code") != 0 or res.get("thp") != thp or \
                 stdout != b"hello from wasm\n":
             m1.die("cli run failed: %s %s" % (res, stderr[-500:]))
         return t0, t_cli, res
@@ -539,6 +545,7 @@ def cli_bench(accel, runs, warmup, rng, tmp):
                                        "seconds": res.get("seconds"), "path": res.get("path"),
                                        "guest_ram_mib": res.get("guest_ram_mib"),
                                        "slot_cgroup": res.get("slot_cgroup"),
+                                       "qemu_peak_rss_kib": res.get("qemu_peak_rss_kib"),
                                        "steps_ms": steps(res, t_spawn, t_cli)})
             # Refill: every paused slot taken at once (and dropped: the pool kills them); the
             # time until the pool is full again is its replacements' spawn to paused.
@@ -546,7 +553,7 @@ def cli_bench(accel, runs, warmup, rng, tmp):
             takers = [wasmbox.wbpool.PoolClient(sock) for _ in range(size)]
             t0 = time.monotonic()
             for c in takers:
-                got, why = c.take({"memory": 1 << 16})
+                got, why = c.take({"memory": 1 << 16}, {"thp": thp})
                 if got is None:
                     m1.die("refill: take failed: %s" % why)
                 os.close(got[1])
@@ -564,7 +571,7 @@ def cli_bench(accel, runs, warmup, rng, tmp):
             pool.kill()
     if fallbacks:
         m1.die("%d pooled runs went cold: the comparison would be wrong" % fallbacks)
-    out = {"pool_size": size, "pool_cgroup": cg is not None, "pool_limits": limits,
+    out = {"thp": thp, "pool_size": size, "pool_cgroup": cg is not None, "pool_limits": limits,
            "pooled_fallbacks": fallbacks,
            "cli_bytecode_cached": cached}
     for n, xs in samples.items():
@@ -580,9 +587,12 @@ def cli_bench(accel, runs, warmup, rng, tmp):
         for k in ("rss_anon_kib", "pss_kib", "rss_kib", "cgroup_anon_kib", "cgroup_file_kib")
         if any(m.get(k) is not None for m in mem)}
     pm = out["paused_slot_memory"]
-    print("bench: cli  cold %7.1f ms  pooled %7.1f ms (CLI, medians); runs %.1f / %.1f ms; "
+    if samples["cold"] and all(x["qemu_peak_rss_kib"] for x in samples["cold"]):
+        out["cold"]["qemu_peak_rss_kib"] = m1.stats([x["qemu_peak_rss_kib"]
+                                                     for x in samples["cold"]])
+    print("bench: cli (THP %s) cold %7.1f ms  pooled %7.1f ms (CLI, medians); runs %.1f / %.1f ms; "
           "refill %.1f ms; paused slot: anon %s KiB, pss %s KiB%s" % (
-              out["cold"]["t_cli_ms"]["median"], out["pooled"]["t_cli_ms"]["median"],
+              thp, out["cold"]["t_cli_ms"]["median"], out["pooled"]["t_cli_ms"]["median"],
               out["cold"]["seconds_ms"]["median"], out["pooled"]["seconds_ms"]["median"],
               out["refill_ms"]["median"], pm.get("rss_anon_kib", {}).get("median"),
               pm.get("pss_kib", {}).get("median"),
@@ -709,6 +719,7 @@ def main():
         sizes = {"product": os.path.getsize(product),
                  "image-16M": os.path.getsize(padded)}
         cli_result = cli_bench(accel, a.runs, a.warmup, rng, tmp)
+        cli_thp_off = cli_bench(accel, a.runs, a.warmup, rng, tmp, "off")
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
 
@@ -736,6 +747,7 @@ def main():
         "method": METHOD,
         "variants": results,
         "cli": cli_result,
+        "cli_thp_off": cli_thp_off,
     })
     path = a.out or os.path.join(
         ROOT, "bench", "results",

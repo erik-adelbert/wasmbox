@@ -127,7 +127,10 @@ the `harness` PR test/44-pool-security:
    2.07 s in WasmBox against 82-94 ms for wasmtime anywhere (the interpreter, 22-25x). #95 (done):
    64 MiB in use cost WasmBox 52-54 MiB because of QEMU's transparent huge pages: with THP off,
    64.0 MiB (KVM; TCG the same); and THP adds ~23 MiB to every VM (hello 69.2 against 46.5
-   MiB): running QEMU without it is #105, once its time cost is measured. #94 (done): iwasm's -Os (CMake MinSizeRel) was
+   MiB): running QEMU without it is #105: `wasmbox run`/`pool --thp off`
+   (opt-in, default unchanged; the pool matches it like accel), and m2_cpu
+   (product_thp_off) and m2_coldstart (cli_thp_off) time it on the Pi; then a default-or-not
+   ADR. #94 (done): iwasm's -Os (CMake MinSizeRel) was
    the gap; at -O2 iwasm runs cpu_work within about 1% of WasmBox (4.23 against 4.19 s on
    the Pi); the closest native build (A72, no hardening) is 2.5% faster, so the VM with gcc 14
    and musl costs ~2-3%; A72 tuning changes nothing measurable, Ubuntu's hardening ~4%; the iwasm baseline is now
