@@ -11,7 +11,8 @@ test can damage them), each run with an AOT cache of its own:
   on the product kernel; with --kernel, the kernel named runs it, interpreted.
 - --interp and --fuel run it interpreted (product, fuel kernel); --aot takes the blessed .aot,
   still compiling nothing. A wasm that isn't blessed never boots the aot kernel without --aot.
-- A pool running beside it serves the other runs, never a blessed one: it runs cold, saying so.
+- A pool running beside it serves the other runs, never a blessed one: it runs cold, saying so
+  (where the host has qemu-system-aarch64, as a pool needs: the Pi's job in CI).
 - The blessed .aot is checked before every boot, by the bytes read: one flipped byte with its
   size and times restored, a truncated copy, a symlink to the good one, a directory or a FIFO
   in its place each refuse the run (host error, no boot), never a fallback. Only when nothing
@@ -185,31 +186,12 @@ def run(scratch, qjs, wasm):
           out.startswith(b"argc=4\nargv[0]=io_args.wasm\nargv[1]=one\nargv[2]=\n"
                          b"argv[3]=t w o\n"), (rc, out[:200], err[-300:]))
 
-    # The pool: it serves other runs, never a blessed one.
-    sock = os.path.join(scratch, "pool", "pool.sock")
-    with open(os.path.join(scratch, "pool.log"), "wb") as log:
-        pool = subprocess.Popen(
-            [sys.executable, WASMBOX, "pool", "--dir", os.path.dirname(sock), "--size", "1",
-             "--cgroup", os.environ.get("WASMBOX_POOL_CGROUP") or "none"],
-            stdout=subprocess.DEVNULL, stderr=log,
-            env=dict(os.environ, PYTHONDONTWRITEBYTECODE="1", WASMBOX_WORK=w))
-        try:
-            ready = wait_paused(pool, sock)
-            check("(control: the pool has a paused slot)", ready)
-            rc, r, out, err = wasmbox(w, cache(), "--pool", sock, wasm, *ARGS)
-            check("with a pool running, a blessed run goes cold, saying why",
-                  rc == 0 and r.get("mode") == "aot-blessed" and r.get("path") == "cold" and
-                  "blessed" in (r.get("pool_fallback") or "") and out == expect,
-                  (rc, r, err[-300:]))
-            rc, r, out, err = wasmbox(w, cache(), "--pool", sock, "--interp", wasm, *ARGS)
-            check("(control: the same wasm with --interp is pooled)",
-                  rc == 0 and r.get("path") == "pooled" and out == expect, (rc, r, err[-300:]))
-        finally:
-            pool.terminate()
-            try:
-                pool.wait(60)
-            except subprocess.TimeoutExpired:
-                pool.kill()
+    # The pool: it serves other runs, never a blessed one. A pool needs the host's QEMU; CI's
+    # TCG runner has only the build container's, so there these run in the Pi's job.
+    if shutil.which("qemu-system-aarch64"):
+        pool_checks(scratch, w, wasm, expect, cache)
+    else:
+        print("  (no host qemu-system-aarch64: the pool checks run where there is one)")
 
     # The .aot checked before every boot, by its bytes.
     def damaged(name, damage):
@@ -291,6 +273,35 @@ def run(scratch, qjs, wasm):
 
     print("test_blessed_run: %d/%d passed" % (count - len(failures), count))
     return 1 if failures else 0
+
+
+def pool_checks(scratch, w, wasm, expect, cache):
+    sock = os.path.join(scratch, "pool", "pool.sock")
+    logf = os.path.join(scratch, "pool.log")
+    with open(logf, "wb") as log:
+        pool = subprocess.Popen(
+            [sys.executable, WASMBOX, "pool", "--dir", os.path.dirname(sock), "--size", "1",
+             "--cgroup", os.environ.get("WASMBOX_POOL_CGROUP") or "none"],
+            stdout=subprocess.DEVNULL, stderr=log,
+            env=dict(os.environ, PYTHONDONTWRITEBYTECODE="1", WASMBOX_WORK=w))
+        try:
+            ready = wait_paused(pool, sock)
+            with open(logf, "rb") as f:
+                check("(control: the pool has a paused slot)", ready, f.read()[-500:])
+            rc, r, out, err = wasmbox(w, cache(), "--pool", sock, wasm, *ARGS)
+            check("with a pool running, a blessed run goes cold, saying why",
+                  rc == 0 and r.get("mode") == "aot-blessed" and r.get("path") == "cold" and
+                  "blessed" in (r.get("pool_fallback") or "") and out == expect,
+                  (rc, r, err[-300:]))
+            rc, r, out, err = wasmbox(w, cache(), "--pool", sock, "--interp", wasm, *ARGS)
+            check("(control: the same wasm with --interp is pooled)",
+                  rc == 0 and r.get("path") == "pooled" and out == expect, (rc, r, err[-300:]))
+        finally:
+            pool.terminate()
+            try:
+                pool.wait(60)
+            except subprocess.TimeoutExpired:
+                pool.kill()
 
 
 def custom_payload(wasm):
