@@ -1,0 +1,244 @@
+#!/usr/bin/env python3
+"""The CLI's opt-in --aot and its per-user cache (#148, ADR 0009 decisions 1, 4 and 7).
+
+Through `wasmbox run`, as a user runs it, on the aot kernel (out/aot/), with wamrc from the
+pinned bundle (out/wamrc/), each run with a cache of its own ($WASMBOX_AOT_CACHE):
+- the modes: a plain run and --interp report mode interp on the product kernel; --aot reports
+  mode aot on the aot kernel, the module's output as interpreted, a cache miss then a hit;
+- --aot --fuel and --aot --interp are refused before anything runs;
+- a compile that fails (a module wamrc rejects) fails the run as a host error with mode aot:
+  never a fallback to the interpreter;
+- the cache directory: one with group or other bits, a symlink to a good one, or one of
+  another uid is refused (host error, nothing compiled into it); a missing one is created 0700;
+- a damaged entry is never booted: a flipped byte in the .aot, a .json that doesn't parse, the
+  .aot swapped for a symlink, an .aot rewritten with an LSE atomic and its .json made to match
+  (a same-uid writer, decision 4: the LSE check still stands); each is removed, the module
+  compiled again, the run as before;
+- :rw grants over the cache, or over a directory holding it, are refused (decision 4); a
+  read-only one isn't (it can't change what boots);
+- eviction: past the cap, the least recently used entries go first, never the one just
+  inserted; a hit counts as a use;
+- --aot with --pool runs cold, saying why (no --aot pools yet, #149).
+"""
+import hashlib
+import json
+import os
+import shutil
+import struct
+import subprocess
+import sys
+import tempfile
+import time
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+ROOT = os.path.dirname(os.path.dirname(os.path.dirname(HERE)))
+sys.path.insert(0, os.path.join(ROOT, "unikernel", "host"))
+sys.dont_write_bytecode = True
+import wbaot  # noqa: E402
+import wbcache  # noqa: E402
+import wbcli  # noqa: E402
+
+WORK = wbcli.work_dir()
+OUT = os.path.join(WORK, "out")
+BUNDLE = wbaot.bundle_dir(WORK)
+WASMBOX = os.path.join(ROOT, "unikernel", "host", "wasmbox")
+HELLO = os.path.join(OUT, "hello.wasm")
+AOT_KERNEL = os.path.join(OUT, "aot", "wasmbox_qemu-arm64")
+GREETING = b"hello from wasm"
+
+failures, count = [], 0
+
+
+def check(name, cond, detail=""):
+    global count
+    count += 1
+    print(("  ok    " if cond else "  FAIL  ") + name + ("" if cond else " %s" % (detail,)))
+    if not cond:
+        failures.append(name)
+
+
+def wasmbox(cache, *args, env=None):
+    """(exit code, JSON result or None, stdout, stderr) of a `wasmbox run`."""
+    e = dict(os.environ, PYTHONDONTWRITEBYTECODE="1", **(env or {}))
+    if cache is not None:
+        e["WASMBOX_AOT_CACHE"] = cache
+    with tempfile.NamedTemporaryFile(suffix=".json") as j:
+        p = subprocess.run([sys.executable, WASMBOX, "run", "--json", j.name] + list(args),
+                           capture_output=True, env=e, timeout=1200)
+        try:
+            with open(j.name) as f:
+                result = json.load(f)
+        except (OSError, ValueError):
+            result = None
+    return p.returncode, result, p.stdout, p.stderr
+
+
+def entries(cache):
+    return sorted(n[:-5] for n in os.listdir(cache) if n.endswith(".json"))
+
+
+def main():
+    for f, how in ((os.path.join(BUNDLE, "SHA256SUMS"), "unikernel/build-wamrc.sh"),
+                   (AOT_KERNEL, "unikernel/build.sh aot"), (HELLO, "unikernel/build.sh")):
+        if not os.path.isfile(f):
+            print("test_aot_cli: missing %s (%s)" % (f, how))
+            return 1
+    scratch = tempfile.mkdtemp(prefix="wasmbox-aot-cli-test.")
+    os.chmod(scratch, 0o700)
+    try:
+        return run(scratch)
+    finally:
+        shutil.rmtree(scratch, ignore_errors=True)
+
+
+def run(scratch):
+    def fresh(name):
+        return os.path.join(scratch, name)  # missing: the CLI creates it
+
+    # The modes.
+    cache = fresh("cache")
+    rc, r, out, err = wasmbox(cache, HELLO)
+    check("a plain run: mode interp, the product kernel",
+          rc == 0 and r and r["mode"] == "interp" and r["kernel"] == "product" and
+          GREETING in out and not os.path.exists(cache), (rc, r and r.get("mode"), err[-300:]))
+    rc, r, out, err = wasmbox(cache, "--interp", HELLO)
+    check("--interp: mode interp, the product kernel",
+          rc == 0 and r and r["mode"] == "interp" and r["kernel"] == "product", (rc, err[-300:]))
+    rc, r, out, err = wasmbox(cache, "--aot", HELLO)
+    first = r
+    check("--aot: mode aot, the aot kernel, the module's output, compiled (cache miss)",
+          rc == 0 and r and r["mode"] == "aot" and r["kernel"] == "aot" and
+          r["aot_cache"] == "miss" and GREETING in out, (rc, r, err[-400:]))
+    st = os.lstat(cache)
+    check("--aot: the cache created, this user's, mode 0700, one entry",
+          st.st_uid == os.getuid() and st.st_mode & 0o777 == 0o700 and len(entries(cache)) == 1,
+          (oct(st.st_mode), entries(cache)))
+    rc, r, out, err = wasmbox(cache, "--aot", HELLO)
+    check("--aot again: a cache hit, the same .aot, the same output",
+          rc == 0 and r and r["aot_cache"] == "hit" and GREETING in out and first and
+          r["aot_sha256"] == first["aot_sha256"], (rc, r and r.get("aot_cache"), err[-300:]))
+    k = entries(cache)[0]
+    aot, meta = os.path.join(cache, k + ".aot"), os.path.join(cache, k + ".json")
+    check("the entry's .json records the .aot's sha256 and size",
+          json.load(open(meta)) == {"v": 1, "sha256": first["aot_sha256"],
+                                    "size": os.path.getsize(aot)})
+
+    # Refused before anything runs.
+    for extra in (["--fuel", "1000"], ["--interp"]):
+        rc, r, out, err = wasmbox(cache, "--aot", *extra, HELLO)
+        check("--aot %s refused" % extra[0], rc == 2 and b"--aot" in err and r is None,
+              (rc, err[-300:]))
+
+    # No fallback.
+    junk = os.path.join(scratch, "junk.wasm")
+    with open(junk, "wb") as f:
+        f.write(b"\0asm\1\0\0\0" + b"\xff" * 64)
+    rc, r, out, err = wasmbox(cache, "--aot", junk)
+    check("a module wamrc rejects: host error, mode aot, nothing run, nothing cached",
+          rc == 126 and r and r["status"] == "host-error" and r["mode"] == "aot" and
+          "wamrc" in (r.get("error") or "") and "kernel" not in r and
+          len(entries(cache)) == 1, (rc, r, err[-300:]))
+
+    # The cache directory.
+    loose = fresh("loose")
+    os.mkdir(loose, 0o700)
+    os.chmod(loose, 0o750)
+    rc, r, out, err = wasmbox(loose, "--aot", HELLO)
+    check("a cache directory with group bits (0750) refused, nothing written",
+          rc == 126 and r and r["status"] == "host-error" and "0700" in r["error"] and
+          os.listdir(loose) == [], (rc, r and r.get("error")))
+    link = fresh("link")
+    os.symlink(cache, link)
+    rc, r, out, err = wasmbox(link, "--aot", HELLO)
+    check("a cache path that is a symlink (to a good cache) refused",
+          rc == 126 and r and "symlink" in (r.get("error") or ""), (rc, r and r.get("error")))
+    real_getuid = os.getuid
+    try:
+        os.getuid = lambda: real_getuid() + 1
+        wbcache.open_dir(cache)
+        why = None
+    except wbcache.CacheError as e:
+        why = str(e)
+    finally:
+        os.getuid = real_getuid
+    check("a cache directory of another uid refused (as that uid would see it)",
+          why is not None and "this user's" in why, why)
+
+    # Damaged entries: removed, recompiled, never booted.
+    def damaged(label, damage):
+        damage()
+        rc, r, out, err = wasmbox(cache, "--aot", HELLO)
+        check("%s: removed, compiled again, the run as before" % label,
+              rc == 0 and r and (r["aot_cache"] or "").startswith("bad entry") and
+              r["aot_sha256"] == first["aot_sha256"] and GREETING in out and
+              hashlib.sha256(open(aot, "rb").read()).hexdigest() == first["aot_sha256"],
+              (rc, r and r.get("aot_cache"), err[-300:]))
+
+    def flip():
+        with open(aot, "r+b") as f:
+            f.seek(os.path.getsize(aot) // 2)
+            b = f.read(1)
+            f.seek(-1, 1)
+            f.write(bytes([b[0] ^ 0x40]))
+
+    def bad_json():
+        with open(meta, "w") as f:
+            f.write("{not json")
+
+    def symlinked():
+        decoy = os.path.join(scratch, "decoy.aot")
+        shutil.copy(aot, decoy)
+        os.unlink(aot)
+        os.symlink(decoy, aot)
+
+    def lse_matching():
+        data = bytearray(open(aot, "rb").read())
+        code = wbaot.aot_code(bytes(data))
+        start = bytes(data).find(code)  # the code's first word, in the file
+        word = struct.unpack_from("<I", data, start)[0]
+        struct.pack_into("<I", data, start, 0xb8200041)  # ldadd w0, w1, [x2]
+        check("(the LSE plant replaced a real code word)", word != 0xb8200041)
+        with open(aot, "wb") as f:
+            f.write(data)
+        with open(meta, "w") as f:
+            json.dump({"v": 1, "sha256": hashlib.sha256(data).hexdigest(), "size": len(data)}, f)
+
+    damaged("a flipped byte in the .aot", flip)
+    damaged("a .json that doesn't parse", bad_json)
+    damaged("the .aot swapped for a symlink", symlinked)
+    damaged("an LSE atomic planted, the .json made to match", lse_matching)
+
+    # Grants over the cache.
+    for host, label in ((cache, "the cache"), (scratch, "a directory holding the cache")):
+        rc, r, out, err = wasmbox(cache, "--aot", "--dir", host + ":/c:rw", HELLO)
+        check(":rw grant of %s refused" % label,
+              rc == 2 and b"AOT cache" in err, (rc, err[-300:]))
+    rc, r, out, err = wasmbox(cache, "--aot", "--dir", cache + ":/c", HELLO)
+    check("a read-only grant of the cache runs", rc == 0 and GREETING in out, (rc, err[-300:]))
+
+    # Eviction, in-process, on small stand-in entries.
+    ev = fresh("evict")
+    wbcache.open_dir(ev)
+    for i, name in enumerate(("a", "b", "c")):
+        wbcache.put(ev, name * 64, b"x" * 1000, limit=1 << 20)
+        os.utime(os.path.join(ev, name * 64 + ".json"), (time.time() - 100 + i,) * 2)
+    os.utime(os.path.join(ev, "a" * 64 + ".json"))  # a use: a is now the most recent
+    wbcache.put(ev, "d" * 64, b"x" * 1000, limit=2500)
+    check("eviction: past the cap the least recently used go (b, c), not a used one or the "
+          "new one", entries(ev) == ["a" * 64, "d" * 64], entries(ev))
+    wbcache.put(ev, "e" * 64, b"x" * 1000, limit=500)
+    check("eviction: the entry just inserted stays, even alone over the cap",
+          entries(ev) == ["e" * 64], entries(ev))
+
+    # The pool.
+    rc, r, out, err = wasmbox(cache, "--aot", "--pool", os.path.join(scratch, "no.sock"), HELLO)
+    check("--aot with --pool: cold, the reason given",
+          rc == 0 and r and r["path"] == "cold" and "#149" in (r.get("pool_fallback") or "") and
+          r["mode"] == "aot", (rc, r and r.get("pool_fallback"), err[-300:]))
+
+    print("test_aot_cli: %d/%d passed" % (count - len(failures), count))
+    return 1 if failures else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

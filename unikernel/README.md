@@ -115,10 +115,21 @@ so the host's libc plays no part. `SHA256SUMS` lists every file; the bundle is a
 (`wbjail`, with no system paths: read and execute on the bundle, read on a copy of the module,
 write on the output and the stack-usage report, both created empty beforehand; its stdout and
 stderr to a log file). Its seccomp filter is an allowlist, the syscalls a compile makes
-(traced, CPython's included): no socket, no fork, no `setsid`, signals only to itself. rlimits cap the output and the log, memory and CPU; the
-process group is killed past a wall-clock timeout and after every compile. Its output is read
-with `O_NOFOLLOW`, as a regular file below a size bound, and its code is scanned for LSE
-atomics. A failure is a `CompileError`, never a fallback.
+(traced, CPython's included): no socket, no fork, no `setsid`, signals only to itself. rlimits
+cap the output and the log, memory and CPU; the process group is killed past a wall-clock
+timeout and after every compile. Its output is read with `O_NOFOLLOW`, as a regular file below
+a size bound, and its code is scanned for LSE atomics. A failure is a `CompileError`, never a
+fallback.
+
+`wasmbox run --aot` (#148) compiles through it and boots the `.aot` on the aot kernel
+(`out/aot/`, `unikernel/build.sh aot`), with the header's AOT mark. `host/wbcache.py` keeps the
+results per user, in `$XDG_CACHE_HOME/wasmbox/aot` (or `$WASMBOX_AOT_CACHE`), a 0700 directory
+of the user's, checked as the pool checks its root. The key covers the module, the bundle and
+the flags. An entry is written then renamed, after the output's checks, and is checked again
+on every read (its recorded sha256, and the same checks as a fresh output). The cache is
+bounded (`$WASMBOX_AOT_CACHE_MAX`, default 1 GiB), least recently used out first. A `:rw` grant
+over it is refused. The JSON's `mode` is `interp` or `aot`, with `aot_cache` (`hit`, `miss`, or
+why an entry was dropped) and the `.aot`'s sha256.
 
 ## `run.sh` exit status
 

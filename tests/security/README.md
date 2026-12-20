@@ -76,6 +76,15 @@ a native probe kernel:
   `setpgid`, fork, exec; no process of it outlives the compile. Its seccomp allowlist is also
   run in a BPF interpreter, so its decisions are checked whatever the kernel's Landlock scopes.
   A bundle that doesn't match its `SHA256SUMS` is refused.
+- `aot/test_aot_cli.py`: `wasmbox run --aot` and its per-user cache (#148, ADR 0009 decisions
+  1, 4 and 7), through the CLI on the aot kernel and the real `wamrc`. The modes reported
+  (`interp` for plain and `--interp` runs, on the product kernel; `aot` on the aot kernel, a
+  miss then a hit); `--aot --fuel` and `--aot --interp` refused; a compile that fails is a host
+  error, never a fallback. The cache directory refused with group bits, as a symlink, or of
+  another uid. A damaged entry (a flipped byte, a bad `.json`, the `.aot` swapped for a symlink,
+  an LSE atomic planted with a matching `.json`) is removed and compiled again, never booted.
+  `:rw` grants over the cache or a directory holding it refused. Eviction least recently used
+  first, never the entry just inserted. `--aot --pool` runs cold, saying why.
 - `pool/`: the guest pool (#44, ADR 0006). `test_slots.py`, on the Pi (it needs a host QEMU,
   and its cgroup checks a delegated cgroup): input headers above a slot's ceilings refused,
   a version 1 disk given the slot's limits, output, CPU and timeout limits on the pooled path,
