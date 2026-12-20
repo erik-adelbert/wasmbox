@@ -12,12 +12,16 @@ leave the input disk unchanged, and run nothing.
   other than 1, fuel on the kernel command line (--fuel), an XIP .aot, an .aot without its
   relocation section, and a boot with no disks (the initrd path, through unikernel/run.sh);
 - aotdeny (the aot kernel refusing every execute grant): the real .aot fails to load;
-- assertions on (decision 9, M1 gap 1: an execute fault is stopped only by an assertion): the
-  aot kernels' effective config keeps CONFIG_LIBUKDEBUG_ENABLE_ASSERT, where they were built
-  (CI's TCG job; the KVM job gets only the images, and skips it);
-- aotsep (the loader never merging .text with .data, patches/wamr-test-no-merge.patch): its
-  separate-mapping path loads and runs the real .aot under the seal, and refuses XIP and a
-  missing relocation section the same way;
+- assertions on (decision 9, M1 gap 1: an execute fault is stopped only by an assertion):
+  Unikraft's CONFIG_LIBUKDEBUG_ENABLE_ASSERT in unikernel/defconfig, which every variant
+  builds from (always checked), and in the effective config of each aot-family kernel built on
+  this machine (CI's TCG job builds aottest and aotsep; the KVM job gets only images); WAMR's
+  plain assert() stays on because nothing defines NDEBUG for its sources (WAMR's bh_assert is
+  off, BH_DEBUG=0, as in its release builds: unikernel/README.md);
+- aotsep (the loader never merging .text with .data, patches/wamr-test-no-merge.patch): the
+  merge is compiled out (its warning string is in aottest's image, not in aotsep's); the
+  separate-mapping path loads and runs the real .aot under the seal, and refuses an .aot
+  without its relocation section (mapped, never made RX) and XIP (refused before any text);
 - sealed exec (ADR 0009 decision 8): the sealprobe kernel (sealprobe.c) drives the mapping layer
   as a loader would; every check it prints must be ok (one grant, inside the load, then sealed).
 
@@ -202,7 +206,15 @@ def main():
               p.returncode != 0 and b"runs only from marked disks" in con and
               b"load:" not in con and b"exited with" not in con, (p.returncode, con[-300:]))
 
-    # aotsep: the loader's separate-mapping path, the merged one compiled out.
+    # aotsep: the loader's separate-mapping path, the merged one compiled out. The merge's only
+    # caller logs this on failure: the string is in the image exactly when the merge is.
+    merge_msg = b"merge .data and .text sections failed"
+    with open(KERNEL, "rb") as f:
+        in_test = merge_msg in f.read()
+    with open(SEP_KERNEL, "rb") as f:
+        in_sep = merge_msg in f.read()
+    check("aotsep: the merge is compiled out (its message in aottest's image, not aotsep's)",
+          in_test and not in_sep, (in_test, in_sep))
     p, r, con = run(disk(crafted["real"]), kernel=SEP_KERNEL)
     check("aotsep: the separate-mapping path runs a real .aot to its exit",
           r.get("status") == "exit" and r.get("code") == 0, (r, con[-300:]))
@@ -233,8 +245,17 @@ def main():
           p.returncode == 0 and len(lines) >= 18 and total == ["seal-checks: %d" % len(lines)],
           (p.returncode, len(lines), total, p.stderr[-300:]))
 
-    # Decision 9: Unikraft's assertions stay on in the aot kernel (aottest, the same config)
-    # and its test builds.
+    # Decision 9: Unikraft's assertions stay on in the aot kernel and its test builds: in the
+    # defconfig they all build from, and in each effective config built here.
+    with open(os.path.join(ROOT, "unikernel", "defconfig")) as f:
+        defconfig = {ln.strip() for ln in f}
+    check("unikernel/defconfig: Unikraft's assertions on (CONFIG_LIBUKDEBUG_ENABLE_ASSERT=y)",
+          "CONFIG_LIBUKDEBUG_ENABLE_ASSERT=y" in defconfig)
+    app = os.path.join(ROOT, "unikernel", "app")
+    ndebug = [n for n in ("Makefile.uk", "wamr-sources-aot.uk")
+              if "NDEBUG" in open(os.path.join(app, n)).read()]
+    check("WAMR's assert() on in the aot kernel: no NDEBUG in its build files", not ndebug,
+          ndebug)
     work = os.path.dirname(OUT)
     built = [v for v in ("aot", "aottest", "aotsep")
              if os.path.isfile(os.path.join(work, "app-" + v, ".config"))]
