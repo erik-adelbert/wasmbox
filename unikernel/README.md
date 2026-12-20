@@ -114,8 +114,8 @@ so the host's libc plays no part. `SHA256SUMS` lists every file; the bundle is a
 `host/wbaot.py` runs it: the bundle checked against `SHA256SUMS`, then `wamrc` in its own jail
 (`wbjail`, with no system paths: read and execute on the bundle, read on a copy of the module,
 write on the output and the stack-usage report, both created empty beforehand; its stdout and
-stderr to a log file). Its seccomp filter is stricter than QEMU's: no socket, no fork, no
-`setsid`, signals only to itself. rlimits cap the output and the log, memory and CPU; the
+stderr to a log file). Its seccomp filter is an allowlist, the syscalls a compile makes
+(traced, CPython's included): no socket, no fork, no `setsid`, signals only to itself. rlimits cap the output and the log, memory and CPU; the
 process group is killed past a wall-clock timeout and after every compile. Its output is read
 with `O_NOFOLLOW`, as a regular file below a size bound, and its code is scanned for LSE
 atomics. A failure is a `CompileError`, never a fallback.

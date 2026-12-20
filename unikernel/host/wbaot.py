@@ -11,10 +11,9 @@ loader, its libraries and wamrc, checked against SHA256SUMS before each compile.
   stack-usage report (--stack-bounds-checks=1 needs one; given with --stack-usage, wamrc makes
   no temporary file). No right to create a file anywhere; no devices, /proc, /etc, /tmp or the
   host's installation. Its stdout and stderr go to a log file, opened by the CLI.
-- seccomp, stricter than QEMU's (wbjail strict): no socket of any family, no fork (threads
-  only), no setsid or setpgid, signals only to itself (no SIGIO owner either), limits,
-  priority, CPUs and memory policy only its own, no namespace; and QEMU's list (no ptrace, no
-  metadata changes).
+- seccomp, an allowlist (wbjail.strict_program) instead of QEMU's denylist: the couple dozen
+  syscalls a compile makes, every other one refused. So no socket, pipe, fork (threads only),
+  session, namespace or key; signals, SIGIO owners and limits only its own.
 - rlimits: the output's and the log's size (RLIMIT_FSIZE), address space, CPU time, open files,
   no core.
 - Its own process group, which it can't leave and can't grow beyond its threads: killed whole

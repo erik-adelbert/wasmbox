@@ -16,6 +16,9 @@
   priority or CPUs, no namespace, no setsid, setpgid or fork, no exec; each attempt is checked
   for its effect too, a signal to itself works (the control), and no process of its outlives
   the compile, a thread outliving its main thread included;
+- the seccomp allowlist itself, run in a BPF interpreter: its decision for each call checked
+  (sockets, pipes, keys, SIGIO owners, other pids, forks refused; reads, threads, signals to
+  itself allowed), whatever the kernel's Landlock scopes;
 - read_output and read_module refuse a symlink, a FIFO, an empty, truncated or oversized file;
 - the bundle: a file that doesn't match SHA256SUMS fails the compile;
 - the LSE matcher on known encodings.
@@ -25,11 +28,14 @@ out/tests/tests.cpio), and the fake, built here with Docker when it's missing (C
 the TCG job and ships it to the Pi): out/wamrc-fake/fakewamrc.
 Usage: tests/security/aot/test_wamrc.py
 """
+import errno
 import os
+import platform
 import resource
 import shutil
 import signal
 import socket
+import struct
 import subprocess
 import sys
 import tempfile
@@ -42,6 +48,7 @@ sys.dont_write_bytecode = True
 import wbaot  # noqa: E402
 import wbcli  # noqa: E402
 import wbio  # noqa: E402
+import wbjail  # noqa: E402
 
 WORK = wbcli.work_dir()
 OUT = os.path.join(WORK, "out")
@@ -58,6 +65,31 @@ def check(name, cond, detail=""):
     print(("  ok    " if cond else "  FAIL  ") + name + ("" if cond else " %s" % (detail,)))
     if not cond:
         failures.append(name)
+
+
+def bpf_run(prog, nr, args, arch=0xC00000B7):
+    """A classic-BPF interpreter for the seccomp programs wbjail builds (LD W ABS, JEQ, JGE,
+    JSET, RET): the decision for one call, as allow, kill or an errno's name."""
+    data = struct.pack("=iIQ6Q", nr, arch, 0,
+                       *[a & (2**64 - 1) for a in tuple(args) + (0,) * (6 - len(args))])
+    ins = [struct.unpack("=HBBI", prog[i:i + 8]) for i in range(0, len(prog), 8)]
+    pc = acc = 0
+    while True:
+        code, jt, jf, k = ins[pc]
+        if code == 0x20:
+            acc = struct.unpack_from("=I", data, k)[0]
+            pc += 1
+        elif code in (0x15, 0x35, 0x45):
+            hit = acc == k if code == 0x15 else acc >= k if code == 0x35 else acc & k
+            pc += 1 + (jt if hit else jf)
+        elif code == 0x06:
+            if k == 0x7fff0000:
+                return "allow"
+            if k == 0x80000000:
+                return "kill"
+            return errno.errorcode.get(k & 0xffff, str(k))
+        else:
+            raise ValueError("BPF opcode %#x" % code)
 
 
 def build_fake():
@@ -188,6 +220,40 @@ def run(scratch):
         except wbaot.CompileError as e:
             why = str(e)
         check("read_module refuses %s as the module" % label, why is not None, why)
+
+    # wamrc's allowlist itself, run in a BPF interpreter: what it decides for each call,
+    # whatever the kernel's Landlock (the Pi's doesn't scope signals).
+    if platform.machine() == "aarch64":
+        pid = 4321
+        prog = wbjail.strict_program(pid)
+        nr = dict(wbjail.STRICT_NR, socket=198, socketpair=199, pipe2=59, keyctl=219,
+                  add_key=217, inotify_init1=26, setsid=157, setpgid=154, unshare=97,
+                  setpriority=140, sched_setaffinity=122, process_madvise=440, io_setup=0)
+        cases = [("read", (), "allow"), ("exit_group", (), "allow"),
+                 ("clone", (0x3d0f00,), "allow"), ("tgkill", (pid, pid, 10), "allow"),
+                 ("kill", (pid, 15), "allow"), ("prlimit64", (0, 3, 0, 1), "allow"),
+                 ("fcntl", (3, 1030), "allow"), ("ioctl", (1, 0x5401), "allow"),
+                 ("clone", (0x11,), "EPERM"), ("clone3", (), "ENOSYS"),
+                 ("kill", (1, 15), "EPERM"), ("kill", (0, 15), "EPERM"),
+                 ("kill", (-1, 15), "EPERM"), ("kill", ((1 << 32) | pid, 15), "EPERM"),
+                 ("tgkill", (99, 99, 9), "EPERM"), ("prlimit64", (99, 3, 0, 1), "EPERM"),
+                 ("prlimit64", (0, 0, 5, 0), "EPERM"), ("fcntl", (3, 8), "EPERM"),
+                 ("fcntl", (3, 10), "EPERM"), ("fcntl", (3, 15), "EPERM"),
+                 ("fcntl", (3, 4), "EPERM"), ("fcntl", (3, 1024), "EPERM"),
+                 ("ioctl", (3, 0x8901), "ENOTTY"), ("ioctl", (3, 0x8902), "ENOTTY")] + \
+            [(c, (), "EPERM") for c in ("socket", "socketpair", "pipe2", "keyctl", "add_key",
+                                        "inotify_init1", "setsid", "setpgid", "unshare",
+                                        "setpriority", "sched_setaffinity",
+                                        "process_madvise", "io_setup")]
+        wrong = []
+        for c, args, want in cases:
+            got = bpf_run(prog, nr[c], args)
+            if got != want:
+                wrong.append("%s%r: %s" % (c, args, got))
+        check("strict filter (interpreted): %d calls decided as expected" % len(cases),
+              not wrong, wrong)
+        check("strict filter: another arch is killed",
+              bpf_run(prog, 0, (), arch=0xC000003E) == "kill")
 
     # The hostile stand-in.
     def fake(act, *lines, work=None, **kw):

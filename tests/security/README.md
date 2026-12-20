@@ -67,8 +67,11 @@ a native probe kernel:
   flat); a well-formed `.aot` passes, also after starting a thread. Its escape attempts are each
   blocked and leave no trace: TCP, UDP and Unix connects or datagrams (to sockets the test
   holds), reading or writing the user's files, creating a file anywhere, unlink, chmod, a signal
-  to another process, `setsid`, `setpgid`, fork, exec; no process of it outlives the compile.
-  A bundle that doesn't match its `SHA256SUMS` is refused.
+  to another process (`kill`, or SIGIO through a chosen owner), a change to another process's
+  limits, priority or CPUs, `setsid`, `setpgid`, fork, exec; no process of it outlives the
+  compile. Its seccomp allowlist is also run in a BPF interpreter, so its decisions are checked
+  whatever the kernel's Landlock scopes. A bundle that doesn't match its `SHA256SUMS` is
+  refused.
 - `pool/`: the guest pool (#44, ADR 0006). `test_slots.py`, on the Pi (it needs a host QEMU,
   and its cgroup checks a delegated cgroup): input headers above a slot's ceilings refused,
   a version 1 disk given the slot's limits, output, CPU and timeout limits on the pooled path,

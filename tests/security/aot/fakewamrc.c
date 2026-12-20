@@ -241,7 +241,7 @@ static void *idle(void *arg) { return arg; }
 static void *forever(void *arg)
 {
 	for (;;)
-		pause();
+		sleep(1000);
 	return arg;
 }
 
