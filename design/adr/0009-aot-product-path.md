@@ -117,7 +117,7 @@ bounds, stack and indirect-call checks.
    - The CPU is pinned along with the kernel. The kernel build refuses LSE atomics, which hang
      the Pi; every `.aot` is checked for them before it's cached.
 6. **`wamrc` runs contained.** It parses hostile wasm with LLVM and WAMR's loader. So it gets
-   the following. *Proposed, 2026-12-20,* after Erika checked the Pi: what follows needs no root.
+   the following, which needs no root (Erika decided, 2026-12-20, after checking the Pi).
    - **A jail built as QEMU's is** (#135, `unikernel/host/wbjail.py`; threat model §2 L4):
      Landlock and seccomp, no network, no Unix socket connects, no ptrace, no changes to the
      user's files' metadata. A host without Landlock fails the compile. What the jail leaves
@@ -304,7 +304,7 @@ default; *deferred* names where it waits.
 | Hashing the wasm and the `.aot` on every run (decision 11) | deferred: measured with the implementation |
 | `wamrc` reproducing the same bytes across hosts and image builds | deferred: checked when CI builds the blessed files |
 | A script taking control inside a blessed runtime (decision 11) | accepted risk: contained by the `.aot`'s checks; tests in decision 10 |
-| `wamrc`'s containment without root (decision 6) | proposed: a jail built as QEMU's, with `wamrc`'s own allowlist, rlimits, and a cgroup where one is delegated; a uid or namespace needs root on the Pi (G2 tier 2, M3) |
+| `wamrc`'s containment without root (decision 6) | decided (Erika, 2026-12-20): a jail built as QEMU's, with `wamrc`'s own allowlist, rlimits, and a cgroup where one is delegated; a uid or namespace needs root on the Pi (G2 tier 2, M3) |
 | `wamrc` in its own microVM (Alternatives) | deferred: decided with the background compile (decision 1, *Later*; option (a) in #123), when compiles run without the caller asking, or sooner if the jail proves weak |
 | Background compile; budget or cache | deferred: decision 1, *Later* (option (a) in #123) |
 | Blessed runtimes in the pool | deferred: promotion if a pattern shows |
