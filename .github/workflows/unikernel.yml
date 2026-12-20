@@ -97,6 +97,8 @@ jobs:
         run: unikernel/build-blessed.sh --modules "$WASMBOX_WORK/out/bench/modules"
       - name: Blessed list and build security tests (issue 150)
         run: PYTHONDONTWRITEBYTECODE=1 tests/security/aot/test_blessed.py
+      - name: Blessed runtimes run AOT by default, security tests (TCG, issue 151)
+        run: PYTHONDONTWRITEBYTECODE=1 tests/security/aot/test_blessed_run.py
       - name: Fetch wasmtime (pinned)
         run: |
           # shellcheck source=/dev/null
@@ -219,6 +221,11 @@ jobs:
         run: |
           chmod 755 "$WASMBOX_WORK/out/wamrc/lib/ld-linux-aarch64.so.1"
           PYTHONDONTWRITEBYTECODE=1 tests/security/aot/test_aot_cli.py --pool
+      - name: Blessed runtimes run AOT by default, security tests (KVM, issue 151)
+        if: ${{ !cancelled() }}
+        run: |
+          chmod 755 "$WASMBOX_WORK/out/wamrc/lib/ld-linux-aarch64.so.1"
+          PYTHONDONTWRITEBYTECODE=1 tests/security/aot/test_blessed_run.py
       - name: Upload KVM logs
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
