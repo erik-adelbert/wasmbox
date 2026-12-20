@@ -51,7 +51,7 @@ RUN_DIR = READ | FS_WRITE_FILE | FS_TRUNCATE | FS_MAKE_SOCK
 # seccomp (include/uapi/linux/seccomp.h, filter.h, audit.h)
 PR_SET_NO_NEW_PRIVS, PR_SET_SECCOMP, SECCOMP_MODE_FILTER = 38, 22, 2
 RET_ALLOW, RET_ERRNO, RET_KILL_PROCESS = 0x7fff0000, 0x00050000, 0x80000000
-BPF_LD_W_ABS, BPF_JEQ_K, BPF_JGE_K, BPF_JSET_K, BPF_RET_K = 0x20, 0x15, 0x35, 0x45, 0x06
+BPF_LD_W_ABS, BPF_JEQ_K, BPF_JGE_K, BPF_RET_K = 0x20, 0x15, 0x35, 0x06
 AF_UNIX = 1
 X32_BIT = 0x40000000
 # Per arch: AUDIT_ARCH, socket, and what fails with which errno. Metadata calls fail too:
@@ -65,8 +65,9 @@ ENOSYS_CALLS = ("io_uring_setup",)
 # strict (wamrc's jail, wbaot): an allowlist, aarch64 only (the bundle's arch). A compile is
 # one process making a couple dozen syscalls (strace of every module here, CPython included:
 # no thread, no socket, no new process; #147). Those, the CLI's own between the filter and the
-# exec, and harmless neighbours (readv, nanosleep, ...) are allowed; clone only with
-# CLONE_THREAD (a thread shares the group the timeout kills); kill and tgkill only on itself;
+# exec, and harmless neighbours (readv, nanosleep, ...) are allowed. No clone at all: a thread
+# that execs becomes a process without the parent-death signal; kill and tgkill only on itself;
+# madvise only with ordinary advice (no KSM merging, a side channel to QEMU's guests);
 # prlimit64 only to read its own limits; fcntl only F_DUPFD, F_GETFD, F_SETFD, F_GETFL,
 # F_DUPFD_CLOEXEC; ioctl only TCGETS (isatty). Anything else fails with EPERM (clone3 with
 # ENOSYS, so glibc falls back to clone): no socket, no signal or SIGIO owner, no acting on
@@ -84,14 +85,15 @@ STRICT_NR = {
     "tgkill": 131, "prlimit64": 261, "ioctl": 29, "fcntl": 25}
 STRICT_ALLOW = ("read", "write", "readv", "writev", "pread64", "openat", "close",
                 "close_range", "fstat", "newfstatat", "lseek", "mmap", "munmap", "mprotect",
-                "mremap", "madvise", "brk", "futex", "getcwd", "rt_sigprocmask",
+                "mremap", "brk", "futex", "getcwd", "rt_sigprocmask",
                 "rt_sigaction", "rt_sigreturn", "sigaltstack", "set_tid_address",
                 "set_robust_list", "rseq", "getrandom", "faccessat", "faccessat2", "execve",
                 "exit", "exit_group", "getpid", "gettid", "sched_yield", "clock_gettime",
                 "clock_nanosleep", "nanosleep")
 STRICT_FCNTL = (0, 1, 2, 3, 1030)  # F_DUPFD, F_GETFD, F_SETFD, F_GETFL, F_DUPFD_CLOEXEC
 TCGETS = 0x5401
-CLONE_THREAD = 0x00010000
+# MADV_NORMAL, _RANDOM, _SEQUENTIAL, _WILLNEED, _DONTNEED, _FREE
+STRICT_MADVISE = (0, 1, 2, 3, 4, 8)
 ARCHES = {
     "aarch64": (0xC00000B7, {
         "socket": 198, "connect": 203, "ptrace": 117, "process_vm_readv": 270,
@@ -239,9 +241,10 @@ def strict_program(pid):
             (BPF_LD_W_ABS, 0, 0, 0)]
     prog += [(BPF_JEQ_K, ("ret", ALLOW), None, nr[c]) for c in STRICT_ALLOW]
     prog += [(BPF_JEQ_K, ("ret", ENOSYS), None, nr["clone3"])]
-    # clone: only with CLONE_THREAD in its flags (args[0], low word).
-    prog += only(nr["clone"], [(BPF_LD_W_ABS, 0, 0, 16),
-                               (BPF_JSET_K, ("ret", ALLOW), ("ret", EPERM), CLONE_THREAD)])
+    # madvise: the advice above (args[2], an int).
+    prog += only(nr["madvise"], [(BPF_LD_W_ABS, 0, 0, 32)] +
+                 [(BPF_JEQ_K, ("ret", ALLOW), None, a) for a in STRICT_MADVISE] +
+                 [(BPF_JEQ_K, ("ret", EPERM), ("ret", EPERM), 0)])
     for c in ("kill", "tgkill"):
         prog += only(nr[c], self_only(("ret", EPERM)))
     # prlimit64: new limit NULL (args[2], 64 bits), pid 0 or its own: reads its limits only.

@@ -7,18 +7,19 @@
   loader and libraries, the same jail, rlimits and argv) fails the compile, never a fallback,
   when it hangs (wall clock), spins (CPU), exhausts memory, writes past its cap, floods its
   log (the CLI's memory stays flat), writes something not an .aot, or an .aot with an LSE
-  atomic, or swaps its output for a symlink; controls that write a well-formed .aot, one
-  after starting a thread, pass;
+  atomic, or swaps its output for a symlink; a control that writes a well-formed .aot
+  passes; one that starts a thread fails (no thread: one could exec its way out of the
+  parent-death signal);
 - the jail: no TCP connect or UDP datagram (to ports this test holds), no Unix socket connect
   or datagram (to sockets it serves), no read or write of the user's files, no new file
   anywhere (the work directory and /tmp included), no unlink, no chmod, no signal to another
   process (kill, or SIGIO through fcntl's F_SETOWN), no change to another process's limits,
   priority or CPUs, no namespace, no setsid, setpgid or fork, no exec; each attempt is checked
   for its effect too, a signal to itself works (the control), and no process of its outlives
-  the compile, a thread outliving its main thread included;
+  the compile;
 - the seccomp allowlist itself, run in a BPF interpreter: its decision for each call checked
-  (sockets, pipes, keys, SIGIO owners, other pids, forks refused; reads, threads, signals to
-  itself allowed), whatever the kernel's Landlock scopes;
+  (sockets, pipes, keys, SIGIO owners, other pids, forks, threads, KSM refused; reads and
+  signals to itself allowed), whatever the kernel's Landlock scopes;
 - read_output and read_module refuse a symlink, a FIFO, an empty, truncated or oversized file;
 - the bundle: a file that doesn't match SHA256SUMS fails the compile;
 - the LSE matcher on known encodings.
@@ -230,10 +231,11 @@ def run(scratch):
                   add_key=217, inotify_init1=26, setsid=157, setpgid=154, unshare=97,
                   setpriority=140, sched_setaffinity=122, process_madvise=440, io_setup=0)
         cases = [("read", (), "allow"), ("exit_group", (), "allow"),
-                 ("clone", (0x3d0f00,), "allow"), ("tgkill", (pid, pid, 10), "allow"),
+                 ("madvise", (0, 4096, 4), "allow"), ("tgkill", (pid, pid, 10), "allow"),
                  ("kill", (pid, 15), "allow"), ("prlimit64", (0, 3, 0, 1), "allow"),
                  ("fcntl", (3, 1030), "allow"), ("ioctl", (1, 0x5401), "allow"),
-                 ("clone", (0x11,), "EPERM"), ("clone3", (), "ENOSYS"),
+                 ("clone", (0x11,), "EPERM"), ("clone", (0x3d0f00,), "EPERM"),
+                 ("clone3", (), "ENOSYS"), ("madvise", (0, 4096, 12), "EPERM"),
                  ("kill", (1, 15), "EPERM"), ("kill", (0, 15), "EPERM"),
                  ("kill", (-1, 15), "EPERM"), ("kill", ((1 << 32) | pid, 15), "EPERM"),
                  ("tgkill", (99, 99, 9), "EPERM"), ("prlimit64", (99, 3, 0, 1), "EPERM"),
@@ -282,8 +284,8 @@ def run(scratch):
     data, err, secs, _ = fake("plain")
     check("control: a stand-in writing a well-formed .aot passes", data is not None, err)
     data, err, secs, _ = fake("thread")
-    check("control: threads work in the jail (the stand-in starts one, then passes)",
-          data is not None, err)
+    check("thread: no thread (one could exec out of the parent-death signal); the compile fails",
+          err is not None and "no thread" in err and not leftover(), (err, leftover()))
     data, err, secs, _ = fake("hang", timeout=3)
     check("hang: fails on the wall clock (%.1f s), the process killed" % secs,
           err is not None and "timed out" in err and secs < 30 and not leftover(),
@@ -316,9 +318,6 @@ def run(scratch):
           err is not None and "passed" in err and logsize <= 32 << 20 and
           logsize > 16 << 20 and peak < base + (16 << 10) and len(err) < 8000,
           (err and err[:200], peak, base))
-    data, err, secs, _ = fake("orphanthread", timeout=3)
-    check("orphanthread: a thread outliving the main one is killed at the timeout",
-          err is not None and "timed out" in err and not leftover(), (err, leftover()))
     data, err, secs, work = fake("big", out_max=4 << 20)
     size = os.path.getsize(os.path.join(work, "module.aot"))
     check("big: fails at the output cap, the file no larger (%d bytes)" % size,

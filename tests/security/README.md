@@ -64,7 +64,7 @@ a native probe kernel:
   module took over (`fakewamrc.c`, run exactly as `wamrc` is) fails the compile when it hangs,
   spins, exhausts memory, writes past its cap, writes something not an `.aot`, an `.aot` with an
   LSE atomic, or a symlink in place of its output, or floods its log (the CLI's memory stays
-  flat); a well-formed `.aot` passes, also after starting a thread. Its escape attempts are each
+  flat); a well-formed `.aot` passes, and one written after starting a thread fails (no thread). Its escape attempts are each
   blocked and leave no trace: TCP, UDP and Unix connects or datagrams (to sockets the test
   holds), reading or writing the user's files, creating a file anywhere, unlink, chmod, a signal
   to another process (`kill`, or SIGIO through a chosen owner), a change to another process's

@@ -12,11 +12,11 @@ loader, its libraries and wamrc, checked against SHA256SUMS before each compile.
   no temporary file). No right to create a file anywhere; no devices, /proc, /etc, /tmp or the
   host's installation. Its stdout and stderr go to a log file, opened by the CLI.
 - seccomp, an allowlist (wbjail.strict_program) instead of QEMU's denylist: the couple dozen
-  syscalls a compile makes, every other one refused. So no socket, pipe, fork (threads only),
+  syscalls a compile makes, every other one refused. So no socket, pipe, fork, thread,
   session, namespace or key; signals, SIGIO owners and limits only its own.
 - rlimits: the output's and the log's size (RLIMIT_FSIZE), address space, CPU time, open files,
   no core.
-- Its own process group, which it can't leave and can't grow beyond its threads: killed whole
+- Its own process group, which it can't leave and can't grow: killed whole
   past the wall-clock timeout, and after every compile, before the child is reaped (its pid
   can't be reused yet). It also dies if the CLI does (PR_SET_PDEATHSIG).
 - Where the caller has a delegated cgroup, the child joins it first (cgroup_procs).

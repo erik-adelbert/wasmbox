@@ -10,8 +10,8 @@
  *   oom      allocates and touches memory without end (RLIMIT_AS)
  *   big      writes its output past the size cap (RLIMIT_FSIZE)
  *   flood    writes to stdout without end (the log's cap; the CLI keeps a tail)
- *   thread   starts a thread, then writes a well-formed .aot (threads work)
- *   orphanthread  exits its main thread while another thread runs on
+ *   thread   starts a thread, then writes a well-formed .aot (refused: no
+ *            thread, so none can exec its way out of the parent-death signal)
  *   plain    writes a well-formed .aot (the control)
  *   notaot   writes an output that isn't an .aot
  *   lse      writes an .aot whose code holds an LSE atomic
@@ -41,7 +41,6 @@
 #include <sys/resource.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
-#include <sys/syscall.h>
 #include <sys/un.h>
 #include <unistd.h>
 
@@ -238,13 +237,6 @@ static int write_aot(const char *out, uint32_t word)
 
 static void *idle(void *arg) { return arg; }
 
-static void *forever(void *arg)
-{
-	for (;;)
-		sleep(1000);
-	return arg;
-}
-
 int main(int argc, char *argv[])
 {
 	const char *out = NULL, *mod = argc > 1 ? argv[argc - 1] : NULL;
@@ -305,14 +297,6 @@ int main(int argc, char *argv[])
 			return 9;
 		}
 		return write_aot(out, 0xd65f03c0);
-	}
-	if (!strcmp(act, "orphanthread")) {
-		pthread_t t;
-
-		/* The main thread exits; the other runs on. */
-		if (pthread_create(&t, NULL, forever, NULL))
-			return 9;
-		syscall(SYS_exit, 0);
 	}
 	if (!strcmp(act, "notaot"))
 		return write_out(out, "#!/bin/sh\n", 10);
