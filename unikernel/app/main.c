@@ -29,6 +29,7 @@
 #include "wasm_export.h"
 
 #include "uk_grants.h"
+#include "uk_mem.h"
 #include "uk_runio.h"
 
 #define WASM_STACK (64 * 1024)
@@ -433,7 +434,13 @@ int main(int argc, char *argv[])
 		goto out_buf;
 	}
 #endif
+#ifdef WASMBOX_AOT
+	wasmbox_load_begin(); /* sealed exec: the one grant, inside the load */
 	module = wasm_runtime_load(buf, size, err, sizeof(err));
+	wasmbox_load_end();
+#else
+	module = wasm_runtime_load(buf, size, err, sizeof(err));
+#endif
 	if (!module) {
 		fprintf(stderr, "%s: load: %s\n", pfx, err);
 		runio_status(RUNIO_KIND_REFUSED, 0);

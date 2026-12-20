@@ -20,8 +20,18 @@
  * os_mprotect() may make a mapping read-execute, never writable and
  * executable at once (W^X, ADR 0003): WAMR's patched AOT loader maps code RW,
  * relocates it, then asks for RX and fails the load if it can't have it.
+ *
+ * Sealed exec (ADR 0009 decision 8), in the aot kernel: execute is granted
+ * once per guest, only while main.c loads the module, and only to a range
+ * wholly inside one mapping os_mmap() made during that load. The range is
+ * then sealed until the guest exits: os_mprotect() over it, os_munmap() of
+ * it (WAMR's unload included; the guest exits next) and os_mmap() with
+ * MAP_FIXED over it are refused. Hygiene against WAMR bugs that don't hijack
+ * control flow, not a defense against code reuse, which can reach mmap() and
+ * mprotect() directly.
  */
 #include <stddef.h> /* before WAMR's headers: musl then defines offsetof first */
+#include <stdint.h>
 #include <string.h>
 #include <sys/mman.h>
 #include <sys/sysinfo.h>
@@ -60,6 +70,68 @@ static int leaves_reserve(size_t len)
 	       len <= free - WASMBOX_HEAP_RESERVE;
 }
 
+#ifdef WASMBOX_AOT
+#define LOAD_MAPS 64 /* a load needs a handful; more fails the load */
+
+static struct {
+	int loading, granted, nmaps;
+	uintptr_t maps[LOAD_MAPS][2]; /* [start, end) made during the load */
+	uintptr_t seal[2];	      /* [start, end), empty until the grant */
+} sx;
+
+void wasmbox_load_begin(void)
+{
+	sx.loading = 1;
+	sx.nmaps = 0;
+}
+
+void wasmbox_load_end(void)
+{
+	sx.loading = 0;
+	sx.nmaps = 0;
+}
+
+static int overlaps(uintptr_t a, size_t len, const uintptr_t r[2])
+{
+	return a < r[1] && r[0] < a + len;
+}
+
+static int sealed(const void *addr, size_t len)
+{
+	return overlaps((uintptr_t)addr, len, sx.seal);
+}
+
+#ifndef WASMBOX_TEST_DENY_EXEC /* aotdeny grants nothing */
+/* A mapping os_mmap() made during the load, holding all of [a, a + len)? */
+static int in_load_map(uintptr_t a, size_t len)
+{
+	int i;
+
+	for (i = 0; i < sx.nmaps; i++)
+		if (a >= sx.maps[i][0] && a + len <= sx.maps[i][1])
+			return 1;
+	return 0;
+}
+#endif
+
+/* An unmapped range is no longer a load mapping, nor any part of one. */
+static void forget(uintptr_t a, size_t len)
+{
+	int i = 0;
+
+	while (i < sx.nmaps)
+		if (overlaps(a, len, sx.maps[i])) {
+			sx.nmaps--;
+			sx.maps[i][0] = sx.maps[sx.nmaps][0];
+			sx.maps[i][1] = sx.maps[sx.nmaps][1];
+		} else {
+			i++;
+		}
+}
+#else
+#define sealed(addr, len) 0
+#endif
+
 static size_t page_round(size_t size)
 {
 	size_t page = (size_t)getpagesize();
@@ -85,17 +157,39 @@ void *os_mmap(void *hint, size_t size, int prot, int flags, os_file_handle file)
 	if (!len || (prot & MMAP_PROT_EXEC) ||
 	    file != os_get_invalid_handle() || !leaves_reserve(len))
 		return NULL;
-	if (flags & MMAP_MAP_FIXED)
+	if (flags & MMAP_MAP_FIXED) {
+		if (sealed(hint, len))
+			return NULL;
 		mflags |= MAP_FIXED;
+	}
+#ifdef WASMBOX_AOT
+	if (sx.loading && sx.nmaps == LOAD_MAPS)
+		return NULL;
+#endif
 	addr = mmap(hint, len, map_prot(prot), mflags, -1, 0);
-	return addr == MAP_FAILED ? NULL : addr;
+	if (addr == MAP_FAILED)
+		return NULL;
+#ifdef WASMBOX_AOT
+	forget((uintptr_t)addr, len); /* MAP_FIXED may replace one */
+	if (sx.loading) {
+		sx.maps[sx.nmaps][0] = (uintptr_t)addr;
+		sx.maps[sx.nmaps][1] = (uintptr_t)addr + len;
+		sx.nmaps++;
+	}
+#endif
+	return addr;
 }
 
 void os_munmap(void *addr, size_t size)
 {
 	size_t len = page_round(size);
 
-	if (addr && len && munmap(addr, len))
+	if (!addr || !len || sealed(addr, len))
+		return; /* sealed code stays mapped until the guest exits */
+#ifdef WASMBOX_AOT
+	forget((uintptr_t)addr, len);
+#endif
+	if (munmap(addr, len))
 		os_printf("os_munmap(%p, %zu) failed\n", addr, len);
 }
 
@@ -109,11 +203,20 @@ int os_mprotect(void *addr, size_t size, int prot)
 	 */
 	if (!addr || !size)
 		return (prot & MMAP_PROT_EXEC) ? -1 : 0;
-	if (!len)
+	if (!len || sealed(addr, len))
 		return -1;
 #if defined(WASMBOX_AOT) && !defined(WASMBOX_TEST_DENY_EXEC)
-	if ((prot & MMAP_PROT_EXEC) && (prot & MMAP_PROT_WRITE))
-		return -1;
+	if (prot & MMAP_PROT_EXEC) {
+		uintptr_t a = (uintptr_t)addr;
+
+		if ((prot & MMAP_PROT_WRITE) || !sx.loading || sx.granted ||
+		    !in_load_map(a, len))
+			return -1;
+		/* Sealed before the call: a failed grant is still the one. */
+		sx.granted = 1;
+		sx.seal[0] = a;
+		sx.seal[1] = a + len;
+	}
 #else /* the interpreter; aotdeny: shows a refusal fails the load */
 	if (prot & MMAP_PROT_EXEC)
 		return -1;
