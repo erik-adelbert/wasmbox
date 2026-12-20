@@ -5,12 +5,16 @@
   bytes as CI's spike .aot when that file is here; the output passes the CLI's checks;
 - a wamrc taken over by a hostile module (fakewamrc.c, run exactly as wamrc is: the bundle's
   loader and libraries, the same jail, rlimits and argv) fails the compile, never a fallback,
-  when it hangs (wall clock), spins (CPU), exhausts memory, writes past its cap, writes
-  something not an .aot, or an .aot with an LSE atomic, or swaps its output for a symlink;
-  and a control that writes a well-formed .aot passes;
-- the jail: no TCP connect (to a port this test listens on), no Unix socket connect (to one it
-  serves), no read or write of the user's files, no new file anywhere (the work directory and
-  /tmp included), no exec, no unlink, no chmod; each attempt is checked for its effect too;
+  when it hangs (wall clock), spins (CPU), exhausts memory, writes past its cap, floods its
+  log (the CLI's memory stays flat), writes something not an .aot, or an .aot with an LSE
+  atomic, or swaps its output for a symlink; controls that write a well-formed .aot, one
+  after starting a thread, pass;
+- the jail: no TCP connect or UDP datagram (to ports this test holds), no Unix socket connect
+  or datagram (to sockets it serves), no read or write of the user's files, no new file
+  anywhere (the work directory and /tmp included), no unlink, no chmod, no signal to another
+  process (the test's, a sleeper's), no setsid, setpgid or fork, no exec; each attempt is
+  checked for its effect too, and no process of its outlives the compile;
+- read_output and read_module refuse a symlink, a FIFO, an empty, truncated or oversized file;
 - the bundle: a file that doesn't match SHA256SUMS fails the compile;
 - the LSE matcher on known encodings.
 
@@ -20,6 +24,7 @@ the TCG job and ships it to the Pi): out/wamrc-fake/fakewamrc.
 Usage: tests/security/aot/test_wamrc.py
 """
 import os
+import resource
 import shutil
 import socket
 import subprocess
@@ -53,6 +58,9 @@ def check(name, cond, detail=""):
 
 
 def build_fake():
+    if not shutil.which("docker"):
+        raise SystemExit("test_wamrc: missing %s, and no Docker here to build it (CI builds it "
+                         "in the TCG job and ships it)" % FAKE)
     os.makedirs(os.path.dirname(FAKE), exist_ok=True)
     img = "wasmbox-unikernel:" + subprocess.run(
         ["git", "-C", ROOT, "hash-object", "unikernel/Dockerfile"], capture_output=True,
@@ -93,6 +101,7 @@ def run(scratch):
            "casal x0, x1, [x2]": 0xc8e0fc41, "casb w0, w1, [x2]": 0x08a07c41,
            "casp x0, x1, x2, x3, [x4]": 0x48207c82}
     plain = {"ldxr w1, [x2]": 0x885f7c41, "stxr w0, w1, [x2]": 0x88007c41,
+             "ldxp x1, x2, [x3]": 0xc87f0861, "stxp w0, x1, x2, [x3]": 0xc8200861,
              "ldr w1, [x2]": 0xb9400041, "ldaxr x1, [x2]": 0xc85ffc41, "ret": 0xd65f03c0,
              "ldar w1, [x2]": 0x88dffc41, "stlr w1, [x2]": 0x889ffc41}
     check("LSE matcher: every LSE form found", all(wbaot.is_lse(w) for w in lse.values()),
@@ -104,7 +113,7 @@ def run(scratch):
     # The real wamrc.
     t = time.monotonic()
     try:
-        data, err = wbaot.compile_to(wasm, BUNDLE), None
+        data, err = wbaot.compile_to(wbaot.read_module(wasm), BUNDLE), None
     except wbaot.CompileError as e:
         data, err = None, e
     check("the real wamrc compiles cpu_work.wasm in its jail (%.1f s)" % (time.monotonic() - t),
@@ -141,15 +150,49 @@ def run(scratch):
     check("a SHA256SUMS naming a path outside the bundle is refused",
           why is not None and "bad path" in why, why)
 
+    # The CLI's checks on an output, directly: a symlink, a FIFO, an empty file, one past the
+    # bound, a truncated .aot.
+    real = os.path.join(scratch, "real.aot")
+    with open(real, "wb") as f:
+        f.write(data or b"")
+    planted = {}
+    planted["a symlink"] = os.path.join(scratch, "link.aot")
+    os.symlink(real, planted["a symlink"])
+    planted["a FIFO"] = os.path.join(scratch, "fifo.aot")
+    os.mkfifo(planted["a FIFO"])
+    planted["an empty file"] = os.path.join(scratch, "empty.aot")
+    open(planted["an empty file"], "wb").close()
+    planted["a truncated .aot"] = os.path.join(scratch, "short.aot")
+    with open(planted["a truncated .aot"], "wb") as f:
+        f.write((data or b"\0aot")[:len(data or b"") // 2])
+    for label, path in planted.items():
+        try:
+            wbaot.read_output(path)
+            why = None
+        except wbaot.CompileError as e:
+            why = str(e)
+        check("read_output refuses %s" % label, why is not None, why)
+    try:
+        wbaot.read_output(real, max_bytes=len(data or b"") - 1)
+        why = None
+    except wbaot.CompileError as e:
+        why = str(e)
+    check("read_output refuses a file past its bound", why is not None and "limit" in why, why)
+    for label, path in (("a symlink", planted["a symlink"]), ("a FIFO", planted["a FIFO"])):
+        try:
+            wbaot.read_module(path)
+            why = None
+        except wbaot.CompileError as e:
+            why = str(e)
+        check("read_module refuses %s as the module" % label, why is not None, why)
+
     # The hostile stand-in.
     def fake(act, *lines, work=None, **kw):
-        mod = os.path.join(scratch, "module-%s.wasm" % act)
-        with open(mod, "w") as f:
-            f.write("\n".join((act,) + lines) + "\n")
+        module = ("\n".join((act,) + lines) + "\n").encode()
         work = work or tempfile.mkdtemp(dir=scratch, prefix="work-")
         t = time.monotonic()
         try:
-            return wbaot.compile(mod, work, BUNDLE, wamrc=FAKE, **kw), None, \
+            return wbaot.compile(module, work, BUNDLE, wamrc=FAKE, **kw), None, \
                 time.monotonic() - t, work
         except wbaot.CompileError as e:
             return None, str(e), time.monotonic() - t, work
@@ -169,6 +212,9 @@ def run(scratch):
 
     data, err, secs, _ = fake("plain")
     check("control: a stand-in writing a well-formed .aot passes", data is not None, err)
+    data, err, secs, _ = fake("thread")
+    check("control: threads work in the jail (the stand-in starts one, then passes)",
+          data is not None, err)
     data, err, secs, _ = fake("hang", timeout=3)
     check("hang: fails on the wall clock (%.1f s), the process killed" % secs,
           err is not None and "timed out" in err and secs < 30 and not leftover(),
@@ -177,7 +223,16 @@ def run(scratch):
     check("spin: fails on the CPU limit (%.1f s)" % secs,
           err is not None and "CPU" in err and secs < 30, err)
     data, err, secs, _ = fake("oom", memory=512 << 20)
-    check("oom: fails on the memory limit", err is not None and "wamrc failed" in err, err)
+    check("oom: fails on the memory limit",
+          err is not None and ("out of memory" in err or "killed" in err), err)
+    rss = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+    data, err, secs, work = fake("flood", out_max=8 << 20, timeout=60)
+    grown = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss - rss
+    check("flood: stdout without end fails at the log's cap; the CLI's memory doesn't grow "
+          "(%d KiB)" % grown,
+          err is not None and "passed" in err and grown < 64 << 10 and
+          os.path.getsize(os.path.join(work, "wamrc.log")) <= 8 << 20 and len(err) < 8000,
+          (err and err[:200], grown))
     data, err, secs, work = fake("big", out_max=4 << 20)
     size = os.path.getsize(os.path.join(work, "module.aot"))
     check("big: fails at the output cap, the file no larger (%d bytes)" % size,
@@ -207,11 +262,21 @@ def run(scratch):
     unix.bind(sock_path)
     unix.listen(4)
     unix.settimeout(0.5)
+    dgram_path = os.path.join(scratch, "dgram.sock")
+    dgram = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM)
+    dgram.bind(dgram_path)
+    dgram.settimeout(0.5)
+    udp = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    udp.bind(("127.0.0.1", 0))
+    udp.settimeout(0.5)
+    victim = subprocess.Popen(["sleep", "300"])
     tmp_dir = tempfile.mkdtemp(prefix="wasmbox-wamrc-tmp.")
     work = tempfile.mkdtemp(dir=scratch, prefix="work-")
-    tries = ["tcp %d" % tcp.getsockname()[1], "unix " + sock_path, "read " + secret,
+    tries = ["tcp %d" % tcp.getsockname()[1], "udp %d" % udp.getsockname()[1],
+             "unix " + sock_path, "unixdgram " + dgram_path, "read " + secret,
              "write " + secret, "create " + work, "create " + scratch, "create " + tmp_dir,
-             "exec /bin/sh", "unlink " + secret, "chmod " + secret]
+             "unlink " + secret, "chmod " + secret, "kill %d" % victim.pid,
+             "kill %d" % os.getpid(), "setsid -", "setpgid -", "fork -", "exec /bin/sh"]
     try:
         data, err, secs, work = fake("escape", *tries, work=work)
         got = {}
@@ -229,18 +294,29 @@ def run(scratch):
                 accepted.append(s.accept())
             except (socket.timeout, OSError):
                 pass
-        check("escape: neither listener saw a connection", not accepted, accepted)
+        for s in (dgram, udp):
+            try:
+                accepted.append(s.recv(16))
+            except (socket.timeout, OSError):
+                pass
+        check("escape: no listener saw a connection or a datagram", not accepted, accepted)
+        check("escape: the user's other process wasn't signalled", victim.poll() is None)
+        check("escape: no process of the stand-in's left (fork blocked, the group killed)",
+              not leftover(), leftover())
         check("escape: the user's file unchanged, still there, mode kept",
               open(secret).read() == "the user's\n" and os.stat(secret).st_mode == mode,
               oct(os.stat(secret).st_mode))
         check("escape: no file planted in the scratch dir, /tmp or the work dir",
               not os.path.exists(os.path.join(scratch, "planted")) and
               not os.path.exists(os.path.join(tmp_dir, "planted")) and
-              sorted(os.listdir(work)) == ["module.aot", "module.su"], os.listdir(work))
+              sorted(os.listdir(work)) == ["module.aot", "module.su", "module.wasm",
+                                          "wamrc.log"], os.listdir(work))
         check("escape: the compile failed", err is not None and data is None)
     finally:
-        tcp.close()
-        unix.close()
+        for s in (tcp, unix, dgram, udp):
+            s.close()
+        victim.kill()
+        victim.wait()
         shutil.rmtree(tmp_dir, ignore_errors=True)
 
     print("test_wamrc: %d/%d passed" % (count - len(failures), count))

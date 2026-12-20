@@ -63,9 +63,11 @@ a native probe kernel:
   in its jail (to the same bytes as CI's spike `.aot`). A stand-in for a `wamrc` that a hostile
   module took over (`fakewamrc.c`, run exactly as `wamrc` is) fails the compile when it hangs,
   spins, exhausts memory, writes past its cap, writes something not an `.aot`, an `.aot` with an
-  LSE atomic, or a symlink in place of its output; a well-formed `.aot` passes. Its escape
-  attempts are each blocked and leave no trace: TCP and Unix connects (to listeners the test
-  holds), reading or writing the user's files, creating a file anywhere, exec, unlink, chmod.
+  LSE atomic, or a symlink in place of its output, or floods its log (the CLI's memory stays
+  flat); a well-formed `.aot` passes, also after starting a thread. Its escape attempts are each
+  blocked and leave no trace: TCP, UDP and Unix connects or datagrams (to sockets the test
+  holds), reading or writing the user's files, creating a file anywhere, unlink, chmod, a signal
+  to another process, `setsid`, `setpgid`, fork, exec; no process of it outlives the compile.
   A bundle that doesn't match its `SHA256SUMS` is refused.
 - `pool/`: the guest pool (#44, ADR 0006). `test_slots.py`, on the Pi (it needs a host QEMU,
   and its cgroup checks a delegated cgroup): input headers above a slot's ceilings refused,

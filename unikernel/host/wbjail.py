@@ -51,7 +51,7 @@ RUN_DIR = READ | FS_WRITE_FILE | FS_TRUNCATE | FS_MAKE_SOCK
 # seccomp (include/uapi/linux/seccomp.h, filter.h, audit.h)
 PR_SET_NO_NEW_PRIVS, PR_SET_SECCOMP, SECCOMP_MODE_FILTER = 38, 22, 2
 RET_ALLOW, RET_ERRNO, RET_KILL_PROCESS = 0x7fff0000, 0x00050000, 0x80000000
-BPF_LD_W_ABS, BPF_JEQ_K, BPF_JGE_K, BPF_RET_K = 0x20, 0x15, 0x35, 0x06
+BPF_LD_W_ABS, BPF_JEQ_K, BPF_JGE_K, BPF_JSET_K, BPF_RET_K = 0x20, 0x15, 0x35, 0x45, 0x06
 AF_UNIX = 1
 X32_BIT = 0x40000000
 # Per arch: AUDIT_ARCH, socket, and what fails with which errno. Metadata calls fail too:
@@ -62,20 +62,34 @@ EPERM_CALLS = ("ptrace", "process_vm_readv", "process_vm_writev", "chmod", "fchm
                "lsetxattr", "fsetxattr", "removexattr", "lremovexattr", "fremovexattr", "utime",
                "utimes", "futimesat", "utimensat", "truncate")
 ENOSYS_CALLS = ("io_uring_setup",)
+# strict (wamrc's jail, wbaot): a compile needs no new process, session or socket, and signals
+# only itself (strace of a compile, #147). So: socket() fails for every family; setsid and
+# setpgid fail, so nothing leaves the process group the timeout kills; clone fails without
+# CLONE_THREAD (no fork; threads still work) and clone3 with ENOSYS (glibc then uses clone);
+# kill and tgkill work only on the process itself; the other ways to signal fail.
+STRICT_EPERM_CALLS = ("setsid", "setpgid", "fork", "vfork", "tkill", "rt_sigqueueinfo",
+                      "rt_tgsigqueueinfo", "pidfd_send_signal", "pidfd_open")
+STRICT_ENOSYS_CALLS = ("clone3",)
+CLONE_THREAD = 0x00010000
 ARCHES = {
     "aarch64": (0xC00000B7, {
         "socket": 198, "connect": 203, "ptrace": 117, "process_vm_readv": 270,
         "process_vm_writev": 271, "io_uring_setup": 425, "fchmod": 52, "fchmodat": 53,
         "fchmodat2": 452, "fchownat": 54, "fchown": 55, "setxattr": 5, "lsetxattr": 6,
         "fsetxattr": 7, "removexattr": 14, "lremovexattr": 15, "fremovexattr": 16,
-        "utimensat": 88, "truncate": 45}),
+        "utimensat": 88, "truncate": 45, "setsid": 157, "setpgid": 154, "clone": 220,
+        "clone3": 435, "kill": 129, "tkill": 130, "tgkill": 131, "rt_sigqueueinfo": 138,
+        "rt_tgsigqueueinfo": 240, "pidfd_send_signal": 424, "pidfd_open": 434}),
     "x86_64": (0xC000003E, {
         "socket": 41, "connect": 42, "ptrace": 101, "process_vm_readv": 310,
         "process_vm_writev": 311, "io_uring_setup": 425, "chmod": 90, "fchmod": 91,
         "fchmodat": 268, "fchmodat2": 452, "chown": 92, "fchown": 93, "lchown": 94,
         "fchownat": 260, "setxattr": 188, "lsetxattr": 189, "fsetxattr": 190,
         "removexattr": 197, "lremovexattr": 198, "fremovexattr": 199, "utime": 132,
-        "utimes": 235, "futimesat": 261, "utimensat": 280, "truncate": 76}),
+        "utimes": 235, "futimesat": 261, "utimensat": 280, "truncate": 76, "setsid": 112,
+        "setpgid": 109, "clone": 56, "clone3": 435, "fork": 57, "vfork": 58, "kill": 62,
+        "tkill": 200, "tgkill": 234, "rt_sigqueueinfo": 129, "rt_tgsigqueueinfo": 297,
+        "pidfd_send_signal": 424, "pidfd_open": 434}),
 }
 
 _libc = ctypes.CDLL(None, use_errno=True)
@@ -142,10 +156,10 @@ def _bpf(code, jt, jf, k):
     return struct.pack("=HBBI", code, jt, jf, k)
 
 
-def seccomp_program(machine=None):
+def seccomp_program(machine=None, strict_pid=None):
     """The BPF program: a foreign syscall ABI (and x32) is killed; the calls above fail with
     their errno; socket() fails unless AF_UNIX; everything else is allowed (QEMU's own filter
-    comes after)."""
+    comes after). strict_pid (the process's own pid): wamrc's stricter program, above."""
     m = machine or platform.machine()
     if m not in ARCHES:
         raise Unsupported("no seccomp filter for %s" % m)
@@ -156,6 +170,11 @@ def seccomp_program(machine=None):
     calls = [(nr[c], EACCES) for c in EACCES_CALLS] + \
         [(nr[c], EPERM) for c in EPERM_CALLS if c in nr] + \
         [(nr[c], ENOSYS) for c in ENOSYS_CALLS]
+    if strict_pid is not None:
+        if not 0 < strict_pid < X32_BIT:
+            raise ValueError("strict_pid")
+        calls += [(nr[c], EPERM) for c in STRICT_EPERM_CALLS if c in nr] + \
+            [(nr[c], ENOSYS) for c in STRICT_ENOSYS_CALLS] + [(nr["socket"], EACCES)]
     # Instructions as (code, jt, jf, k), where a jump target is ("ret", i) or ("at", label).
     prog = [(BPF_LD_W_ABS, 0, 0, 4),
             (BPF_JEQ_K, None, ("ret", KILL), audit),
@@ -163,6 +182,18 @@ def seccomp_program(machine=None):
             (BPF_JGE_K, ("ret", KILL), None, X32_BIT)]
     for n, r in calls:
         prog.append((BPF_JEQ_K, ("ret", r), None, n))
+    if strict_pid is not None:
+        # clone: allowed only with CLONE_THREAD in its flags (args[0]).
+        prog += [(BPF_JEQ_K, None, 2, nr["clone"]),
+                 (BPF_LD_W_ABS, 0, 0, 16),
+                 (BPF_JSET_K, ("ret", ALLOW), ("ret", EPERM), CLONE_THREAD)]
+        # kill, tgkill: allowed only when args[0] is the process itself (64 bits).
+        for c in ("kill", "tgkill"):
+            prog += [(BPF_JEQ_K, None, 4, nr[c]),
+                     (BPF_LD_W_ABS, 0, 0, 20),  # args[0], high word
+                     (BPF_JEQ_K, None, ("ret", EPERM), 0),
+                     (BPF_LD_W_ABS, 0, 0, 16),  # args[0], low word
+                     (BPF_JEQ_K, ("ret", ALLOW), ("ret", EPERM), strict_pid)]
     prog += [(BPF_JEQ_K, None, ("ret", ALLOW), nr["socket"]),
              (BPF_LD_W_ABS, 0, 0, 16),  # args[0], low word (little-endian)
              (BPF_JEQ_K, ("ret", ALLOW), ("ret", EACCES), AF_UNIX)]
@@ -189,12 +220,17 @@ class Jail:
     then allows only what `extra` lists, (path, access) pairs (wamrc's jail, wbaot)."""
 
     def __init__(self, files_ro=(), run_dir=None, devices=("/dev/kvm",), seccomp=True,
-                 system=True, extra=()):
-        """seccomp=False: Landlock alone, for tests of that layer (never in the product)."""
+                 system=True, extra=(), strict=False):
+        """seccomp=False: Landlock alone, for tests of that layer (never in the product).
+        strict: the seccomp program for wamrc (seccomp_program's strict_pid), built in the
+        child, which alone knows its pid."""
         self.rules = Ruleset()
         self.system = system
+        self.strict = strict and seccomp
         try:
-            self.prog = ctypes.create_string_buffer(seccomp_program()) if seccomp else None
+            seccomp_program(strict_pid=1 if self.strict else None)  # the arch is known here
+            self.prog = ctypes.create_string_buffer(seccomp_program()) \
+                if seccomp and not self.strict else None
             if system:
                 for d in ("/usr", "/lib", "/lib64", "/bin", "/sbin"):
                     self.rules.allow_if_exists(d, READ_EXEC)
@@ -215,9 +251,7 @@ class Jail:
             self.rules.close()
             raise
         if self.prog is not None:
-            n = len(self.prog.raw) // 8
-            self.fprog = ctypes.create_string_buffer(
-                struct.pack("=HxxxxxxQ", n, ctypes.addressof(self.prog)), 16)
+            self._program(self.prog)
         self.fd = self.rules.fd
         self.prctl = _libc.prctl
         self.restrict = _libc.syscall
@@ -233,9 +267,21 @@ class Jail:
             os._exit(126)
         if self.restrict(SYS_RESTRICT_SELF, ctypes.c_int(self.fd), ctypes.c_uint32(0)) != 0:
             os._exit(126)
+        if self.strict:
+            try:
+                self._program(ctypes.create_string_buffer(
+                    seccomp_program(strict_pid=os.getpid())))
+            except BaseException:
+                os._exit(126)
         if self.prog is not None and \
                 self.prctl(PR_SET_SECCOMP, SECCOMP_MODE_FILTER, self.fprog, 0, 0) != 0:
             os._exit(126)
+
+    def _program(self, prog):
+        self.prog = prog
+        n = len(prog.raw) // 8
+        self.fprog = ctypes.create_string_buffer(
+            struct.pack("=HxxxxxxQ", n, ctypes.addressof(prog)), 16)
 
     def close(self):
         self.rules.close()
