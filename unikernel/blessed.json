@@ -1,0 +1,32 @@
+{
+  "comment": "ADR 0009 decision 11: the blessed runtimes. A wasm given to `wasmbox run` that is, byte for byte, one of these runs its pinned .aot (#151). Each .aot is built in CI by unikernel/build-blessed.sh with the wamrc bundle below and wbaot's flags, and refused unless it has exactly the sha256 pinned here and no LSE atomic. A protected path: adding or changing a runtime takes Erika's signature.",
+  "version": 1,
+  "wamrc": {
+    "bundle_sha256sums": "6f88279f059892fbe5e1f9645874aa9ace72db00f968666b4e5561adb6ebb277",
+    "flags": ["--target=aarch64v8", "--cpu=cortex-a72", "--bounds-checks=1", "--stack-bounds-checks=1", "--disable-simd"]
+  },
+  "runtimes": [
+    {
+      "name": "quickjs",
+      "version": "quickjs-ng 0.18.0",
+      "url": "https://github.com/quickjs-ng/quickjs/releases/download/v0.18.0/qjs-wasi.wasm",
+      "url_sha256": "2c218412cb8b17e46ee91bea7556ec38f5b9b6bd6312fddd3ceeed14aa71eaaa",
+      "member": null,
+      "wasm_sha256": "2c218412cb8b17e46ee91bea7556ec38f5b9b6bd6312fddd3ceeed14aa71eaaa",
+      "wasm_size": 1571399,
+      "aot_sha256": "9978cb9511806667b7f999f5575b446f014bf98bd10cccd65b7af9b1c9d6d657",
+      "aot_size": 2766032
+    },
+    {
+      "name": "cpython",
+      "version": "CPython 3.15.3, WASI SDK 33 (brettcannon/cpython-wasi-build)",
+      "url": "https://github.com/brettcannon/cpython-wasi-build/releases/download/v3.15.3/python-3.15.3-wasi_sdk-33.zip",
+      "url_sha256": "5c16423350e8ea3fc91d197ba17a3bff79e3ff17e4378c8e47f8f69be277ae09",
+      "member": "python.wasm",
+      "wasm_sha256": "2b7e7e868a882c0ab926ff1c08ac0928c1185764267a56076588e6bdbac7c091",
+      "wasm_size": 32520953,
+      "aot_sha256": "8f283d985d99422e2377e305c9b3bf6fb95ff3fd9123adf03e8eb813e708cc18",
+      "aot_size": 16213904
+    }
+  ]
+}

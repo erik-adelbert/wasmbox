@@ -239,10 +239,12 @@ bounds, stack and indirect-call checks.
      than read from a writable file at run time. Each entry names a runtime and pins:
      - its wasm, by URL and sha256 (as `bench/fetch-modules.sh` pins CPython and QuickJS);
      - its `.aot`, by sha256, and the `wamrc` build and flags that produce it (decision 5).
-   - **The `.aot` is built in CI** (Erika), with the pinned `wamrc` image, and the build refuses
-     one whose sha256 differs from the list. `wamrc` was deterministic in #121 (3 compiles, one
-     host, one image), so the same image, by digest, should reproduce the pinned file. That
-     it does across hosts, or across an amd64 and an arm64 build of the image, isn't shown yet.
+   - **The `.aot` is built in CI** (Erika), with the pinned `wamrc` bundle, and the build refuses
+     one whose sha256 differs from the list. The list pins the bundle by its `SHA256SUMS`
+     (`wamrc` and every library it loads, checked file by file before each compile), not by
+     the image's digest (amended, Erika, 2026-12-20, #150): the image id doesn't reproduce
+     across builds (its layers carry build times), the bundle does, byte for byte, on CI's
+     runner and elsewhere (#150). The `.aot`'s own sha256 is what fixes the output.
    - **The CLI checks a blessed `.aot` before every boot, more strictly than it checks the
      kernel:** it opens it with `O_NOFOLLOW`, requires a regular file, reads it once, and
      hashes exactly the bytes it packs into the input disk, with no stat shortcut. The LSE
@@ -301,12 +303,12 @@ default; *deferred* names where it waits.
 | What `wamrc` costs on the Pi; large modules | done: #121, #130 (measured, decision 1 follows from it) |
 | W^X in the loader; two kernels | done: the spike, #112 |
 | Seccomp on cold runs (threat model G1) | done: #128 |
-| Grants over WasmBox's state (G3, decision 4) | done: #134; the cache and blessed files join it when built |
+| Grants over WasmBox's state (G3, decision 4) | done: #134; the cache joined it (#163, `:rw` refused); the blessed files are in the work directory, already refused |
 | An escaped QEMU reaches files, network, Unix sockets (G2) | tier 1 done: #137 (issue #135), tested on the Pi; tier 2 (uid or namespaces, needs root) deferred to M3 |
 | `--input-disk` in the product CLI (decision 4) | done: #154 (issue #144), only the test launcher takes it; it refuses an AOT-marked disk on the aot kernel (#145), which takes nothing else (#146) |
 | What `--bounds-checks=1` costs alone | deferred: measured with the implementation |
 | Hashing the wasm and the `.aot` on every run (decision 11) | deferred: measured with the implementation |
-| `wamrc` reproducing the same bytes across hosts and image builds | deferred: checked when CI builds the blessed files |
+| `wamrc` reproducing the same bytes across hosts and image builds | partly done (#150): the bundle (`wamrc` and every library it loads) is byte-identical built on CI's arm64 runner and on the development sandbox (arm64), and both compile QuickJS and CPython to the pinned `.aot` bytes. The image id is not reproducible (its layers carry build times), so the list pins the bundle's `SHA256SUMS`, not the image digest. An amd64 build of the image: not tried, the bundle is arm64 only |
 | A script taking control inside a blessed runtime (decision 11) | accepted risk: contained by the `.aot`'s checks; tests in decision 10 |
 | `wamrc`'s containment without root (decision 6) | decided (Erika, 2026-12-20): a jail built as QEMU's, with `wamrc`'s own allowlist, rlimits, and a cgroup where one is delegated; a uid or namespace needs root on the Pi (G2 tier 2, M3) |
 | `wamrc` in its own microVM (Alternatives) | deferred: decided with the background compile (decision 1, *Later*; option (a) in #123), when compiles run without the caller asking, or sooner if the jail proves weak |

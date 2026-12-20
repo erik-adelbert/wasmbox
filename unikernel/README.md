@@ -133,6 +133,14 @@ why an entry was dropped) and the `.aot`'s sha256. `wasmbox pool --aot` (#149) k
 serve only `--aot` runs, as a pool serves only runs of its own kernel, and any other run goes
 cold.
 
+The blessed runtimes (ADR 0009 decision 11, #150) are listed in `blessed.json`, a protected
+path: per runtime, its wasm (URL, the download's and the wasm's sha256, a zip's member) and its
+`.aot` (sha256, size), with the `wamrc` bundle (its `SHA256SUMS`) and flags that make it.
+`build-blessed.sh` (`host/wbblessed.py`) fetches each wasm, checks it, compiles it in the
+jail, and writes `out/blessed/NAME.aot` only if it has exactly the pinned sha256 and no LSE
+atomic; anything else fails the build and removes a stale file. CI builds them on every run
+(QuickJS and CPython: under two minutes on an arm64 runner).
+
 ## `run.sh` exit status
 
 - **No module given:** 0 only if the guest prints `hello from wasm` and the module exits 0.

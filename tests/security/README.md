@@ -76,6 +76,12 @@ a native probe kernel:
   `setpgid`, fork, exec; no process of it outlives the compile. Its seccomp allowlist is also
   run in a BPF interpreter, so its decisions are checked whatever the kernel's Landlock scopes.
   A bundle that doesn't match its `SHA256SUMS` is refused.
+- `aot/test_blessed.py`: the blessed list and the build of its `.aot` files (#150, ADR 0009
+  decision 11). The list parses (every pin a sha256, https URLs, plain names) and pins wbaot's
+  flags; a bad pin is refused. With the hostile stand-in for `wamrc`, the build refuses, writing
+  nothing and removing a stale file: an `.aot` other than the pinned one, one with an LSE
+  atomic, a wasm other than the pinned one, another bundle, other flags. Where the build ran
+  (CI), each `out/blessed/*.aot` has exactly its pinned sha256 and size.
 - `aot/test_aot_cli.py`: `wasmbox run --aot` and its per-user cache (#148, ADR 0009 decisions
   1, 4 and 7), through the CLI on the aot kernel and the real `wamrc`. The modes reported
   (`interp` for plain and `--interp` runs, on the product kernel; `aot` on the aot kernel, a
