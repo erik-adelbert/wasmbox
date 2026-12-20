@@ -60,10 +60,13 @@ jobs:
         run: make m1-run
       - name: Build the quiet kernel (cold-start bench, issue 43)
         run: unikernel/build.sh quiet
-      # The AOT spike (issue 111): the aot kernel, wamrc (Debian LLVM 19, pinned) and
-      # cpu_work.aot, into out/bench/aot/ (uploaded with out/bench/) for m2_cpu's AOT arms.
+      # The AOT spike (issue 111): the aot kernel's aottest build (issue 146), wamrc (Debian
+      # LLVM 19, pinned) and cpu_work.aot, into out/bench/aot/ (uploaded with out/bench/) for
+      # m2_cpu's AOT arms and the aot kernel's security tests.
       - name: Build the AOT bench inputs (spike, issue 111)
         run: design/research/aot-spike/build-bench.sh
+      - name: AOT kernel security tests (TCG, issue 146)
+        run: PYTHONDONTWRITEBYTECODE=1 tests/security/aot/test_aot_kernel.py
       # The bench baselines (#17), built here: this runner has the Pi's Ubuntu 24.04 libc.
       - name: Build iwasm and the RSS helper
         run: bench/build-iwasm.sh
@@ -172,6 +175,9 @@ jobs:
       - name: QEMU confinement security tests (Pi kernel, issue 135)
         if: ${{ !cancelled() }}
         run: PYTHONDONTWRITEBYTECODE=1 tests/security/qemu/test_confine.py
+      - name: AOT kernel security tests (KVM, issue 146)
+        if: ${{ !cancelled() }}
+        run: PYTHONDONTWRITEBYTECODE=1 tests/security/aot/test_aot_kernel.py
       - name: Upload KVM logs
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
