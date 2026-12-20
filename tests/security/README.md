@@ -57,7 +57,10 @@ a native probe kernel:
   mapping layer as a loader would, and each of its checks must print ok: W and X never together;
   execute granted once, only during the load, only inside a mapping `os_mmap` made during it;
   then `mprotect`, `os_munmap` and `MAP_FIXED` over the sealed code refused, the code still
-  running.
+  running. The loader's separate-mapping path (`aotsep`: the merge of `.text` with `.data`
+  compiled out, `unikernel/patches/wamr-test-no-merge.patch`) runs the real `.aot` under the
+  seal and refuses XIP and a missing relocation section as the merged path does. Where the aot
+  kernels were built (CI's TCG job), their config keeps Unikraft's assertions on (decision 9).
 - `pool/`: the guest pool (#44, ADR 0006). `test_slots.py`, on the Pi (it needs a host QEMU,
   and its cgroup checks a delegated cgroup): input headers above a slot's ceilings refused,
   a version 1 disk given the slot's limits, output, CPU and timeout limits on the pooled path,
