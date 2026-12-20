@@ -8,8 +8,8 @@ Last updated: 2026-12-19 by Claude.
 (`design/erika.md`, end of file). Follow-ups are open issues under the GitHub milestone "M0: Harness".
 **M1 (Unikraft + WAMR "hello") done: Erika signed it off on 2026-12-17** after the review in
 `design/milestones/m1-review.md`. **M2 (complete WASM execution platform) accepted the same day**;
-its issues are under the GitHub milestone "M2". **M2's work is done: its review,
-`design/milestones/m2-review.md`, waits for Erika's sign-off**, with ADR 0008 (THP off by
+its issues are under the GitHub milestone "M2". **M2 done: Erika signed it off on
+2026-12-20** after the review in `design/milestones/m2-review.md`, with ADR 0008 (THP off by
 default where it applies, #105) accepted and implemented: `wasmbox run` and `pool` default
 to `--thp off` on host QEMU on Linux, `host` elsewhere; only an explicit `--thp` must match a
 pool's slot. **AOT spike (#111, Erika's request):** wamrc 2.4.6 builds

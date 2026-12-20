@@ -12,7 +12,7 @@ Status:
 
 - **M0** (development harness) and **M1** (Unikraft + WAMR "hello") are complete.
 - **M2** (a complete WASM execution platform: the `wasmbox run` CLI, WASI with explicit grants,
-  limits, a guest pool) is done; its [review](design/milestones/m2-review.md) waits for sign-off.
+  limits, a guest pool) is complete ([review](design/milestones/m2-review.md)).
 - **In progress:** "AOT: compiled execution" ([ADR 0009](design/adr/0009-aot-product-path.md)).
 - **Next:** M3.
 
