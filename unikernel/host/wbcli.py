@@ -901,6 +901,18 @@ def pool_main(opts):
 
 
 TEST_LAUNCHER = "unikernel/tests/wasmbox-test"
+# Kernels the test launcher may boot an AOT-marked disk on (ADR 0009 decision 4), by their
+# build variant (out/<variant>/): those that refuse the mark themselves, to test that they do,
+# and the test-only ones. Not `aot`, the product's AOT kernel, nor a kernel outside out/.
+MARK_KERNELS = ("product", "fuel", "quiet", "tight", "wxprobe", "aotdeny")
+
+
+def kernel_variant(kernel):
+    """The build variant of a kernel at out/<variant>/wasmbox_qemu-arm64, or None."""
+    d = os.path.dirname(os.path.realpath(kernel))
+    if os.path.basename(os.path.dirname(d)) != "out":
+        return None
+    return os.path.basename(d)
 
 
 def main(start=None, test=False):
@@ -978,6 +990,16 @@ def main(start=None, test=False):
     opts.kernel = os.path.abspath(opts.kernel or os.path.join(
         out, "fuel" if opts.fuel else "product", "wasmbox_qemu-arm64"))
     opts.rootfs = os.path.abspath(opts.rootfs) if opts.rootfs else None
+    if opts.input_disk:
+        try:
+            with open(opts.input_disk, "rb") as f:
+                version = wbio.header_version(f.read(wbio.SECTOR))
+        except OSError as e:
+            r.error("--input-disk: %s" % e)
+        if version == wbio.IN_VERSION_AOT and kernel_variant(opts.kernel) not in MARK_KERNELS:
+            r.error("--input-disk: an AOT-marked disk boots only on a kernel that refuses it or a "
+                    "test kernel (%s), not %s (ADR 0009 decision 4)"
+                    % (", ".join(MARK_KERNELS), opts.kernel))
     opts.accel = opts.accel or ("kvm" if kvm_usable() else "tcg")
     if opts.timeout is None:
         opts.timeout = 60.0 if opts.accel == "kvm" else 300.0

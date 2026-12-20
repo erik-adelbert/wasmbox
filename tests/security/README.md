@@ -12,7 +12,9 @@ a native probe kernel:
   result through its output, and that `--memory` holds for initial memory, with and without
   `memory.grow` (WAMR lays the two out differently). Raw wasm, built in the test.
   Crafted disks go through the test launcher, `unikernel/tests/wasmbox-test`; the product CLI
-  refuses `--input-disk` (#144, ADR 0009 decision 4), checked first.
+  refuses `--input-disk` (#144, ADR 0009 decision 4), checked first. Version 3, the AOT mark
+  (#145): the product and fuel kernels refuse a well-formed marked disk, and the test launcher
+  refuses to boot one on the aot kernel or a kernel outside the build's `out/`.
 - `limits/`: CPU limits (#40, ADR 0005). `test_cpu.py`: an infinite loop stops on `--fuel`
   (status fuel) and on `--cpu-ms` (cpu-limit), a random_get loop that barely uses fuel stops on
   `--cpu-ms`, and the wall clock stops a module when no other limit is set.
