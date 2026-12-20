@@ -11,7 +11,10 @@
 #      commit must carry a valid SSH signature from a key in BASE's .github/allowed_signers.
 #      A signature on the head commit covers the whole tree, so it approves the entire PR.
 #      Any later unsigned push puts the gate back to red.
-#   4. harness.lock in HEAD matches HEAD's protected files (using BASE's patterns).
+#   4. harness.lock in HEAD matches HEAD's protected files, by HEAD's patterns. They differ
+#      from BASE's only if the PR changes harness/protected.txt, a protected path: rule 3
+#      then requires the signature. (By BASE's patterns, a PR protecting a new path could
+#      never pass: its lock covers the new path, which BASE's patterns don't.)
 set -euo pipefail
 [[ $# -ge 4 ]] || { echo "usage: gate.sh BASE_DIR HEAD_DIR BASE_SHA HEAD_SHA [PR_TITLE]" >&2; exit 2; }
 base_dir="$(cd "$1" && pwd)"; head_dir="$(cd "$2" && pwd)"; base_sha="$3"; head_sha="$4"; title="${5:-}"
@@ -52,7 +55,12 @@ else
   fi
 fi
 
-# 4: lock consistency (HEAD tree, BASE patterns)
-WASMBOX_ROOT="$head_dir" WASMBOX_PATTERNS="$h/protected.txt" "$h/lock.sh" verify || rc=1
+# 4: lock consistency (HEAD tree, HEAD patterns; the code is BASE's)
+if [[ -f "$head_dir/harness/protected.txt" ]]; then
+  WASMBOX_ROOT="$head_dir" WASMBOX_PATTERNS="$head_dir/harness/protected.txt" "$h/lock.sh" verify || rc=1
+else
+  summary "gate: FAIL: the PR removes harness/protected.txt"
+  rc=1
+fi
 
 exit "$rc"
