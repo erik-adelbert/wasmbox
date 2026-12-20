@@ -117,11 +117,19 @@ bounds, stack and indirect-call checks.
    - The CPU is pinned along with the kernel. The kernel build refuses LSE atomics, which hang
      the Pi; every `.aot` is checked for them before it's cached.
 6. **`wamrc` runs contained.** It parses hostile wasm with LLVM and WAMR's loader. So it gets:
-   - no network, a separate uid or user namespace, and seccomp;
+   - the jail QEMU runs in (#135, `unikernel/host/wbjail.py`; threat model §2 L4): Landlock and
+     seccomp, no network, no Unix socket connects, no ptrace, no changes to the user's files'
+     metadata. It needs no root. A host without Landlock fails the compile;
+   - a separate uid or user namespace where the host gives one without root setup. The Pi
+     doesn't (*proposed, 2026-12-20*): a separate uid needs root, and Ubuntu 24.04 strips the
+     capabilities of an unprivileged user namespace unless an AppArmor profile allows it
+     (`kernel.apparmor_restrict_unprivileged_userns = 1` on the Pi). Root setup is G2 tier 2's,
+     deferred to M3;
    - a wall-clock timeout, and a cgroup cap on memory, CPU and pids;
    - the module read-only;
    - write access only to a fresh scratch directory (`wamrc` writes a temporary object file
-     there), capped in size: a tmpfs with a size limit, or `RLIMIT_FSIZE`.
+     there; the jail's run-directory rights would have to let it create files), capped in
+     size: a tmpfs with a size limit, or `RLIMIT_FSIZE`.
 
    A failure or a timeout fails the run with a host error. There is no fallback to the
    interpreter, so a run's mode never depends on anything the module does.
@@ -280,13 +288,15 @@ default; *deferred* names where it waits.
 | What `wamrc` costs on the Pi; large modules | done: #121, #130 (measured, decision 1 follows from it) |
 | W^X in the loader; two kernels | done: the spike, #112 |
 | Seccomp on cold runs (threat model G1) | done: #128 |
-| Grants over WasmBox's state (G3, decision 4) | #134, before default; the cache and blessed files join it when built |
-| An escaped QEMU reaches files, network, Unix sockets (G2) | tier 1 (#135), before default; tier 2 (uid or namespaces, needs root) deferred to M3 |
+| Grants over WasmBox's state (G3, decision 4) | done: #134; the cache and blessed files join it when built |
+| An escaped QEMU reaches files, network, Unix sockets (G2) | tier 1 done: #137 (issue #135), tested on the Pi; tier 2 (uid or namespaces, needs root) deferred to M3 |
 | `--input-disk` in the product CLI (decision 4) | before AOT ships: part of the implementation |
 | What `--bounds-checks=1` costs alone | deferred: measured with the implementation |
 | Hashing the wasm and the `.aot` on every run (decision 11) | deferred: measured with the implementation |
 | `wamrc` reproducing the same bytes across hosts and image builds | deferred: checked when CI builds the blessed files |
 | A script taking control inside a blessed runtime (decision 11) | accepted risk: contained by the `.aot`'s checks; tests in decision 10 |
+| `wamrc`'s containment without root (decision 6) | proposed: the #135 jail and a cgroup; a uid or namespace needs root on the Pi (G2 tier 2, M3) |
+| `wamrc` in its own microVM (Alternatives) | deferred: decided with option (a), when compiles run without the caller asking, or sooner if the jail proves weak |
 | Background compile; budget or cache | deferred: option (a), later |
 | Blessed runtimes in the pool | deferred: promotion if a pattern shows |
 | A registry of compiled artifacts | out of scope (Erika) |
@@ -327,7 +337,9 @@ default; *deferred* names where it waits.
 - **`wamrc` in its own microVM** (QEMU and KVM are already on the host). A stronger box for
   LLVM parsing hostile input than a uid, namespace and seccomp, at the cost of a boot per
   compile. A candidate if the compile's containment proves weak; the cache amortises the
-  boot.
+  boot. It needs a second pinned guest (Linux with LLVM: the Unikraft image can't run
+  `wamrc`), and RAM for `wamrc`'s peak (3.1 GiB for CPython, compiled in CI; opt-in modules
+  are mostly small). Deferred to option (a) (concerns table).
 - **No persistent cache.** It removes cache poisoning entirely, at the cost of a compile on
   every run. It remains the fallback if the cache's rules (decision 7) prove hard to hold.
 - **AOT by default for every module, with a cache** (this ADR's question in #123). Rejected for
