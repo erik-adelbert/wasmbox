@@ -36,9 +36,9 @@ Usage: wasmbox run [options] MODULE.wasm [ARG...]
                        user ($XDG_CACHE_HOME/wasmbox/aot, or $WASMBOX_AOT_CACHE; at most
                        $WASMBOX_AOT_CACHE_MAX bytes, default 1G, least recently used out
                        first). A compile that fails or times out fails the run (host-error),
-                       never falls back to the interpreter. Not with --fuel or --interp; with
-                       --pool, the run goes cold (no --aot pools yet). The JSON's mode says
-                       which ran: interp or aot.
+                       never falls back to the interpreter. Not with --fuel or --interp. With
+                       --pool, only a pool started with --aot serves it (ADR 0009 decision 2);
+                       any other runs it cold. The JSON's mode says which ran: interp or aot.
   --interp             the interpreter (the default for now)
   --cpu-ms N           QEMU's CPU time limit (all threads, boot included); status cpu-limit.
                        With the host's QEMU on Linux, polled every 20 ms; on macOS and in the
@@ -58,10 +58,12 @@ Usage: wasmbox run [options] MODULE.wasm [ARG...]
                        than a slot offers, the run goes cold (path "cold", pool_fallback why).
 
 wasmbox pool --dir DIR [--size N] [--memory SIZE] [--max-output BYTES] [--dir-out-max SIZE]
-             [--guest-ram MIB] [--input-size SIZE] [--accel kvm|tcg] [--kernel FILE]
-  Keeps N (default 2) paused QEMUs of one class, the product kernel, for `wasmbox run --pool
-  DIR/pool.sock`: each slot offers at most those limits, and is used once. DIR is the pool's
-  own (0700; an earlier pool's slots there are deleted). Serves clients of its own uid only.
+             [--guest-ram MIB] [--input-size SIZE] [--accel kvm|tcg] [--aot] [--kernel FILE]
+  Keeps N (default 2) paused QEMUs of one class, the product kernel (with --aot, the aot
+  kernel: it then serves only `wasmbox run --aot`, as a run's kernel must match), for
+  `wasmbox run --pool DIR/pool.sock`: each slot offers at most those limits, and is used
+  once. DIR is the pool's own (0700; an earlier pool's slots there are deleted). Serves
+  clients of its own uid only.
   Host QEMU on Linux only; runs until SIGTERM, SIGINT or SIGHUP, which take its QEMUs down.
   Each slot's QEMU runs in its own cgroup (memory.max: guest RAM + --memory-overhead, no swap,
   killed whole on OOM; pids.max; a CPU weight below the pool's). The pool needs a cgroup v2
@@ -498,12 +500,9 @@ def write_input(opts, module, argv, path, tag, size=None):
             with open(path, "wb") as f:
                 f.write(opts.crafted)
             return
-        code = module
-        if opts.aot:  # the .aot in the module's place, the header's AOT mark (version 3)
-            code = os.path.join(os.path.dirname(path), "module.aot")
-            fd = os.open(code, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_CLOEXEC, 0o600)
-            with os.fdopen(fd, "wb") as f:
-                f.write(opts.aot_bytes)
+        # --aot: the .aot (main() wrote it) in the module's place, the header's AOT mark
+        # (version 3).
+        code = opts.aot_path if opts.aot else module
         wbio.build_input(path, code, [os.path.basename(module)] + argv, opts.env, stdin,
                          opts.tree, wbio.pack_params(tag, opts.memory, opts.max_output,
                                                      opts.tree_cap, opts.fuel or 0,
@@ -521,7 +520,7 @@ def run_ram_mib(opts, module):
     if opts.aot and not opts.guest_ram:
         # The .aot in RAM twice, the file and its loaded mapping, above the wasm's estimate.
         # An estimate (#153 measures it).
-        ram += -(-2 * len(opts.aot_bytes) // (1 << 20))
+        ram += -(-2 * os.path.getsize(opts.aot_path) // (1 << 20))
     host = host_ram_mib()
     if host and ram > host:
         raise RuntimeError("the run needs %d MiB of guest RAM (--memory %d MiB and the "
@@ -624,7 +623,8 @@ def pool_needs(opts, module, argv, stdin_size):
     if opts.input_disk:
         in_size = len(opts.crafted)
     else:
-        in_size = wbio.input_size(module, [os.path.basename(module)] + argv, opts.env,
+        in_size = wbio.input_size(opts.aot_path if opts.aot else module,
+                                  [os.path.basename(module)] + argv, opts.env,
                                   stdin_size, opts.tree)
     return {"guest_ram_mib": run_ram_mib(opts, module), "memory": opts.memory,
             "out_cap": opts.max_output, "tree_cap": opts.tree_cap, "in_size": in_size,
@@ -855,7 +855,7 @@ def pool_main(opts):
             (opts.size, opts.guest_ram, host))
     accel = opts.accel or ("kvm" if kvm_usable() else "tcg")
     kernel = os.path.abspath(opts.kernel or os.path.join(
-        work_dir(), "out", "product", "wasmbox_qemu-arm64"))
+        work_dir(), "out", "aot" if opts.aot else "product", "wasmbox_qemu-arm64"))
     if not os.path.isfile(kernel):
         die("missing %s (unikernel/build.sh builds the kernel)" % kernel)
     thp = opts.thp or "off"  # ADR 0008: off by default where it applies
@@ -1000,6 +1000,9 @@ def main(start=None, test=False):
     p.add_argument("--thp", choices=wbpool.THP_MODES,
                    help="the slots' transparent huge pages: off (the default, ADR 0008) or "
                    "the host's setting")
+    p.add_argument("--aot", action="store_true",
+                   help="slots on the aot kernel, for wasmbox run --aot only (ADR 0009 "
+                   "decision 2)")
     p.add_argument("--kernel")
     p.add_argument("--cgroup", default="auto",
                    help="the delegated cgroup v2 directory the pool puts its slots in (auto: "
@@ -1019,11 +1022,13 @@ def main(start=None, test=False):
                 "0009 decision 1)" % ("--fuel" if opts.fuel is not None else "--interp"))
     if opts.aot and opts.input_disk:
         r.error("--aot with --input-disk: the disk is booted as is")
-    opts.aot_bytes, opts.aot_info = None, {}
+    opts.aot_path, opts.aot_info, aot_dir = None, {}, None
     out = os.path.join(work_dir(), "out")
     # --fuel needs WAMR's instruction metering: the fuel kernel (ADR 0005); --aot the aot
     # kernel (ADR 0009 decision 2).
-    opts.default_kernel = os.path.abspath(os.path.join(out, "product", "wasmbox_qemu-arm64"))
+    # (The pool compares the two: an --aot pool runs the aot kernel, decision 2.)
+    opts.default_kernel = os.path.abspath(os.path.join(
+        out, "aot" if opts.aot else "product", "wasmbox_qemu-arm64"))
     opts.kernel = os.path.abspath(opts.kernel or os.path.join(
         out, "fuel" if opts.fuel else "aot" if opts.aot else "product", "wasmbox_qemu-arm64"))
     opts.rootfs = os.path.abspath(opts.rootfs) if opts.rootfs else None
@@ -1082,13 +1087,18 @@ def main(start=None, test=False):
             # Compiled (or from the cache) before anything boots; a failure fails the run.
             # The module's path resolved once (the interpreter follows a symlink too);
             # read_module then refuses one in its place.
-            opts.aot_bytes = wbcache.compiled(
+            data = wbcache.compiled(
                 wbaot.read_module(os.path.realpath(opts.module)),
                 wbaot.bundle_dir(work_dir()), info=opts.aot_info)
+            # One private copy for this run, cold or pooled: what goes on the input disk.
+            aot_dir = tempfile.mkdtemp(prefix="wasmbox-aot.")  # 0700
+            opts.aot_path = os.path.join(aot_dir, "module.aot")
+            fd = os.open(opts.aot_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_CLOEXEC,
+                         0o600)
+            with os.fdopen(fd, "wb") as f:
+                f.write(data)
             mark("aot")
-        if opts.pool and opts.aot:
-            why = "no --aot pools yet: the pool runs the product kernel (#149)"
-        elif opts.pool:
+        if opts.pool:
             result, stdout, stderr = run_pooled(opts, opts.module, opts.args)
             if result is None:
                 why = stdout
@@ -1098,6 +1108,8 @@ def main(start=None, test=False):
                 result["pool_fallback"] = why
     except (RuntimeError, ValueError, OSError, subprocess.CalledProcessError) as e:
         result, stdout, stderr = {"status": "host-error", "code": None, "error": str(e)}, b"", b""
+    if aot_dir:
+        shutil.rmtree(aot_dir, ignore_errors=True)
     result["mode"] = "aot" if opts.aot else "interp"
     result.update(opts.aot_info)
     sys.stdout.buffer.write(stdout)

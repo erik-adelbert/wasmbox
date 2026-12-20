@@ -84,7 +84,10 @@ a native probe kernel:
   another uid. A damaged entry (a flipped byte, a bad `.json`, the `.aot` swapped for a symlink,
   an LSE atomic planted with a matching `.json`) is removed and compiled again, never booted.
   `:rw` grants over the cache or a directory holding it refused. Eviction least recently used
-  first, never the entry just inserted. `--aot --pool` runs cold, saying why.
+  first, never the entry just inserted. `--aot` with a pool that isn't there runs cold, saying
+  why. With `--pool` (#149, on the Pi), the same checks run through an `--aot` pool of the test's
+  own: every `--aot` run that boots must have run pooled, and a plain run at that pool goes cold
+  (its kernel isn't the pool's).
 - `pool/`: the guest pool (#44, ADR 0006). `test_slots.py`, on the Pi (it needs a host QEMU,
   and its cgroup checks a delegated cgroup): input headers above a slot's ceilings refused,
   a version 1 disk given the slot's limits, output, CPU and timeout limits on the pooled path,

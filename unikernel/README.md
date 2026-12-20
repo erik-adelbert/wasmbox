@@ -129,7 +129,9 @@ the flags. An entry is written then renamed, after the output's checks, and is c
 on every read (its recorded sha256, and the same checks as a fresh output). The cache is
 bounded (`$WASMBOX_AOT_CACHE_MAX`, default 1 GiB), least recently used out first. A `:rw` grant
 over it is refused. The JSON's `mode` is `interp` or `aot`, with `aot_cache` (`hit`, `miss`, or
-why an entry was dropped) and the `.aot`'s sha256.
+why an entry was dropped) and the `.aot`'s sha256. `wasmbox pool --aot` (#149) keeps slots on the aot kernel; they
+serve only `--aot` runs, as a pool serves only runs of its own kernel, and any other run goes
+cold.
 
 ## `run.sh` exit status
 
