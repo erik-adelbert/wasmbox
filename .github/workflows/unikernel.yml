@@ -65,6 +65,8 @@ jobs:
       # m2_cpu's AOT arms and the aot kernel's security tests.
       - name: Build the AOT bench inputs (spike, issue 111)
         run: design/research/aot-spike/build-bench.sh
+      - name: Build the AOT test kernels (aotdeny, sealprobe; issue 146)
+        run: unikernel/build.sh aotdeny sealprobe
       - name: AOT kernel security tests (TCG, issue 146)
         run: PYTHONDONTWRITEBYTECODE=1 tests/security/aot/test_aot_kernel.py
       # The bench baselines (#17), built here: this runner has the Pi's Ubuntu 24.04 libc.
@@ -98,6 +100,8 @@ jobs:
             ${{ runner.temp }}/uk/out/wxprobe/wasmbox_qemu-arm64
             ${{ runner.temp }}/uk/out/fuel/wasmbox_qemu-arm64
             ${{ runner.temp }}/uk/out/quiet/wasmbox_qemu-arm64
+            ${{ runner.temp }}/uk/out/aotdeny/wasmbox_qemu-arm64
+            ${{ runner.temp }}/uk/out/sealprobe/wasmbox_qemu-arm64
             ${{ runner.temp }}/uk/out/hello.cpio
             ${{ runner.temp }}/uk/out/tests/tests.cpio
             ${{ runner.temp }}/uk/out/versions.txt
