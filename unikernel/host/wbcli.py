@@ -900,12 +900,16 @@ def pool_main(opts):
     sys.exit(0)
 
 
-def main(start=None):
+TEST_LAUNCHER = "unikernel/tests/wasmbox-test"
+
+
+def main(start=None, test=False):
+    """test: the test launcher (TEST_LAUNCHER), the only one that takes --input-disk."""
     global T_START
     if start is not None:
         T_START = start
     mark("imported")
-    ap = argparse.ArgumentParser(prog="wasmbox", description=__doc__.split("\n")[0],
+    ap = argparse.ArgumentParser(prog="wasmbox-test" if test else "wasmbox", description=__doc__.split("\n")[0],
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="cmd", required=True)
     r = sub.add_parser("run", usage="wasmbox run [options] MODULE.wasm [ARG...]")
@@ -920,7 +924,9 @@ def main(start=None):
     r.add_argument("--fuel", type=int)
     r.add_argument("--cpu-ms", type=int)
     r.add_argument("--guest-ram", type=int, help=argparse.SUPPRESS)  # MiB, for measurements
-    # Test-only (tests/security/runio): boot on this input disk as is; MODULE still sizes RAM.
+    # Test-only (tests/security/, bench/): boot on this input disk as is; MODULE still sizes RAM.
+    # Only the test launcher takes it (ADR 0009 decision 4): with an AOT mark, a disk as is
+    # would run the caller's native code at EL1.
     r.add_argument("--input-disk", help=argparse.SUPPRESS)
     r.add_argument("--json")
     r.add_argument("--console")
@@ -963,6 +969,9 @@ def main(start=None):
     if len(sys.argv) > 1 and sys.argv[1] == "pool":
         pool_main(ap.parse_args())
     opts = ap.parse_args()
+    if opts.input_disk and not test:
+        r.error("--input-disk is test-only: it boots a disk as is, so only the test launcher, "
+                "%s, takes it (ADR 0009 decision 4)" % TEST_LAUNCHER)
     out = os.path.join(work_dir(), "out")
     # --fuel needs WAMR's instruction metering: the fuel kernel (ADR 0005).
     opts.default_kernel = os.path.abspath(os.path.join(out, "product", "wasmbox_qemu-arm64"))

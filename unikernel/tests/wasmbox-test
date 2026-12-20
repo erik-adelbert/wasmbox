@@ -1,0 +1,18 @@
+#!/usr/bin/env python3
+"""wasmbox-test: the CLI for tests and benches, with the test-only options the product CLI
+(unikernel/host/wasmbox) refuses: --input-disk, which boots a crafted input disk as is
+(ADR 0009 decision 4). Not for the product: never to be packaged with it.
+"""
+import time  # first: the run's timeline starts before every other import
+
+_T0 = time.monotonic()
+
+import os  # noqa: E402
+import sys  # noqa: E402
+
+HERE = os.path.dirname(os.path.realpath(__file__))
+sys.path.insert(0, os.path.join(os.path.dirname(HERE), "host"))
+import wbcli  # noqa: E402
+
+if __name__ == "__main__":
+    wbcli.main(_T0, test=True)

@@ -18,7 +18,7 @@ checked mprotect) runs M1's behaviour tests AOT-compiled under TCG
 (`design/research/aot-spike/`). wamrc will run on the runner host, contained, with a cache
 (Erika). CI builds it (#114); on the Pi, `cpu_work` takes 0.191 s AOT against 4.085 s
 interpreted (21×), comparable to wasmtime within the noise of a cross-run ratio
-(`bench/README.md`). ADR 0009 accepted (Erika, 2026-12-20). Erika wants AOT as the default (2026-12-19): first #121 (measured on
+(`bench/README.md`). ADR 0009 accepted (Erika, 2026-12-20). Its work is the milestone "AOT: compiled execution" (#144–#153), between M2 and M3; #144 first: `--input-disk` only in the test launcher, done in #154 (harness, awaiting Erika's signature). Erika wants AOT as the default (2026-12-19): first #121 (measured on
 the Pi, `bench/README.md` "AOT on the Pi: results": AOT runs cpu_work, QuickJS and CPython
 16-22x faster on the work part of an arithmetic loop, but wamrc takes 194 s for QuickJS and 12 min and 3.1 GiB for CPython; Erika: benchmarks run only in manual and weekly CI runs, never per
 merge, `bench/README.md`), G2 tier 1 (QEMU in a Landlock and seccomp jail on Linux hosts) is #135; #122 (the guest threat model, `design/threat-model.md`, merged; it found that cold runs ran QEMU without seccomp: #126 now
