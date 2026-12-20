@@ -2,7 +2,7 @@
 # Builds the WasmBox unikernel (Unikraft + musl + WAMR fast interpreter) for QEMU arm64 virt,
 # Cortex-A72, plus the hello module. This is `make m1-build`.
 #
-# Usage: unikernel/build.sh [product|tight|wxprobe|fuel|quiet|aot|aottest|aotdeny]...
+# Usage: unikernel/build.sh [product|tight|wxprobe|fuel|quiet|aot|aottest|aotdeny|sealprobe]...
 #   (default: product)
 #   product  the image (ADRs 0002, 0003)
 #   tight    test-only variant: WAMR's native stack bound is set 2 KiB below the caller
@@ -13,6 +13,8 @@
 #            only an .aot from a marked input disk (version 3), no wasm, no fuel, no initrd
 #   aottest  test-only (#146): aot, the same config, built apart: the test launcher boots
 #            crafted marked disks on it, never on aot (ADR 0009 decision 4)
+#   sealprobe test-only (#146): tests/security/aot/sealprobe.c in place of main.c, the aot
+#            kernel's config (sealed exec tests)
 #   aotdeny  test-only (#111): aot, but no mapping may become executable: an AOT load must fail
 # Work dir: $WASMBOX_WORK (default ~/.cache/wasmbox/unikernel, outside the repo so make check
 #   doesn't lint the fetched sources): sources, builds, and out/ with
@@ -29,7 +31,7 @@ if [[ "${1:-}" != --inside ]]; then
   case "$(uname -m)" in arm64 | aarch64) ;; *) echo "arm64 hosts only" >&2; exit 1 ;; esac
   variants="${*:-product}"
   for v in $variants; do
-    case "$v" in product | tight | wxprobe | fuel | quiet | aot | aottest | aotdeny) ;; *) echo "unknown variant: $v" >&2; exit 2 ;; esac
+    case "$v" in product | tight | wxprobe | fuel | quiet | aot | aottest | aotdeny | sealprobe) ;; *) echo "unknown variant: $v" >&2; exit 2 ;; esac
   done
   work="${WASMBOX_WORK:-${XDG_CACHE_HOME:-$HOME/.cache}/wasmbox/unikernel}"
   mkdir -p "$work/dl"
@@ -57,8 +59,9 @@ if [[ "${1:-}" != --inside ]]; then
   docker image inspect "$image" >/dev/null 2>&1 || docker build -q -t "$image" "$here" >/dev/null
   # As the calling user: nothing root-owned is left in the work dir.
   # shellcheck disable=SC2086 # variants are single words, checked above
-  exec docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp \
-    -v "$here":/u:ro -v "$(cd "$here/../tests/security/wx" && pwd)":/s:ro -v "$work":/w "$image" bash /u/build.sh --inside $variants
+  exec docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp -e WASMBOX_KEEP_BUILD \
+    -v "$here":/u:ro -v "$(cd "$here/../tests/security/wx" && pwd)":/s:ro \
+    -v "$(cd "$here/../tests/security/aot" && pwd)":/sa:ro -v "$work":/w "$image" bash /u/build.sh --inside $variants
 fi
 
 # ---------------------------------------------------------------- inside the build image
@@ -94,12 +97,13 @@ build() { # build <variant>
   # about 8% on the Pi, so the product kernel goes without).
   [[ "$v" != fuel ]] ||
     extra=("WASMBOX_TEST_CFLAGS=-UWASM_ENABLE_INSTRUCTION_METERING -DWASM_ENABLE_INSTRUCTION_METERING=1")
-  [[ "$v" != aot && "$v" != aottest ]] || extra=(WASMBOX_AOT=1)
+  [[ "$v" != aot && "$v" != aottest && "$v" != sealprobe ]] || extra=(WASMBOX_AOT=1)
   [[ "$v" != aotdeny ]] || extra=(WASMBOX_AOT=1 WASMBOX_TEST_CFLAGS=-DWASMBOX_TEST_DENY_EXEC)
   rm -rf "$app" "$out"
   mkdir -p "$app" "$out/libmusl" "$W/out/$v"
   cp /u/app/* "$app/"
   [[ "$v" != wxprobe ]] || cp /s/wxprobe.c "$app/main.c"   # the W^X probe replaces the loader
+  [[ "$v" != sealprobe ]] || cp /sa/sealprobe.c "$app/main.c" # the sealed exec probe, likewise
   cp /u/defconfig "$app/.config"
   cp "$W/dl/$MUSL_TGZ" "$out/libmusl/"   # checked on the host; lib-musl skips its download
   uk() {
@@ -129,6 +133,9 @@ build() { # build <variant>
   [[ "$lse" == 0 ]] || { echo "$v: kernel uses $lse LSE atomics, it won't run on a Cortex-A72" >&2; exit 1; }
   cp "$k" "$k.dbg" "$W/out/$v/"
   echo "$v: $W/out/$v/wasmbox_qemu-arm64 ($(stat -c %s "$k") bytes)"
+  # The build tree (about 1.7 GB) is rebuilt from scratch next time: keep only out/, the log
+  # and the disassembly, so CI's runner (eight variants) and small disks don't fill up.
+  [[ -n "${WASMBOX_KEEP_BUILD:-}" ]] || rm -rf "$out"
 }
 for v in "$@"; do build "$v"; done
 

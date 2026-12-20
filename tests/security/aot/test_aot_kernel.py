@@ -10,12 +10,15 @@ leave the input disk unchanged, and run nothing.
 - control: a marked disk with a real .aot runs it to its exit;
 - refused: an unmarked .aot (versions 1 and 2), wasm under the mark, fuel in the header, a mark
   other than 1, fuel on the kernel command line (--fuel), an XIP .aot, an .aot without its
-  relocation section, and a boot with no disks (the initrd path, through unikernel/run.sh).
+  relocation section, and a boot with no disks (the initrd path, through unikernel/run.sh);
+- aotdeny (the aot kernel refusing every execute grant): the real .aot fails to load;
+- sealed exec (ADR 0009 decision 8): the sealprobe kernel (sealprobe.c) drives the mapping layer
+  as a loader would; every check it prints must be ok (one grant, inside the load, then sealed).
 
 The .aot is cpu_work.aot from design/research/aot-spike/build-bench.sh
 ($WASMBOX_WORK/out/bench/aot/, also in CI's bench artifact); the crafted ones are made from it.
-Needs: unikernel/build.sh aottest (or the bench artifact's copy of it, installed at
-out/aottest/), unikernel/tests/run-tests.sh (cpu_work.wasm), that .aot.
+Needs: unikernel/build.sh aottest aotdeny sealprobe (aottest: or the bench artifact's copy of
+it, installed at out/aottest/), unikernel/tests/run-tests.sh (cpu_work.wasm), that .aot.
 Usage: tests/security/aot/test_aot_kernel.py
 """
 import io
@@ -39,6 +42,9 @@ import wbio  # noqa: E402
 
 OUT = os.path.join(wbcli.work_dir(), "out")
 KERNEL = os.path.join(OUT, "aottest", "wasmbox_qemu-arm64")
+DENY_KERNEL = os.path.join(OUT, "aotdeny", "wasmbox_qemu-arm64")
+SEAL_KERNEL = os.path.join(OUT, "sealprobe", "wasmbox_qemu-arm64")
+HELLO_CPIO = os.path.join(OUT, "hello.cpio")
 AOT = os.path.join(OUT, "bench", "aot", "cpu_work.aot")
 WASM = os.path.join(OUT, "tests", "rootfs", "cpu_work.wasm")
 MiB = 1 << 20
@@ -82,6 +88,9 @@ def main():
         with open(WASM, "wb") as f:
             f.write(wbio.read_cpio(cpio)["cpu_work.wasm"])
     for f, how in ((KERNEL, "unikernel/build.sh aottest"), (WASM, "unikernel/tests/run-tests.sh"),
+                   (DENY_KERNEL, "unikernel/build.sh aotdeny"),
+                   (SEAL_KERNEL, "unikernel/build.sh sealprobe"),
+                   (HELLO_CPIO, "unikernel/build.sh"),
                    (AOT, "design/research/aot-spike/build-bench.sh")):
         if not os.path.isfile(f):
             print("test_aot_kernel: missing %s (%s)" % (f, how))
@@ -119,13 +128,13 @@ def main():
                     f.write(b)
         return d
 
-    def run(d, *flags):
+    def run(d, *flags, kernel=KERNEL):
         j, c = os.path.join(scratch, "r.json"), os.path.join(scratch, "console.txt")
         for f in (j, c):
             if os.path.exists(f):
                 os.remove(f)
         p = subprocess.run([sys.executable, WASMBOX_TEST, "run", "--json", j, "--console", c,
-                            "--kernel", KERNEL, "--input-disk", d, *flags, WASM],
+                            "--kernel", kernel, "--input-disk", d, *flags, WASM],
                            capture_output=True, timeout=900)
         r = {"status": "usage", "stderr": p.stderr[-300:]}
         if os.path.exists(j):
@@ -184,6 +193,25 @@ def main():
         check("refused: a boot with no disks (the initrd path, %s), nothing run" % label,
               p.returncode != 0 and b"runs only from marked disks" in con and
               b"load:" not in con and b"exited with" not in con, (p.returncode, con[-300:]))
+
+    # aotdeny: the loader's one execute grant refused, the load must fail.
+    p, r, con = run(disk(crafted["real"]), kernel=DENY_KERNEL)
+    check("aotdeny: a real .aot fails to load when execute is refused",
+          r.get("status") == "refused" and b"make AOT code read-execute failed" in con,
+          (r.get("status"), con[-300:]))
+
+    # Sealed exec: one boot, every check in order.
+    p = subprocess.run([RUN_SH, "-k", SEAL_KERNEL, "-i", HELLO_CPIO, "/seal"],
+                       capture_output=True, timeout=900)
+    lines = [ln for ln in p.stdout.decode(errors="replace").splitlines()
+             if ln.startswith("seal: ")]
+    total = [ln for ln in p.stdout.decode(errors="replace").splitlines()
+             if ln.startswith("seal-checks: ")]
+    for ln in lines:
+        check("sealed exec: " + ln[len("seal: "):].rsplit(": ", 1)[0], ln.endswith(": ok"), ln)
+    check("sealed exec: the probe ran all its checks (%d) and exited 0" % len(lines),
+          p.returncode == 0 and len(lines) >= 18 and total == ["seal-checks: %d" % len(lines)],
+          (p.returncode, len(lines), total, p.stderr[-300:]))
 
     shutil.rmtree(scratch, ignore_errors=True)
     print("test_aot_kernel: %d/%d passed" % (count - len(failures), count))

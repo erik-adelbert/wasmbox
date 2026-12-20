@@ -51,7 +51,13 @@ a native probe kernel:
   marked disks on `aot`): a marked disk with a real `.aot` runs; refused, each by its rule, with
   the disk unchanged and nothing run: an unmarked `.aot` (versions 1 and 2), wasm under the mark,
   fuel in the header or on the kernel command line, a mark other than 1, an XIP `.aot`, an `.aot`
-  without its relocation section, and a boot with no disks (the initrd path).
+  without its relocation section, and a boot with no disks (the initrd path). On `aotdeny`
+  (every execute grant refused) the real `.aot` fails to load. Sealed exec (decision 8): the
+  `sealprobe` kernel (`sealprobe.c` in place of `main.c`, the aot kernel's config) drives the
+  mapping layer as a loader would, and each of its checks must print ok: W and X never together;
+  execute granted once, only during the load, only inside a mapping `os_mmap` made during it;
+  then `mprotect`, `os_munmap` and `MAP_FIXED` over the sealed code refused, the code still
+  running.
 - `pool/`: the guest pool (#44, ADR 0006). `test_slots.py`, on the Pi (it needs a host QEMU,
   and its cgroup checks a delegated cgroup): input headers above a slot's ceilings refused,
   a version 1 disk given the slot's limits, output, CPU and timeout limits on the pooled path,
