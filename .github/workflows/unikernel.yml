@@ -65,8 +65,8 @@ jobs:
       # m2_cpu's AOT arms and the aot kernel's security tests.
       - name: Build the AOT bench inputs (spike, issue 111)
         run: design/research/aot-spike/build-bench.sh
-      - name: Build the AOT test kernels (aotdeny, sealprobe, aotsep; issue 146)
-        run: unikernel/build.sh aotdeny sealprobe aotsep
+      - name: Build the aot kernel and its test kernels (aot, aotdeny, sealprobe, aotsep; issues 146, 148)
+        run: unikernel/build.sh aot aotdeny sealprobe aotsep
       - name: AOT kernel security tests (TCG, issue 146)
         run: PYTHONDONTWRITEBYTECODE=1 tests/security/aot/test_aot_kernel.py
       # The product's wamrc (issue 147): the pinned bundle, out/wamrc/, and its jail's tests
@@ -75,6 +75,8 @@ jobs:
         run: unikernel/build-wamrc.sh
       - name: wamrc jail security tests (TCG host, issue 147)
         run: PYTHONDONTWRITEBYTECODE=1 tests/security/aot/test_wamrc.py
+      - name: wasmbox run --aot and its cache, security tests (TCG, issue 148)
+        run: PYTHONDONTWRITEBYTECODE=1 tests/security/aot/test_aot_cli.py
       # The bench baselines (#17), built here: this runner has the Pi's Ubuntu 24.04 libc.
       - name: Build iwasm and the RSS helper
         run: bench/build-iwasm.sh
@@ -106,6 +108,7 @@ jobs:
             ${{ runner.temp }}/uk/out/wxprobe/wasmbox_qemu-arm64
             ${{ runner.temp }}/uk/out/fuel/wasmbox_qemu-arm64
             ${{ runner.temp }}/uk/out/quiet/wasmbox_qemu-arm64
+            ${{ runner.temp }}/uk/out/aot/wasmbox_qemu-arm64
             ${{ runner.temp }}/uk/out/aotdeny/wasmbox_qemu-arm64
             ${{ runner.temp }}/uk/out/sealprobe/wasmbox_qemu-arm64
             ${{ runner.temp }}/uk/out/aotsep/wasmbox_qemu-arm64
@@ -197,6 +200,11 @@ jobs:
         run: |
           chmod 755 "$WASMBOX_WORK/out/wamrc/lib/ld-linux-aarch64.so.1"
           PYTHONDONTWRITEBYTECODE=1 tests/security/aot/test_wamrc.py
+      - name: wasmbox run --aot and its cache, security tests (KVM, issue 148)
+        if: ${{ !cancelled() }}
+        run: |
+          chmod 755 "$WASMBOX_WORK/out/wamrc/lib/ld-linux-aarch64.so.1"
+          PYTHONDONTWRITEBYTECODE=1 tests/security/aot/test_aot_cli.py
       - name: Upload KVM logs
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

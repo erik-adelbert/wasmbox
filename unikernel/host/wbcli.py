@@ -31,6 +31,15 @@ Usage: wasmbox run [options] MODULE.wasm [ARG...]
                        module that runs code at instantiation (start section, _initialize,
                        __post_instantiate) is refused. Runs on the fuel kernel (the product
                        plus WAMR's metering, about 8% slower: ADR 0005).
+  --aot                compile the module to native code and run that (ADR 0009 decision 1),
+                       on the aot kernel: wamrc in its own jail (wbaot), the result cached per
+                       user ($XDG_CACHE_HOME/wasmbox/aot, or $WASMBOX_AOT_CACHE; at most
+                       $WASMBOX_AOT_CACHE_MAX bytes, default 1G, least recently used out
+                       first). A compile that fails or times out fails the run (host-error),
+                       never falls back to the interpreter. Not with --fuel or --interp; with
+                       --pool, the run goes cold (no --aot pools yet). The JSON's mode says
+                       which ran: interp or aot.
+  --interp             the interpreter (the default for now)
   --cpu-ms N           QEMU's CPU time limit (all threads, boot included); status cpu-limit.
                        With the host's QEMU on Linux, polled every 20 ms; on macOS and in the
                        build-image container, whole seconds (the kernel's RLIMIT_CPU).
@@ -91,6 +100,8 @@ import time
 
 HERE = os.path.dirname(os.path.realpath(__file__))
 sys.path.insert(0, HERE)
+import wbaot  # noqa: E402
+import wbcache  # noqa: E402
 import wbio  # noqa: E402
 import wbpool  # noqa: E402
 from wbpool import cpu_ms, reap, stop  # noqa: E402,F401
@@ -240,11 +251,13 @@ def state_dirs(opts):
     runs boot or run. kind "tree": no grant may be, hold or lie in it; "file": the directory of
     a file in use (the kernel, the initrd), so only grants that are or hold it reach the file.
     Paths given through symlinks count twice, as given and resolved."""
-    cache = os.environ.get("XDG_CACHE_HOME") or os.path.join(os.path.expanduser("~"), ".cache")
+    cache = wbcache.cache_home()
     out = [("WasmBox's code", UNIKERNEL, "tree"), ("the work directory", work_dir(), "tree"),
            ("the default work directory", os.path.join(cache, "wasmbox", "unikernel"), "tree")]
     if sys.pycache_prefix:
         out.append(("the CLI's bytecode cache", sys.pycache_prefix, "tree"))
+    # The AOT cache: native code later runs boot (ADR 0009 decision 7).
+    out.append(("the AOT cache", wbcache.default_dir(), "tree"))
     for what, f in (("the kernel's directory", opts.kernel),
                     ("the initrd's directory", opts.rootfs)):
         if f:
@@ -485,9 +498,16 @@ def write_input(opts, module, argv, path, tag, size=None):
             with open(path, "wb") as f:
                 f.write(opts.crafted)
             return
-        wbio.build_input(path, module, [os.path.basename(module)] + argv, opts.env, stdin,
+        code = module
+        if opts.aot:  # the .aot in the module's place, the header's AOT mark (version 3)
+            code = os.path.join(os.path.dirname(path), "module.aot")
+            fd = os.open(code, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_CLOEXEC, 0o600)
+            with os.fdopen(fd, "wb") as f:
+                f.write(opts.aot_bytes)
+        wbio.build_input(path, code, [os.path.basename(module)] + argv, opts.env, stdin,
                          opts.tree, wbio.pack_params(tag, opts.memory, opts.max_output,
-                                                     opts.tree_cap, opts.fuel or 0),
+                                                     opts.tree_cap, opts.fuel or 0,
+                                                     aot=opts.aot),
                          size=size)
     finally:
         if stdin is not None and stdin is not sys.stdin.buffer:
@@ -498,6 +518,10 @@ def run_ram_mib(opts, module):
     """Guest RAM for the run, refused if the machine hasn't that much."""
     ram = opts.guest_ram or guest_ram_mib(opts.memory, module, len(opts.tree or b""),
                                              opts.tree_stats, opts.tree_cap)
+    if opts.aot and not opts.guest_ram:
+        # The .aot in RAM twice, the file and its loaded mapping, above the wasm's estimate.
+        # An estimate (#153 measures it).
+        ram += -(-2 * len(opts.aot_bytes) // (1 << 20))
     host = host_ram_mib()
     if host and ram > host:
         raise RuntimeError("the run needs %d MiB of guest RAM (--memory %d MiB and the "
@@ -938,6 +962,8 @@ def main(start=None, test=False):
     r.add_argument("--max-output", type=int, default=1 << 20)
     r.add_argument("--memory", type=parse_size, default="64M")
     r.add_argument("--fuel", type=int)
+    r.add_argument("--aot", action="store_true")
+    r.add_argument("--interp", action="store_true")
     r.add_argument("--cpu-ms", type=int)
     r.add_argument("--guest-ram", type=int, help=argparse.SUPPRESS)  # MiB, for measurements
     # Test-only (tests/security/, bench/): boot on this input disk as is; MODULE still sizes RAM.
@@ -988,11 +1014,18 @@ def main(start=None, test=False):
     if opts.input_disk and not test:
         r.error("--input-disk is test-only: it boots a disk as is, so only the test launcher, "
                 "%s, takes it (ADR 0009 decision 4)" % TEST_LAUNCHER)
+    if opts.aot and (opts.fuel is not None or opts.interp):
+        r.error("--aot runs native code: not with %s (WAMR meters only the interpreter; ADR "
+                "0009 decision 1)" % ("--fuel" if opts.fuel is not None else "--interp"))
+    if opts.aot and opts.input_disk:
+        r.error("--aot with --input-disk: the disk is booted as is")
+    opts.aot_bytes, opts.aot_info = None, {}
     out = os.path.join(work_dir(), "out")
-    # --fuel needs WAMR's instruction metering: the fuel kernel (ADR 0005).
+    # --fuel needs WAMR's instruction metering: the fuel kernel (ADR 0005); --aot the aot
+    # kernel (ADR 0009 decision 2).
     opts.default_kernel = os.path.abspath(os.path.join(out, "product", "wasmbox_qemu-arm64"))
     opts.kernel = os.path.abspath(opts.kernel or os.path.join(
-        out, "fuel" if opts.fuel else "product", "wasmbox_qemu-arm64"))
+        out, "fuel" if opts.fuel else "aot" if opts.aot else "product", "wasmbox_qemu-arm64"))
     opts.rootfs = os.path.abspath(opts.rootfs) if opts.rootfs else None
     if opts.input_disk:
         # The kernel checked is the kernel booted (a symlink resolved once), and the disk's bytes
@@ -1045,7 +1078,17 @@ def main(start=None, test=False):
             if not os.path.isfile(f):
                 raise RuntimeError("missing %s (unikernel/build.sh builds the kernel)" % f)
         result = why = None
-        if opts.pool:
+        if opts.aot:
+            # Compiled (or from the cache) before anything boots; a failure fails the run.
+            # The module's path resolved once (the interpreter follows a symlink too);
+            # read_module then refuses one in its place.
+            opts.aot_bytes = wbcache.compiled(
+                wbaot.read_module(os.path.realpath(opts.module)),
+                wbaot.bundle_dir(work_dir()), info=opts.aot_info)
+            mark("aot")
+        if opts.pool and opts.aot:
+            why = "no --aot pools yet: the pool runs the product kernel (#149)"
+        elif opts.pool:
             result, stdout, stderr = run_pooled(opts, opts.module, opts.args)
             if result is None:
                 why = stdout
@@ -1055,6 +1098,8 @@ def main(start=None, test=False):
                 result["pool_fallback"] = why
     except (RuntimeError, ValueError, OSError, subprocess.CalledProcessError) as e:
         result, stdout, stderr = {"status": "host-error", "code": None, "error": str(e)}, b"", b""
+    result["mode"] = "aot" if opts.aot else "interp"
+    result.update(opts.aot_info)
     sys.stdout.buffer.write(stdout)
     sys.stdout.buffer.flush()
     sys.stderr.buffer.write(stderr)

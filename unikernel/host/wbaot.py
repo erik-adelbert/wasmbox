@@ -67,12 +67,14 @@ def bundle_dir(work_dir):
 
 
 def verify_bundle(bundle):
-    """Every file SHA256SUMS lists matches it, and the loader and wamrc are among them."""
+    """Every file SHA256SUMS lists matches it, and the loader and wamrc are among them.
+    Returns the sha256 of the SHA256SUMS checked (the bundle's identity, in the cache key)."""
     sums = os.path.join(bundle, "SHA256SUMS")
     try:
-        with open(sums) as f:
-            lines = [ln.split(None, 1) for ln in f.read().splitlines() if ln.strip()]
-    except OSError as e:
+        with open(sums, "rb") as f:
+            raw = f.read()
+        lines = [ln.split(None, 1) for ln in raw.decode().splitlines() if ln.strip()]
+    except (OSError, UnicodeDecodeError) as e:
         raise CompileError("no wamrc bundle in %s (unikernel/build-wamrc.sh): %s" % (bundle, e))
     listed = {}
     for digest, name in lines:
@@ -98,6 +100,7 @@ def verify_bundle(bundle):
                 h.update(block)
         if h.hexdigest() != digest:
             raise CompileError("wamrc bundle: %s doesn't match SHA256SUMS" % name)
+    return hashlib.sha256(raw).hexdigest()
 
 
 def is_lse(w):
