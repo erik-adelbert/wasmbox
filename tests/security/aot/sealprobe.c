@@ -7,15 +7,17 @@
  *
  *   before the grant, refused: W and X together; RX on memory os_mmap() didn't
  *   map; RX on an os_mmap() mapping made before the load; RX past the end of a
- *   load mapping; RX on a load mapping since unmapped and remapped behind the
- *   layer's back; RX after the load ended;
+ *   load mapping; RX on a load mapping unmapped through os_munmap() and then
+ *   remapped behind the layer; RX after the load ended (a refusal wrongly
+ *   granted would also spend the one grant, and fail the control);
  *   the grant (the control): RX on a load mapping, whose code then runs;
  *   after it, refused: a second RX grant; mprotect over the sealed range (RW,
  *   R, a partial overlap); and os_munmap() or os_mmap(MAP_FIXED) over it, after
  *   which the sealed code must still run.
  *
- * Each check prints "seal: <check>: ok" or "seal: <check>: FAIL"; the result
- * line's status is the number of failures. [-t TAG] /seal on the command line.
+ * Each check prints "seal: <check>: ok" or "seal: <check>: FAIL", then
+ * "seal-checks: N" (a crash part-way leaves it out); the result line's status
+ * is the number of failures. [-t TAG] /seal on the command line.
  */
 #include <stddef.h> /* before WAMR's headers: musl then defines offsetof first */
 #include <stdint.h>
@@ -29,10 +31,11 @@
 
 static const uint32_t code[] = {0x52800540, 0xd65f03c0}; /* mov w0,#42; ret */
 static char pfx[80] = "wamr";
-static int failures;
+static int failures, checks;
 
 static void check(const char *name, int ok)
 {
+	checks++;
 	printf("seal: %s: %s\n", name, ok ? "ok" : "FAIL");
 	if (!ok)
 		failures++;
@@ -61,7 +64,7 @@ static int call(void *p)
 int main(int argc, char *argv[])
 {
 	size_t pg = (size_t)getpagesize();
-	uint8_t *early, *m, *raw, *gone, *g, *g2;
+	uint8_t *early, *m, *raw, *gone, *g3, *g, *g2;
 
 	if (argc > 2 && !strcmp(argv[1], "-t")) {
 		snprintf(pfx, sizeof(pfx), "wamr[%s]", argv[2]);
@@ -97,8 +100,8 @@ int main(int argc, char *argv[])
 	check("RX past the end of a load mapping refused",
 	      rx(m + pg, 2 * pg) != 0);
 	os_munmap(gone, pg);
-	check("RX on an unmapped load mapping, remapped behind the layer, "
-	      "refused",
+	check("RX on a load mapping unmapped through os_munmap, remapped "
+	      "behind the layer, refused",
 	      mmap(gone, pg, PROT_READ | PROT_WRITE,
 		   MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1,
 		   0) == (void *)gone &&
@@ -106,14 +109,18 @@ int main(int argc, char *argv[])
 	wasmbox_load_end();
 	check("RX after the load refused", rx(m, pg) != 0);
 
+	/* The grant goes to the middle page of three, so the overlap checks
+	 * below hit mapped pages on both sides. */
 	wasmbox_load_begin();
-	g = os_map(NULL, pg, 0);
+	g3 = os_map(NULL, 3 * pg, 0);
 	g2 = os_map(NULL, pg, 0);
-	check("setup: second load's mappings", g && g2);
-	if (!g || !g2) {
+	check("setup: second load's mappings", g3 && g2);
+	if (!g3 || !g2) {
+		printf("seal-checks: %d\n", checks);
 		printf("\n%s: /seal exited with %d\n", pfx, failures);
 		return failures;
 	}
+	g = g3 + pg;
 	memcpy(g, code, sizeof(code));
 	memcpy(g2, code, sizeof(code));
 	os_icache_flush(g, sizeof(code));
@@ -126,8 +133,14 @@ int main(int argc, char *argv[])
 	      os_mprotect(g, pg, MMAP_PROT_READ | MMAP_PROT_WRITE) != 0);
 	check("mprotect R over sealed code refused",
 	      os_mprotect(g, pg, MMAP_PROT_READ) != 0);
+	check("control: mprotect next to sealed code allowed",
+	      os_mprotect(g - pg, pg, MMAP_PROT_READ) == 0 &&
+		  os_mprotect(g + pg, pg, MMAP_PROT_READ) == 0);
 	check("mprotect overlapping sealed code refused",
-	      os_mprotect(g - pg, 2 * pg, MMAP_PROT_READ) != 0);
+	      os_mprotect(g - pg, 2 * pg, MMAP_PROT_READ) != 0 &&
+		  os_mprotect(g, 2 * pg, MMAP_PROT_READ) != 0);
+	check("mprotect with a wrapping size refused",
+	      os_mprotect(g, SIZE_MAX - pg, MMAP_PROT_READ) != 0);
 	os_munmap(g, pg);
 	check("os_munmap of sealed code refused: it still runs", call(g) == 42);
 	os_munmap(g - pg, 2 * pg);
@@ -137,6 +150,7 @@ int main(int argc, char *argv[])
 	      os_map(g, pg, MMAP_MAP_FIXED) == NULL);
 	check("after MAP_FIXED, the sealed code still runs", call(g) == 42);
 
+	printf("seal-checks: %d\n", checks);
 	printf("\n%s: /seal exited with %d\n", pfx, failures);
 	return failures;
 }

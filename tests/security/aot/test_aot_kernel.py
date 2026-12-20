@@ -45,7 +45,6 @@ KERNEL = os.path.join(OUT, "aottest", "wasmbox_qemu-arm64")
 DENY_KERNEL = os.path.join(OUT, "aotdeny", "wasmbox_qemu-arm64")
 SEAL_KERNEL = os.path.join(OUT, "sealprobe", "wasmbox_qemu-arm64")
 HELLO_CPIO = os.path.join(OUT, "hello.cpio")
-SEAL_CHECKS = 18  # the check() calls in sealprobe.c
 AOT = os.path.join(OUT, "bench", "aot", "cpu_work.aot")
 WASM = os.path.join(OUT, "tests", "rootfs", "cpu_work.wasm")
 MiB = 1 << 20
@@ -206,11 +205,13 @@ def main():
                        capture_output=True, timeout=900)
     lines = [ln for ln in p.stdout.decode(errors="replace").splitlines()
              if ln.startswith("seal: ")]
+    total = [ln for ln in p.stdout.decode(errors="replace").splitlines()
+             if ln.startswith("seal-checks: ")]
     for ln in lines:
         check("sealed exec: " + ln[len("seal: "):].rsplit(": ", 1)[0], ln.endswith(": ok"), ln)
-    check("sealed exec: the probe ran all %d checks and exited 0" % SEAL_CHECKS,
-          p.returncode == 0 and len(lines) == SEAL_CHECKS,
-          (p.returncode, len(lines), p.stderr[-300:]))
+    check("sealed exec: the probe ran all its checks (%d) and exited 0" % len(lines),
+          p.returncode == 0 and len(lines) >= 18 and total == ["seal-checks: %d" % len(lines)],
+          (p.returncode, len(lines), total, p.stderr[-300:]))
 
     shutil.rmtree(scratch, ignore_errors=True)
     print("test_aot_kernel: %d/%d passed" % (count - len(failures), count))

@@ -132,6 +132,12 @@ static void forget(uintptr_t a, size_t len)
 #define sealed(addr, len) 0
 #endif
 
+/* Does [addr, addr + len) wrap past the top of the address space? */
+static int wraps(const void *addr, size_t len)
+{
+	return len > UINTPTR_MAX - (uintptr_t)addr;
+}
+
 static size_t page_round(size_t size)
 {
 	size_t page = (size_t)getpagesize();
@@ -154,7 +160,7 @@ void *os_mmap(void *hint, size_t size, int prot, int flags, os_file_handle file)
 	size_t len = page_round(size);
 	void *addr;
 
-	if (!len || (prot & MMAP_PROT_EXEC) ||
+	if (!len || (prot & MMAP_PROT_EXEC) || wraps(hint, len) ||
 	    file != os_get_invalid_handle() || !leaves_reserve(len))
 		return NULL;
 	if (flags & MMAP_MAP_FIXED) {
@@ -184,7 +190,7 @@ void os_munmap(void *addr, size_t size)
 {
 	size_t len = page_round(size);
 
-	if (!addr || !len || sealed(addr, len))
+	if (!addr || !len || wraps(addr, len) || sealed(addr, len))
 		return; /* sealed code stays mapped until the guest exits */
 #ifdef WASMBOX_AOT
 	forget((uintptr_t)addr, len);
@@ -203,7 +209,7 @@ int os_mprotect(void *addr, size_t size, int prot)
 	 */
 	if (!addr || !size)
 		return (prot & MMAP_PROT_EXEC) ? -1 : 0;
-	if (!len || sealed(addr, len))
+	if (!len || wraps(addr, len) || sealed(addr, len))
 		return -1;
 #if defined(WASMBOX_AOT) && !defined(WASMBOX_TEST_DENY_EXEC)
 	if (prot & MMAP_PROT_EXEC) {

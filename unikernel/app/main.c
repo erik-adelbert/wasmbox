@@ -433,8 +433,6 @@ int main(int argc, char *argv[])
 		runio_status(RUNIO_KIND_REFUSED, 0);
 		goto out_buf;
 	}
-#endif
-#ifdef WASMBOX_AOT
 	wasmbox_load_begin(); /* sealed exec: the one grant, inside the load */
 	module = wasm_runtime_load(buf, size, err, sizeof(err));
 	wasmbox_load_end();

@@ -59,7 +59,7 @@ if [[ "${1:-}" != --inside ]]; then
   docker image inspect "$image" >/dev/null 2>&1 || docker build -q -t "$image" "$here" >/dev/null
   # As the calling user: nothing root-owned is left in the work dir.
   # shellcheck disable=SC2086 # variants are single words, checked above
-  exec docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp \
+  exec docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp -e WASMBOX_KEEP_BUILD \
     -v "$here":/u:ro -v "$(cd "$here/../tests/security/wx" && pwd)":/s:ro \
     -v "$(cd "$here/../tests/security/aot" && pwd)":/sa:ro -v "$work":/w "$image" bash /u/build.sh --inside $variants
 fi
