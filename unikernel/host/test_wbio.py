@@ -317,6 +317,7 @@ class InputDisk(Tmp):
         broken(lambda b: struct.pack_into("<I", b, at + 44, 2), 'params: aot')
         broken(lambda b: struct.pack_into("<I", b, at + 40, 1), 'params: fuel in an AOT run')
         broken(lambda b: b.__setitem__(at + 48, 1), 'reserved header')  # after the block
+        broken(lambda b: b.__setitem__(at - 1, 1), 'reserved header')  # between table and block
         broken(lambda b: struct.pack_into("<Q", b, at + 16, 0), 'params: memory')
         # A version 2 header with the mark's bytes set: they are reserved there.
         v2, _ = self.build(params=wbio.pack_params(**self.PARAMS))

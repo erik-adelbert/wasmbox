@@ -419,12 +419,21 @@ for kernel_flags, which in (((), "product"), (("--fuel", "1000"), "fuel")):
 
 # The test launcher boots an AOT-marked disk only on a kernel that refuses it or a test kernel:
 # never on the product's aot kernel, nor on a kernel outside the build's out/ (exit 2, before
-# any boot). The aot kernel need not exist: the refusal comes first.
+# any boot). The aot kernel need not exist: the refusal comes first. (The guard is complete
+# once the aot kernel takes only marked disks, #146.)
 aot_kernel = os.path.join(wbcli.work_dir(), "out", "aot", "wasmbox_qemu-arm64")
+product_kernel = os.path.join(wbcli.work_dir(), "out", "product", "wasmbox_qemu-arm64")
 elsewhere = os.path.join(SCRATCH, "kernel-copy")
-shutil.copyfile(os.path.join(wbcli.work_dir(), "out", "product", "wasmbox_qemu-arm64"), elsewhere)
+shutil.copyfile(product_kernel, elsewhere)
+lookalike = os.path.join(SCRATCH, "out", "product", "wasmbox_qemu-arm64")  # not the build's out/
+os.makedirs(os.path.dirname(lookalike))
+shutil.copyfile(product_kernel, lookalike)
+via_link = os.path.join(SCRATCH, "aot-link")
+os.symlink(aot_kernel, via_link)
 for kernel, which in ((aot_kernel, "the product's aot kernel"),
-                      (elsewhere, "a kernel outside out/")):
+                      (via_link, "the aot kernel through a symlink"),
+                      (elsewhere, "a kernel outside out/"),
+                      (lookalike, "a kernel in a look-alike out/product/")):
     pj = os.path.join(SCRATCH, "v3.json")
     p = subprocess.run([sys.executable, WASMBOX_TEST, "run", "--json", pj, "--kernel", kernel,
                         "--input-disk", v3, mod], capture_output=True, timeout=60)
