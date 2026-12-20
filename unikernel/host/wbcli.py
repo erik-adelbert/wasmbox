@@ -854,6 +854,8 @@ def pool_main(opts):
         die("%d slots of %d MiB are more than this machine's %d MiB" %
             (opts.size, opts.guest_ram, host))
     accel = opts.accel or ("kvm" if kvm_usable() else "tcg")
+    if opts.aot and opts.kernel:
+        die("--aot picks the aot kernel: not with --kernel")
     kernel = os.path.abspath(opts.kernel or os.path.join(
         work_dir(), "out", "aot" if opts.aot else "product", "wasmbox_qemu-arm64"))
     if not os.path.isfile(kernel):
@@ -1078,38 +1080,41 @@ def main(start=None, test=False):
     opts.rw = [i for i, g in enumerate(opts.grants) if g[2]]
     opts.tree_cap = opts.dir_out_max if opts.rw else 0
     mark("parsed")
-    try:
-        for f in (opts.kernel, opts.rootfs or opts.kernel, opts.module):
-            if not os.path.isfile(f):
-                raise RuntimeError("missing %s (unikernel/build.sh builds the kernel)" % f)
-        result = why = None
-        if opts.aot:
-            # Compiled (or from the cache) before anything boots; a failure fails the run.
-            # The module's path resolved once (the interpreter follows a symlink too);
-            # read_module then refuses one in its place.
-            data = wbcache.compiled(
-                wbaot.read_module(os.path.realpath(opts.module)),
-                wbaot.bundle_dir(work_dir()), info=opts.aot_info)
-            # One private copy for this run, cold or pooled: what goes on the input disk.
-            aot_dir = tempfile.mkdtemp(prefix="wasmbox-aot.")  # 0700
-            opts.aot_path = os.path.join(aot_dir, "module.aot")
-            fd = os.open(opts.aot_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_CLOEXEC,
-                         0o600)
-            with os.fdopen(fd, "wb") as f:
-                f.write(data)
-            mark("aot")
-        if opts.pool:
-            result, stdout, stderr = run_pooled(opts, opts.module, opts.args)
-            if result is None:
-                why = stdout
-        if result is None:
-            result, stdout, stderr = run(opts, opts.module, opts.args)
+    try:  # the run's private .aot copy goes on every path, an interrupt or a bug included
+        try:
+            for f in (opts.kernel, opts.rootfs or opts.kernel, opts.module):
+                if not os.path.isfile(f):
+                    raise RuntimeError("missing %s (unikernel/build.sh builds the kernel)" % f)
+            result = why = None
+            if opts.aot:
+                # Compiled (or from the cache) before anything boots; a failure fails the run.
+                # The module's path resolved once (the interpreter follows a symlink too);
+                # read_module then refuses one in its place.
+                data = wbcache.compiled(
+                    wbaot.read_module(os.path.realpath(opts.module)),
+                    wbaot.bundle_dir(work_dir()), info=opts.aot_info)
+                # One private copy for this run, cold or pooled: what goes on the input disk.
+                aot_dir = tempfile.mkdtemp(prefix="wasmbox-aot.")  # 0700
+                opts.aot_path = os.path.join(aot_dir, "module.aot")
+                fd = os.open(opts.aot_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_CLOEXEC,
+                             0o600)
+                with os.fdopen(fd, "wb") as f:
+                    f.write(data)
+                mark("aot")
             if opts.pool:
-                result["pool_fallback"] = why
-    except (RuntimeError, ValueError, OSError, subprocess.CalledProcessError) as e:
-        result, stdout, stderr = {"status": "host-error", "code": None, "error": str(e)}, b"", b""
-    if aot_dir:
-        shutil.rmtree(aot_dir, ignore_errors=True)
+                result, stdout, stderr = run_pooled(opts, opts.module, opts.args)
+                if result is None:
+                    why = stdout
+            if result is None:
+                result, stdout, stderr = run(opts, opts.module, opts.args)
+                if opts.pool:
+                    result["pool_fallback"] = why
+        except (RuntimeError, ValueError, OSError, subprocess.CalledProcessError) as e:
+            result, stdout, stderr = {"status": "host-error", "code": None,
+                                      "error": str(e)}, b"", b""
+    finally:
+        if aot_dir:
+            shutil.rmtree(aot_dir, ignore_errors=True)
     result["mode"] = "aot" if opts.aot else "interp"
     result.update(opts.aot_info)
     sys.stdout.buffer.write(stdout)

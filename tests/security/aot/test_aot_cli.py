@@ -108,7 +108,8 @@ def wasmbox(cache, *args, env=None):
         except (OSError, ValueError):
             result = None
     if pooled and result and result.get("kernel"):  # it booted
-        POOL["paths"].append((result.get("path"), result.get("pool_fallback")))
+        POOL["paths"].append((result.get("path"), result.get("kernel"),
+                              result.get("pool_fallback")))
     return p.returncode, result, p.stdout, p.stderr
 
 
@@ -145,7 +146,15 @@ def main():
         shutil.rmtree(scratch, ignore_errors=True)
 
 
+def leftovers():
+    """The CLI's private .aot copies (wasmbox-aot.*) in the temporary directory."""
+    t = tempfile.gettempdir()
+    return {n for n in os.listdir(t) if n.startswith("wasmbox-aot.")}
+
+
 def run(scratch):
+    before = leftovers()
+
     def fresh(name):
         return os.path.join(scratch, name)  # missing: the CLI creates it
 
@@ -342,8 +351,17 @@ def run(scratch):
               (rc, r and r.get("pool_fallback")))
         check("pooled: every --aot run that booted ran in the pool's slots (%d runs)"
               % len(POOL["paths"]), len(POOL["paths"]) >= 8 and
-              all(p == "pooled" for p, _ in POOL["paths"]), POOL["paths"])
+              all(p == "pooled" and k == "aot" for p, k, _ in POOL["paths"]), POOL["paths"])
+        wait_paused()
+        rc, r, out, err = wasmbox(cache, "--kernel", AOT_KERNEL, "--pool", POOL["sock"], HELLO)
+        check("pooled: the aot kernel named without --aot at the --aot pool: cold, refused by "
+              "the aot kernel (a wasm, no AOT mark)",
+              r and r["path"] == "cold" and r["status"] == "refused" and
+              "its own kernel" in (r.get("pool_fallback") or ""),
+              (rc, r and (r.get("status"), r.get("pool_fallback"))))
 
+    check("no private .aot copy left in %s" % tempfile.gettempdir(),
+          leftovers() <= before, leftovers() - before)
     print("test_aot_cli: %d/%d passed" % (count - len(failures), count))
     return 1 if failures else 0
 
