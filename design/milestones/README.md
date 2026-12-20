@@ -2,8 +2,9 @@
 
 Each milestone lists acceptance criteria that a machine or a reproducible measurement can check.
 Status: `M0` is complete (signed off 2026-12-16; follow-ups in the GitHub milestone).
-`M1` is complete (signed off 2026-12-17, review in `m1-review.md`). `M2` is accepted
-(2026-12-17). `M3`–`M4` are **proposed drafts**: Erika accepts or edits them before work starts. Tasks live in GitHub issues under the matching GitHub milestone.
+`M1` is complete (signed off 2026-12-17, review in `m1-review.md`). `M2` is complete
+(signed off 2026-12-20, review in `m2-review.md`).
+"AOT: compiled execution" (ADR 0009) is in progress, between M2 and M3. `M3`–`M4` are **proposed drafts**: Erika accepts or edits them before work starts. Tasks live in GitHub issues under the matching GitHub milestone.
 
 ## M0: Harness (constrained dev and CI)
 
@@ -31,7 +32,7 @@ Goal: a Unikraft unikernel embedding WAMR runs a WASI `hello.wasm` under QEMU/KV
 - Baseline captured for comparison: the same module under `wasmtime` and under WAMR `iwasm` on Linux.
 - ADR: WAMR execution mode (interpreter, fast-JIT or AOT) for M1, with justification.
 
-## M2: Complete WASM execution platform (accepted 2026-12-17)
+## M2: Complete WASM execution platform (done 2026-12-20)
 
 Goal: a usable sandbox runner for agent-generated code.
 

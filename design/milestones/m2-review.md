@@ -1,5 +1,7 @@
 # M2 review: a complete WASM execution platform
 
+**Signed off by Erika on 2026-12-20: M2 is done.**
+
 For Erika, before M3 starts (2026-12-19). M2's issues are closed (#37–#45, #62, #83, #94, #95)
 except #105, whose measurement is done and whose decision is ADR 0008 (proposed, §6). Everything
 below links to its evidence; nothing here is new work.
