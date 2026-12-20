@@ -1,0 +1,181 @@
+"""The blessed runtimes (ADR 0009 decision 11, #150): unikernel/blessed.json, and the build of
+their .aot files.
+
+build: for each runtime, fetch its wasm by URL (or reuse a download), check the download's and
+the wasm's sha256 (a zip's member extracted first), then compile it with the pinned wamrc
+bundle through wbaot (its jail, its output checks: magic, version, no LSE atomic). The bundle
+must be the one the list pins (its SHA256SUMS' sha256) and wbaot's flags the list's. An .aot
+whose sha256 isn't the pinned one is refused: nothing is written for it, and the build fails.
+Output: <work>/out/blessed/<name>.aot (0644) and blessed.txt (what was built, from what).
+
+Usage: python3 unikernel/host/wbblessed.py build [--only NAME] [--modules DIR]
+  --modules DIR  where downloads are kept and reused (default <work>/out/blessed/src)
+"""
+import argparse
+import hashlib
+import io
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import zipfile
+
+HERE = os.path.dirname(os.path.realpath(__file__))
+sys.path.insert(0, HERE)
+import wbaot  # noqa: E402
+
+LIST = os.path.join(os.path.dirname(HERE), "blessed.json")
+HEX64 = set("0123456789abcdef")
+
+
+class BlessedError(RuntimeError):
+    pass
+
+
+def _hex(v):
+    return isinstance(v, str) and len(v) == 64 and set(v) <= HEX64
+
+
+def load(path=LIST):
+    """The list, checked for shape: every pin a sha256, names unique and plain."""
+    with open(path) as f:
+        data = json.load(f)
+    if data.get("version") != 1:
+        raise BlessedError("%s: unknown version" % path)
+    w = data.get("wamrc") or {}
+    if not _hex(w.get("bundle_sha256sums")) or not isinstance(w.get("flags"), list):
+        raise BlessedError("%s: wamrc pins" % path)
+    names = set()
+    for r in data.get("runtimes", []):
+        n = r.get("name")
+        if not (isinstance(n, str) and n.isalnum() and n.islower()) or n in names:
+            raise BlessedError("%s: bad or repeated name %r" % (path, n))
+        names.add(n)
+        for k in ("url_sha256", "wasm_sha256", "aot_sha256"):
+            if not _hex(r.get(k)):
+                raise BlessedError("%s: %s: %s is not a sha256" % (path, n, k))
+        if not str(r.get("url", "")).startswith("https://"):
+            raise BlessedError("%s: %s: url must be https" % (path, n))
+        for k in ("wasm_size", "aot_size"):
+            if not isinstance(r.get(k), int) or r[k] <= 0:
+                raise BlessedError("%s: %s: %s" % (path, n, k))
+    return data
+
+
+def sha256(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+def fetch(r, cache):
+    """The runtime's download, from cache if its sha256 matches, else by curl (pinned)."""
+    name = os.path.basename(r["url"])
+    path = os.path.join(cache, name)
+    if os.path.isfile(path):
+        with open(path, "rb") as f:
+            data = f.read()
+        if sha256(data) == r["url_sha256"]:
+            return data
+    os.makedirs(cache, exist_ok=True)
+    with tempfile.NamedTemporaryFile(dir=cache, prefix=".part-", delete=False) as t:
+        part = t.name
+    try:
+        subprocess.run(["curl", "-sSfL", "--retry", "3", "-o", part, r["url"]], check=True)
+        with open(part, "rb") as f:
+            data = f.read()
+        if sha256(data) != r["url_sha256"]:
+            raise BlessedError("%s: download sha256 %s, pinned %s" % (
+                r["name"], sha256(data), r["url_sha256"]))
+        os.rename(part, path)
+    finally:
+        if os.path.exists(part):
+            os.unlink(part)
+    return data
+
+
+def wasm_of(r, download):
+    """The runtime's wasm: the download itself, or its zip member; checked against the pin."""
+    data = download
+    if r.get("member"):
+        with zipfile.ZipFile(io.BytesIO(download)) as z:
+            data = z.read(r["member"])
+    if len(data) != r["wasm_size"] or sha256(data) != r["wasm_sha256"]:
+        raise BlessedError("%s: wasm sha256 %s (%d bytes), pinned %s (%d)" % (
+            r["name"], sha256(data), len(data), r["wasm_sha256"], r["wasm_size"]))
+    return data
+
+
+def check_bundle(blessed, bundle):
+    """The bundle is the pinned one (verified file by file), and wbaot's flags the list's."""
+    got = wbaot.verify_bundle(bundle)
+    want = blessed["wamrc"]["bundle_sha256sums"]
+    if got != want:
+        raise BlessedError("the wamrc bundle's SHA256SUMS is %s, the list pins %s" % (got, want))
+    if list(wbaot.WAMRC_FLAGS) != blessed["wamrc"]["flags"]:
+        raise BlessedError("wbaot's wamrc flags %s aren't the list's %s" % (
+            list(wbaot.WAMRC_FLAGS), blessed["wamrc"]["flags"]))
+    return got
+
+
+def build(work, only=None, modules=None, log=sys.stdout, blessed=None, out=None,
+          compile_kw=None, fetcher=None):
+    """blessed (a loaded list), out, compile_kw (wbaot.compile's, e.g. a stand-in wamrc) and
+    fetcher (r, modules -> bytes): for tests."""
+    blessed = blessed or load()
+    bundle = wbaot.bundle_dir(work)
+    sums = check_bundle(blessed, bundle)
+    out = out or os.path.join(work, "out", "blessed")
+    os.makedirs(out, exist_ok=True)
+    modules = modules or os.path.join(out, "src")
+    lines, bad = ["bundle SHA256SUMS: %s" % sums, "flags: %s" % " ".join(wbaot.WAMRC_FLAGS)], []
+    for r in blessed["runtimes"]:
+        if only and r["name"] != only:
+            continue
+        wasm = wasm_of(r, (fetcher or fetch)(r, modules))
+        target = os.path.join(out, r["name"] + ".aot")
+        try:
+            # the jail; magic, version and LSE checked
+            aot = wbaot.compile_to(wasm, bundle, **(compile_kw or {}))
+        except wbaot.CompileError:
+            if os.path.exists(target):
+                os.unlink(target)
+            raise
+        got = sha256(aot)
+        if got != r["aot_sha256"] or len(aot) != r["aot_size"]:
+            bad.append("%s: .aot sha256 %s (%d bytes), pinned %s (%d)" % (
+                r["name"], got, len(aot), r["aot_sha256"], r["aot_size"]))
+            if os.path.exists(target):
+                os.unlink(target)  # never leave a stale, once-good file looking current
+            continue
+        with tempfile.NamedTemporaryFile(dir=out, prefix=".part-", delete=False) as t:
+            t.write(aot)
+        os.chmod(t.name, 0o644)
+        os.rename(t.name, target)
+        lines.append("%s: %s, wasm %s, .aot %s (%d bytes)" % (
+            r["name"], r["version"], r["wasm_sha256"], got, len(aot)))
+        log.write("blessed: %s ok (%s)\n" % (r["name"], got))
+    with open(os.path.join(out, "blessed.txt"), "w") as f:
+        f.write("\n".join(lines + bad) + "\n")
+    if bad:
+        raise BlessedError("refused, not the pinned bytes:\n  " + "\n  ".join(bad))
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    b = sub.add_parser("build")
+    b.add_argument("--only")
+    b.add_argument("--modules")
+    a = ap.parse_args()
+    import wbcli
+    try:
+        build(wbcli.work_dir(), a.only, a.modules)
+    except (BlessedError, wbaot.CompileError, OSError, ValueError,
+            subprocess.CalledProcessError, KeyError, zipfile.BadZipFile) as e:
+        sys.stderr.write("wbblessed: %s\n" % e)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
