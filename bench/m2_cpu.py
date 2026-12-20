@@ -108,8 +108,8 @@ def main():
     configs = {"product": (product, None, "host"), "fuel_kernel": (fuel_kernel, None, "host"),
                "fuel_kernel_limit": (fuel_kernel, FUEL, "host"),
                "product_thp_off": (product, None, "off")}
-    # #111 (spike): the aot kernel and cpu_work.aot, when the artifact has them
-    # (design/research/aot-spike/build-bench.sh).
+    # #111, #146: the aot kernel (its aottest build) and cpu_work.aot, when the artifact has
+    # them (design/research/aot-spike/build-bench.sh).
     aot_kernel = m1.aottest_kernel(out)
     aot_mod = os.path.join(out, "bench", "aot", "cpu_work.aot")
     if aot_kernel and os.path.isfile(aot_mod):
@@ -213,6 +213,7 @@ def main():
         "native": native_res,
         "iwasm_builds": m1.read(os.path.join(out, "bench", "iwasm.txt")),
         "aot_build": m1.read(os.path.join(out, "bench", "aot", "aot.txt")),
+        "aot_kernel_sha256": m1.sha256(aot_kernel) if aot_mod else None,
     })
     path = a.out or os.path.join(
         ROOT, "bench", "results", f"m2-cpu-{now:%Y%m%dT%H%M%SZ}-{(commit or 'nocommit')[:12]}.json")

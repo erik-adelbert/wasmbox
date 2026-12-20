@@ -419,8 +419,8 @@ for kernel_flags, which in (((), "product"), (("--fuel", "1000"), "fuel")):
 
 # The test launcher boots an AOT-marked disk only on a kernel that refuses it or a test kernel:
 # never on the product's aot kernel, nor on a kernel outside the build's out/ (exit 2, before
-# any boot). The aot kernel need not exist: the refusal comes first. (The guard is complete
-# once the aot kernel takes only marked disks, #146.)
+# any boot). The aot kernel need not exist: the refusal comes first. The aot kernel takes
+# nothing but marked disks (#146, tests/security/aot/), so no crafted disk runs native code on it.
 aot_kernel = os.path.join(wbcli.work_dir(), "out", "aot", "wasmbox_qemu-arm64")
 product_kernel = os.path.join(wbcli.work_dir(), "out", "product", "wasmbox_qemu-arm64")
 elsewhere = os.path.join(SCRATCH, "kernel-copy")

@@ -167,15 +167,25 @@ def main():
         with open(d, "rb") as f:
             check("  %s: the host's copy of the disk is untouched" % label, f.read() == before)
 
-    # No disks: the M1 initrd path, which carries no mark.
-    log = os.path.join(scratch, "initrd.log")
-    p = subprocess.run([RUN_SH, "-k", KERNEL, "-l", log], capture_output=True, timeout=900)
-    with open(log, "rb") as f:
-        con = f.read()
-    check("refused: a boot with no disks (the initrd path), hello never runs",
-          p.returncode != 0 and b"runs only from marked disks" in con and
-          b"hello from wasm" not in con, (p.returncode, con[-300:]))
+    # No disks: the M1 initrd path, which carries no mark. Twice: the default hello (wasm), and
+    # a real .aot in the initrd, the case the no-disks rule exists for (the module check alone
+    # would pass it).
+    initrd = os.path.join(scratch, "aot.cpio")
+    with open(initrd, "wb") as f:
+        f.write(wbio._cpio_entry("dev", 0o40755) + wbio._cpio_entry("tmp", 0o41777) +
+                wbio._cpio_entry("cpu_work.aot", 0o100644, aot) +
+                wbio._cpio_entry("TRAILER!!!", 0))  # the mount points, as write_rootfs
+    for label, extra in (("hello.wasm", []), ("a real .aot", ["-i", initrd, "/cpu_work.aot"])):
+        log = os.path.join(scratch, "initrd.log")
+        p = subprocess.run([RUN_SH, "-k", KERNEL, "-l", log, *extra], capture_output=True,
+                           timeout=900)
+        with open(log, "rb") as f:
+            con = f.read()
+        check("refused: a boot with no disks (the initrd path, %s), nothing run" % label,
+              p.returncode != 0 and b"runs only from marked disks" in con and
+              b"load:" not in con and b"exited with" not in con, (p.returncode, con[-300:]))
 
+    shutil.rmtree(scratch, ignore_errors=True)
     print("test_aot_kernel: %d/%d passed" % (count - len(failures), count))
     return 1 if failures else 0
 

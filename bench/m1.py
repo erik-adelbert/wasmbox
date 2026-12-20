@@ -251,7 +251,8 @@ def aottest_kernel(out):
     built apart, the only AOT-capable kernel the test launcher boots a crafted marked disk on
     (ADR 0009 decision 4). unikernel/build.sh's out/aottest/ if there is one, else the CI
     artifact's (design/research/aot-spike/build-bench.sh, out/bench/aot/), installed there.
-    None if neither exists."""
+    None if neither exists. Record m1.sha256() of the kernel returned, the one booted: a local
+    out/aottest/ may be newer than the artifact's aot.txt describes."""
     dst = os.path.join(out, "aottest", "wasmbox_qemu-arm64")
     if os.path.isfile(dst):
         return dst

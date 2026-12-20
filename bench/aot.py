@@ -298,7 +298,6 @@ def main():
                     "grant": "the zip's lib/ at /lib, read-only", "memory": "256M"},
     }
     workloads = {k: v for k, v in workloads.items() if k in mods}
-    aot_txt = m1.read(os.path.join(out, "bench", "aot", "aot.txt")) or ""
     commit = m1.sh(["git", "-C", ROOT, "rev-parse", "HEAD"]) or os.environ.get("GITHUB_SHA")
     now = datetime.datetime.now(datetime.timezone.utc)
     result = m1.public({
@@ -314,9 +313,8 @@ def main():
             "unikernel": m1.read(os.path.join(out, "versions.txt")),
             "wamrc_build": m1.read(os.path.join(out, "bench", "wamrc", "wamrc.txt")),
             "libllvm19": m1.sh(["dpkg-query", "-W", "-f=${Version}", "libllvm19"]),
-            # Only the kernel's line: aot.txt's wamrc is the CI spike's, not the one timed here.
-            "aot_kernel_sha256": next((ln.split(": ", 1)[1] for ln in aot_txt.splitlines()
-                                       if ln.startswith("kernel sha256: ")), None),
+            # The kernel booted (out/aottest/ may be newer than aot.txt describes).
+            "aot_kernel_sha256": m1.sha256(aot_kernel),
             "modules": m1.read(os.path.join(mods_dir, "modules.txt")),
             "python": platform.python_version(),
         },
