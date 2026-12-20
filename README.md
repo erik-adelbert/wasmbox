@@ -8,8 +8,15 @@ WebAssembly runtime ([WAMR](https://github.com/bytecodealliance/wasm-micro-runti
 > combining a library OS with a lightweight WebAssembly runtime, without compromising the
 > isolation guarantees?
 
-Status: **milestone 0: development harness**. See [`STATE.md`](STATE.md) and
-[`design/milestones`](design/milestones/README.md).
+Status:
+
+- **M0** (development harness) and **M1** (Unikraft + WAMR "hello") are complete.
+- **M2** (a complete WASM execution platform: the `wasmbox run` CLI, WASI with explicit grants,
+  limits, a guest pool) is done; its [review](design/milestones/m2-review.md) waits for sign-off.
+- **In progress:** "AOT: compiled execution" ([ADR 0009](design/adr/0009-aot-product-path.md)).
+- **Next:** M3.
+
+See [`STATE.md`](STATE.md) and [`design/milestones`](design/milestones/README.md).
 
 ## Working on it
 

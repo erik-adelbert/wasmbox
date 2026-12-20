@@ -3,7 +3,8 @@
 Each milestone lists acceptance criteria that a machine or a reproducible measurement can check.
 Status: `M0` is complete (signed off 2026-12-16; follow-ups in the GitHub milestone).
 `M1` is complete (signed off 2026-12-17, review in `m1-review.md`). `M2` is accepted
-(2026-12-17). `M3`–`M4` are **proposed drafts**: Erika accepts or edits them before work starts. Tasks live in GitHub issues under the matching GitHub milestone.
+(2026-12-17) and its work is done; its review, `m2-review.md`, waits for Erika's sign-off.
+"AOT: compiled execution" (ADR 0009) is in progress, between M2 and M3. `M3`–`M4` are **proposed drafts**: Erika accepts or edits them before work starts. Tasks live in GitHub issues under the matching GitHub milestone.
 
 ## M0: Harness (constrained dev and CI)
 
