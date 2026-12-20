@@ -42,6 +42,7 @@ import m1  # noqa: E402
 import wbio  # noqa: E402
 
 WASMBOX = os.path.join(ROOT, "unikernel", "host", "wasmbox")
+WASMBOX_TEST = os.path.join(ROOT, "unikernel", "tests", "wasmbox-test")  # takes --input-disk
 # The flags ADR 0009 decision 5 fixes.
 WAMRC_FLAGS = ["--target=aarch64v8", "--cpu=cortex-a72", "--bounds-checks=1",
                "--stack-bounds-checks=1", "--disable-simd"]
@@ -231,7 +232,8 @@ def main():
 
         def cmd(name, wl, mode, ram=None):
             args, env, grant, _, mem = loads[(name, wl)]
-            c = [sys.executable, WASMBOX, "run", "--json", "-", "--timeout", str(RUN_TIMEOUT_S),
+            c = [sys.executable, WASMBOX if mode == "interp" else WASMBOX_TEST, "run", "--json",
+                 "-", "--timeout", str(RUN_TIMEOUT_S),
                  "--thp", "off", "--memory", mem] + sum((["--env", e] for e in env), [])
             if ram:
                 c += ["--guest-ram", str(ram)]

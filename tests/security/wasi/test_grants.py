@@ -28,6 +28,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(HERE)))
 HOST = os.path.join(ROOT, "unikernel", "host")
 WASMBOX = os.path.join(HOST, "wasmbox")
+WASMBOX_TEST = os.path.join(os.path.dirname(HOST), "tests", "wasmbox-test")  # --input-disk
 sys.path.insert(0, HOST)
 import wbio  # noqa: E402
 
@@ -193,7 +194,8 @@ def run(mod, *flags):
     j = os.path.join(SCRATCH, "r.json")
     if os.path.exists(j):
         os.remove(j)
-    p = subprocess.run([sys.executable, WASMBOX, "run", "--json", j, *flags, mod],
+    cli = WASMBOX_TEST if "--input-disk" in flags else WASMBOX
+    p = subprocess.run([sys.executable, cli, "run", "--json", j, *flags, mod],
                        capture_output=True, timeout=900)
     r = {"status": "usage"}
     if os.path.exists(j):

@@ -32,6 +32,7 @@ import m1  # noqa: E402
 import wbio  # noqa: E402
 
 WASMBOX = os.path.join(ROOT, "unikernel", "host", "wasmbox")
+WASMBOX_TEST = os.path.join(ROOT, "unikernel", "tests", "wasmbox-test")  # takes --input-disk
 FUEL = (1 << 31) - 1
 METHOD = {
     "module": "unikernel/tests/cpu_work.c: per round, a sieve, an insertion sort of 256 words "
@@ -46,7 +47,7 @@ METHOD = {
     "aot": "#111 (spike): the aot kernel (the product plus WAMR's AOT runtime) running "
            "cpu_work.wasm interpreted (aot_kernel_interp) and cpu_work.aot (aot_kernel_aot), "
            "compiled by wamrc with the flags in aot_build, delivered on an input disk built "
-           "beforehand (wasmbox run --input-disk; the module still sizes guest RAM). Same "
+           "beforehand (wasmbox-test run --input-disk; the module still sizes guest RAM). Same "
            "rounds, same checksum, same timing as the rest.",
     "native": "#94: cpu_work under iwasm on the host, no VM, in turn with the rest: iwasm "
               "(the unikernel's WAMR configuration at -O2, as Unikraft's CONFIG_OPTIMIZE_PERF "
@@ -72,7 +73,8 @@ def native(binary, mod, rounds):
 
 
 def once(kernel, mod, rounds, fuel, thp="host", disk=None):
-    cmd = [sys.executable, WASMBOX, "run", "--kernel", kernel, "--json", "-", "--timeout", "600",
+    cmd = [sys.executable, WASMBOX_TEST if disk else WASMBOX, "run", "--kernel", kernel, "--json",
+           "-", "--timeout", "600",
            "--thp", thp]
     if disk:  # #111: AOT code on a prepared input disk (wasmbox run itself takes only wasm)
         cmd += ["--input-disk", disk]

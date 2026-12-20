@@ -6,6 +6,9 @@ of unikernel/io-format.md, and the guest must refuse the run (status `refused`) 
 the module, and without writing the input disk. A module must not be able to forge its result
 through its own output. The memory limit must hold for a hostile module.
 
+Crafted disks go through the test launcher (unikernel/tests/wasmbox-test): the product CLI
+refuses --input-disk (ADR 0009 decision 4), which this file checks first.
+
 Modules are raw wasm built here (no compiler needed on the Pi). Needs the product kernel from
 unikernel/build.sh; QEMU as for unikernel/host/wasmbox (kvm when /dev/kvm is usable, else tcg).
 Usage: tests/security/runio/test_runio.py
@@ -22,6 +25,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(HERE)))
 HOST = os.path.join(ROOT, "unikernel", "host")
 WASMBOX = os.path.join(HOST, "wasmbox")
+WASMBOX_TEST = os.path.join(os.path.dirname(HOST), "tests", "wasmbox-test")  # --input-disk
 sys.path.insert(0, HOST)
 sys.dont_write_bytecode = True
 import wbio  # noqa: E402
@@ -101,7 +105,8 @@ def module(path, writes=(), code=0, pages=1, max_pages=None, grow=False, start=F
 
 def run(mod, *flags):
     j = os.path.join(SCRATCH, "r.json")
-    p = subprocess.run([sys.executable, WASMBOX, "run", "--json", j, *flags, mod],
+    cli = WASMBOX_TEST if "--input-disk" in flags else WASMBOX
+    p = subprocess.run([sys.executable, cli, "run", "--json", j, *flags, mod],
                        capture_output=True, timeout=900)
     with open(j) as f:
         return p, json.load(f)
@@ -119,6 +124,13 @@ wbio.build_input(good, mod, ["ran.wasm", "x"], ["A=1"], stdin=io.BytesIO(b"stdin
 with open(good, "rb") as f:
     GOOD = f.read()
 wbio.check_input(GOOD)
+# The product CLI never boots a disk as is: it refuses --input-disk before touching the disk.
+pj = os.path.join(SCRATCH, "product.json")
+p = subprocess.run([sys.executable, WASMBOX, "run", "--json", pj, "--input-disk", good, mod],
+                   capture_output=True, timeout=120)
+check("the product CLI refuses --input-disk (ADR 0009 decision 4), naming the test launcher",
+      p.returncode == 2 and b"wasmbox-test" in p.stderr and p.stdout == b"" and
+      not os.path.exists(pj), (p.returncode, p.stderr[-300:]))
 p, r = run(mod, "--input-disk", good)
 check("control: the crafted-disk path runs a valid disk", r["status"] == "exit" and
       r["code"] == 3 and r.get("input_disk_unchanged") is True, r)

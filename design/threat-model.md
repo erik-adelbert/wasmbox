@@ -174,9 +174,11 @@ The CLI, the pool and the caller run as one user, and that user is trusted. So:
    both disks to same-uid clients only (`SO_PEERCRED`, a 0700 directory, a 0600 socket: ADR
    0006). The client trusts the pool's reply for the result, so a fake same-uid pool could
    forge one: same-uid trust covers that.
-2. **The product CLI still has two test hooks that bypass the host's packing:** `--input-disk`
-   boots any disk as is (hidden from `--help`), and `--rootfs` any initrd (documented)
-   (`wbcli.py`). ADR 0009 decision 4 removes `--input-disk` from the product before AOT.
+2. **The product CLI keeps one test hook that bypasses the host's packing:** `--rootfs` boots
+   any initrd (documented, `wbcli.py`). `--input-disk`, which boots any input disk as is, is
+   refused by the product CLI and taken only by the test launcher,
+   `unikernel/tests/wasmbox-test` (#144, ADR 0009 decision 4;
+   `tests/security/runio/test_runio.py`).
 3. **The module must never write WasmBox's own state.** A `:rw` grant over a directory
    holding it, such as `--dir ~/.cache:rw` (the kernels live under it by default), would let
    copy-back rewrite a kernel, the CLI's own code, the pool's directory or a future AOT cache.
