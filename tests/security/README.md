@@ -82,6 +82,16 @@ a native probe kernel:
   nothing and removing a stale file: an `.aot` other than the pinned one, one with an LSE
   atomic, a wasm other than the pinned one, another bundle, other flags. Where the build ran
   (CI), each `out/blessed/*.aot` has exactly its pinned sha256 and size.
+- `aot/test_blessed_run.py`: blessed runtimes run AOT by default (#151, ADR 0009 decisions 1,
+  4, 10 and 11), through `wasmbox run` with QuickJS and a work directory of the test's own. The
+  blessed wasm runs its pinned `.aot` on the aot kernel, cold, mode `aot-blessed`, compiling
+  nothing; one byte off, it runs interpreted; `--interp` and `--fuel` interpret, `--aot` takes
+  the blessed `.aot`; other wasm never boots the aot kernel without `--aot`; a pool never
+  serves a blessed run. The `.aot` is checked by its bytes before every boot: flipped (size and
+  times kept), truncated, a symlink, a directory or a FIFO refuse the run; only a missing one
+  falls back to the interpreter, saying why. `:rw` grants over the blessed files, below them,
+  through a symlink, or over the code tree holding the list are refused; read-only ones aren't.
+  An `--aot` module's argv arrives intact (#166).
 - `aot/test_aot_cli.py`: `wasmbox run --aot` and its per-user cache (#148, ADR 0009 decisions
   1, 4 and 7), through the CLI on the aot kernel and the real `wamrc`. The modes reported
   (`interp` for plain and `--interp` runs, on the product kernel; `aot` on the aot kernel, a

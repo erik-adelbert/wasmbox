@@ -38,8 +38,16 @@ Usage: wasmbox run [options] MODULE.wasm [ARG...]
                        first). A compile that fails or times out fails the run (host-error),
                        never falls back to the interpreter. Not with --fuel or --interp. With
                        --pool, only a pool started with --aot serves it (ADR 0009 decision 2);
-                       any other runs it cold. The JSON's mode says which ran: interp or aot.
-  --interp             the interpreter (the default for now)
+                       any other runs it cold. The JSON's mode says which ran: interp, aot or
+                       aot-blessed (below).
+  --interp             the interpreter: the default, except for a blessed runtime
+                       Blessed runtimes (unikernel/blessed.json: QuickJS, CPython; ADR 0009
+                       decision 11): a wasm that is one of them byte for byte runs its pinned
+                       .aot (out/blessed/, unikernel/build-blessed.sh) on the aot kernel, cold
+                       (never pooled), mode aot-blessed; with --aot too, compiling nothing.
+                       The .aot is read and hashed before every boot: any other bytes, a
+                       symlink or not a regular file refuse the run. Not built: interpreted,
+                       the JSON's blessed_note says why. --interp, --fuel or --kernel: as asked.
   --cpu-ms N           QEMU's CPU time limit (all threads, boot included); status cpu-limit.
                        With the host's QEMU on Linux, polled every 20 ms; on macOS and in the
                        build-image container, whole seconds (the kernel's RLIMIT_CPU).
