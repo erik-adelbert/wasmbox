@@ -47,7 +47,7 @@ From the module outward.
 | L1 | **WAMR's fast interpreter** (default) | wasm semantics: bounds-checked linear memory, typed calls, no access to native memory | WAMR 2.4.6, pinned (`unikernel/pins.sh`); behaviour tests (`unikernel/tests/`) |
 | L2 | **The guest** (Unikraft, one address space, EL1) | the import allowlist; grants in ramfs; output only through framed records; `--memory`; fuel; W^X on WAMR's mappings | ADR 0004, 0005, 0007; `tests/security/wasi/`, `runio/`, `wx/`; `unikernel/tests/test_run.py` |
 | L3 | **The VM** (KVM or TCG, QEMU's `virt` board) | the guest reaches only the board's devices (below), no network | ADR 0004; `wbcli.py` `qemu_command`; `tests/security/wasi/test_wasi.py` (no NIC) |
-| L4 | **QEMU on the host** | seccomp on Linux (#126). Pool slots also get a cgroup (unless `--cgroup none`). Cold runs get `RLIMIT_CPU` and no core dump only with `--cpu-ms` | ADR 0006; `wbcli.py`; `unikernel/tests/test_pool.py` |
+| L4 | **QEMU on the host** | seccomp on Linux (#126); on a Linux host, a Landlock and seccomp jail: a filesystem allowlist, no network, Unix connects or ptrace (#135). Pool slots also get a cgroup (unless `--cgroup none`). Cold runs get `RLIMIT_CPU` and no core dump only with `--cpu-ms` | ADR 0006; `wbcli.py`, `wbjail.py`; `unikernel/tests/test_pool.py`, `tests/security/qemu/test_confine.py` |
 | L5 | **Host-side limits and parsing** | `--timeout`, `--cpu-ms` (polled), the output disk's size; parse the output disk; validate copy-back | ADR 0004, 0005, 0007; `tests/security/runio/`, `limits/`, `wasi/test_grants.py` |
 
 **Each layer and what breaking it gives.** Breaking L1 (a memory-safety bug in WAMR's
@@ -131,8 +131,9 @@ container and reads the disk through the bind mount without waiting for it to ex
     by path). A foreign syscall ABI, x32 included, is killed.
   - Evidence: `tests/security/qemu/test_confine.py`, each escape failing with the errno of
     the layer meant to stop it; `unikernel/tests/test_pool.py` checks pooled QEMUs carry the
-    filter. Building the jail costs about 0.1 ms a run; its `preexec_fn` also costs Python's
-    vfork fast path (fork instead).
+    filter. Building the jail costs about 1.3 ms a run on the Pi (median of 20, `test_confine`
+    in the `kvm` job, 2026-12-19); its `preexec_fn` also costs Python's vfork fast path (fork
+    instead).
   - **Not on macOS** (no Landlock or seccomp; a development host) **nor in the Docker
     fallback** (its own box, G10).
 - **Pool slots:** a cgroup per slot with a memory ceiling and a pids limit (unless `--cgroup
