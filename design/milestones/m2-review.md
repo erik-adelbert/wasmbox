@@ -119,3 +119,42 @@ in the latest run.
 6. **#100 (Go CLI):** yours to schedule.
 7. **Housekeeping:** `STATE.md` still lists `www.musl-libc.org`'s approval rule, unused, to remove;
    `design/erika.md` 6e's one-time Pi setup box is unticked though the baselines ran.
+
+## 7. Since the review (2026-12-20)
+
+What merged after this review (#110), so the M2 you sign is today's `main`. Sections 1–6 stand
+as written; this changes no acceptance criterion.
+
+**§6, the decisions:**
+1. Accepting M2: still yours.
+2. ADR 0008: accepted and implemented (#118, #119): THP off by default where it applies.
+3. M3's draft: still yours. Its first item, the threat model, exists (#127, below).
+4. AOT: decided. ADR 0009, AOT as a product execution mode, accepted 2026-12-20 (#117; amended by #131–#133, #136, #138, #140; accepted in #141).
+   Blessed runtimes (CPython, QuickJS) run AOT by default from `.aot` files built in CI; any
+   other wasm is interpreted unless the caller passes `--aot`. Its work goes in its own
+   milestone, between M2 and M3 (Erika, 2026-12-20).
+5. `kvm` stays optional: unchanged (#120).
+6. #100: unchanged.
+7. Housekeeping: the `www.musl-libc.org` rule and erika.md 6e's box are still yours.
+
+**Security, on every run since (§2 gains these rows):**
+
+| Property | Tests |
+|---|---|
+| A cold run's QEMU runs under seccomp too, not only a slot's (#128; the threat model found the gap, G1) | `unikernel/tests/test_pool.py` (on the Pi) |
+| On a Linux host, every QEMU, cold or pooled, runs in a Landlock and seccomp jail: a filesystem allowlist, no network, no Unix socket connects, no ptrace, no changes to the user's files' metadata (#137, G2 tier 1) | `tests/security/qemu/test_confine.py` (24 checks here, 22 on the Pi), `test_pool.py` |
+| A `:rw` grant over WasmBox's own state (its code, work directories, kernel, pool) is refused (#134, G3) | `tests/security/wasi/test_state.py` |
+
+**§4, the gaps:**
+- Gap 1 (an escaped QEMU reaches the pool's user): tier 1 is closed by the jail. What it leaves,
+  and tier 2 (a uid per slot or namespaces, which need root), is G2 in
+  `design/threat-model.md`, deferred to M3.
+- Gap 2 (compute): AOT measured on the Pi (#121, #130): 16–22× the interpreter on the work,
+  10–13× end to end; `wamrc` takes 194 s for QuickJS and 12 min for CPython, hence blessed
+  runtimes built ahead (ADR 0009).
+- Gap 8: `tests/security/README.md` lists `pool/` (and now `qemu/`).
+- New: **the guest threat model**, `design/threat-model.md` (#127): assets, attackers, layers
+  L1–L5, and gaps G1–G15 with their status.
+
+**Process:** benchmarks run only on demand and weekly, never per merge (#129, Erika);
+`bench/README.md` says so.
