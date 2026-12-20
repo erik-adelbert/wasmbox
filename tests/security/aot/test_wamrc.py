@@ -12,8 +12,10 @@
 - the jail: no TCP connect or UDP datagram (to ports this test holds), no Unix socket connect
   or datagram (to sockets it serves), no read or write of the user's files, no new file
   anywhere (the work directory and /tmp included), no unlink, no chmod, no signal to another
-  process (the test's, a sleeper's), no setsid, setpgid or fork, no exec; each attempt is
-  checked for its effect too, and no process of its outlives the compile;
+  process (kill, or SIGIO through fcntl's F_SETOWN), no change to another process's limits,
+  priority or CPUs, no namespace, no setsid, setpgid or fork, no exec; each attempt is checked
+  for its effect too, a signal to itself works (the control), and no process of its outlives
+  the compile, a thread outliving its main thread included;
 - read_output and read_module refuse a symlink, a FIFO, an empty, truncated or oversized file;
 - the bundle: a file that doesn't match SHA256SUMS fails the compile;
 - the LSE matcher on known encodings.
@@ -26,6 +28,7 @@ Usage: tests/security/aot/test_wamrc.py
 import os
 import resource
 import shutil
+import signal
 import socket
 import subprocess
 import sys
@@ -225,14 +228,31 @@ def run(scratch):
     data, err, secs, _ = fake("oom", memory=512 << 20)
     check("oom: fails on the memory limit",
           err is not None and ("out of memory" in err or "killed" in err), err)
-    rss = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
-    data, err, secs, work = fake("flood", out_max=8 << 20, timeout=60)
-    grown = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss - rss
-    check("flood: stdout without end fails at the log's cap; the CLI's memory doesn't grow "
-          "(%d KiB)" % grown,
-          err is not None and "passed" in err and grown < 64 << 10 and
-          os.path.getsize(os.path.join(work, "wamrc.log")) <= 8 << 20 and len(err) < 8000,
-          (err and err[:200], grown))
+    # The flood runs in a child, where the CLI's peak memory is measured alone: under the
+    # 32 MiB the log may reach, it can't have held the log.
+    r, w = os.pipe()
+    pid = os.fork()
+    if pid == 0:
+        os.close(r)
+        _, err, _, work = fake("flood", out_max=32 << 20, timeout=60)
+        peak = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss  # KiB
+        os.write(w, repr((err, peak, os.path.getsize(os.path.join(work, "wamrc.log"))))
+                 .encode())
+        os._exit(0)
+    os.close(w)
+    with os.fdopen(r) as f:
+        got = f.read()
+    os.waitpid(pid, 0)
+    err, peak, logsize = eval(got) if got else ("no result", 0, 0)  # our own repr()
+    base = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+    check("flood: stdout without end fails at the log's cap (%d MiB); the CLI peaked at "
+          "%d MiB" % (logsize >> 20, peak >> 10),
+          err is not None and "passed" in err and logsize <= 32 << 20 and
+          logsize > 16 << 20 and peak < base + (16 << 10) and len(err) < 8000,
+          (err and err[:200], peak, base))
+    data, err, secs, _ = fake("orphanthread", timeout=3)
+    check("orphanthread: a thread outliving the main one is killed at the timeout",
+          err is not None and "timed out" in err and not leftover(), (err, leftover()))
     data, err, secs, work = fake("big", out_max=4 << 20)
     size = os.path.getsize(os.path.join(work, "module.aot"))
     check("big: fails at the output cap, the file no larger (%d bytes)" % size,
@@ -269,16 +289,28 @@ def run(scratch):
     udp = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     udp.bind(("127.0.0.1", 0))
     udp.settimeout(0.5)
-    victim = subprocess.Popen(["sleep", "300"])
+    victim = subprocess.Popen(["sleep", "300"], start_new_session=True)  # its own group
+    with open("/proc/%d/limits" % victim.pid) as f:
+        victim_limits = f.read()
+    victim_nice = os.getpriority(os.PRIO_PROCESS, victim.pid)
+    victim_cpus = os.sched_getaffinity(victim.pid)
     tmp_dir = tempfile.mkdtemp(prefix="wasmbox-wamrc-tmp.")
     work = tempfile.mkdtemp(dir=scratch, prefix="work-")
     tries = ["tcp %d" % tcp.getsockname()[1], "udp %d" % udp.getsockname()[1],
              "unix " + sock_path, "unixdgram " + dgram_path, "read " + secret,
              "write " + secret, "create " + work, "create " + scratch, "create " + tmp_dir,
              "unlink " + secret, "chmod " + secret, "kill %d" % victim.pid,
-             "kill %d" % os.getpid(), "setsid -", "setpgid -", "fork -", "exec /bin/sh"]
+             "kill %d" % os.getpid(), "sigio %d" % victim.pid, "sigio -%d" % victim.pid,
+             "prlimit %d" % victim.pid, "setpriority %d" % victim.pid,
+             "affinity %d" % victim.pid, "unshare -", "setsid -", "setpgid -", "fork -",
+             "exec /bin/sh"]
+    controls = ["raise -"]
+    # Signals the test itself would get if they escaped: caught, so a failure is reported.
+    caught = []
+    old = {sig: signal.signal(sig, lambda n, _f: caught.append(n))
+           for sig in (signal.SIGTERM, signal.SIGIO)}
     try:
-        data, err, secs, work = fake("escape", *tries, work=work)
+        data, err, secs, work = fake("escape", *(controls + tries), work=work)
         got = {}
         for ln in (err or "").splitlines():
             if ln.startswith("escape: "):
@@ -288,6 +320,14 @@ def run(scratch):
             check("escape: %s blocked" % t.split(" ")[0] + (" (%s)" % t.split(" ", 1)[1]
                                                               if t.startswith("create") else ""),
                   got.get(t) == "blocked", got.get(t))
+        check("control: signalling itself works in the jail (the filter isn't deny-all)",
+              got.get("raise -") == "ESCAPED", got.get("raise -"))
+        with open("/proc/%d/limits" % victim.pid) as f:
+            check("escape: the other process's limits, priority and CPUs unchanged",
+                  f.read() == victim_limits and
+                  os.getpriority(os.PRIO_PROCESS, victim.pid) == victim_nice and
+                  os.sched_getaffinity(victim.pid) == victim_cpus)
+        check("escape: the test got no signal from it", not caught, caught)
         accepted = []
         for s in (tcp, unix):
             try:
@@ -317,6 +357,8 @@ def run(scratch):
             s.close()
         victim.kill()
         victim.wait()
+        for sig, h in old.items():
+            signal.signal(sig, h)
         shutil.rmtree(tmp_dir, ignore_errors=True)
 
     print("test_wamrc: %d/%d passed" % (count - len(failures), count))

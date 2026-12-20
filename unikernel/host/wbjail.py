@@ -62,13 +62,20 @@ EPERM_CALLS = ("ptrace", "process_vm_readv", "process_vm_writev", "chmod", "fchm
                "lsetxattr", "fsetxattr", "removexattr", "lremovexattr", "fremovexattr", "utime",
                "utimes", "futimesat", "utimensat", "truncate")
 ENOSYS_CALLS = ("io_uring_setup",)
-# strict (wamrc's jail, wbaot): a compile needs no new process, session or socket, and signals
-# only itself (strace of a compile, #147). So: socket() fails for every family; setsid and
+# strict (wamrc's jail, wbaot): a compile needs no new process, session or socket, and acts
+# only on itself (strace of a compile, #147). So: socket() fails for every family; setsid and
 # setpgid fail, so nothing leaves the process group the timeout kills; clone fails without
 # CLONE_THREAD (no fork; threads still work) and clone3 with ENOSYS (glibc then uses clone);
-# kill and tgkill work only on the process itself; the other ways to signal fail.
+# kill and tgkill work only on the process itself, and the other ways to signal fail, fcntl's
+# F_SETOWN, F_SETOWN_EX and F_SETSIG included (SIGIO to a chosen process); the calls that
+# change another process's limits, priority, CPUs or memory work only on itself (0 or its
+# pid), or fail; and no namespace.
 STRICT_EPERM_CALLS = ("setsid", "setpgid", "fork", "vfork", "tkill", "rt_sigqueueinfo",
-                      "rt_tgsigqueueinfo", "pidfd_send_signal", "pidfd_open")
+                      "rt_tgsigqueueinfo", "pidfd_send_signal", "pidfd_open", "setpriority",
+                      "ioprio_set", "migrate_pages", "move_pages", "unshare", "setns")
+STRICT_SELF_CALLS = ("prlimit64", "sched_setaffinity", "sched_setscheduler", "sched_setparam",
+                     "sched_setattr")  # args[0]: 0 (itself) or its pid
+F_SETOWN, F_SETSIG, F_SETOWN_EX = 8, 10, 15
 STRICT_ENOSYS_CALLS = ("clone3",)
 CLONE_THREAD = 0x00010000
 ARCHES = {
@@ -79,7 +86,11 @@ ARCHES = {
         "fsetxattr": 7, "removexattr": 14, "lremovexattr": 15, "fremovexattr": 16,
         "utimensat": 88, "truncate": 45, "setsid": 157, "setpgid": 154, "clone": 220,
         "clone3": 435, "kill": 129, "tkill": 130, "tgkill": 131, "rt_sigqueueinfo": 138,
-        "rt_tgsigqueueinfo": 240, "pidfd_send_signal": 424, "pidfd_open": 434}),
+        "rt_tgsigqueueinfo": 240, "pidfd_send_signal": 424, "pidfd_open": 434, "fcntl": 25,
+        "prlimit64": 261, "setpriority": 140, "sched_setaffinity": 122,
+        "sched_setscheduler": 119, "sched_setparam": 118, "sched_setattr": 274,
+        "ioprio_set": 30, "migrate_pages": 238, "move_pages": 239, "unshare": 97,
+        "setns": 268}),
     "x86_64": (0xC000003E, {
         "socket": 41, "connect": 42, "ptrace": 101, "process_vm_readv": 310,
         "process_vm_writev": 311, "io_uring_setup": 425, "chmod": 90, "fchmod": 91,
@@ -89,7 +100,10 @@ ARCHES = {
         "utimes": 235, "futimesat": 261, "utimensat": 280, "truncate": 76, "setsid": 112,
         "setpgid": 109, "clone": 56, "clone3": 435, "fork": 57, "vfork": 58, "kill": 62,
         "tkill": 200, "tgkill": 234, "rt_sigqueueinfo": 129, "rt_tgsigqueueinfo": 297,
-        "pidfd_send_signal": 424, "pidfd_open": 434}),
+        "pidfd_send_signal": 424, "pidfd_open": 434, "fcntl": 72, "prlimit64": 302,
+        "setpriority": 141, "sched_setaffinity": 203, "sched_setscheduler": 144,
+        "sched_setparam": 142, "sched_setattr": 314, "ioprio_set": 251, "migrate_pages": 256,
+        "move_pages": 279, "unshare": 272, "setns": 308}),
 }
 
 _libc = ctypes.CDLL(None, use_errno=True)
@@ -194,6 +208,20 @@ def seccomp_program(machine=None, strict_pid=None):
                      (BPF_JEQ_K, None, ("ret", EPERM), 0),
                      (BPF_LD_W_ABS, 0, 0, 16),  # args[0], low word
                      (BPF_JEQ_K, ("ret", ALLOW), ("ret", EPERM), strict_pid)]
+        # prlimit64 and the sched setters: args[0] 0 (the caller) or its pid.
+        for c in STRICT_SELF_CALLS:
+            prog += [(BPF_JEQ_K, None, 5, nr[c]),
+                     (BPF_LD_W_ABS, 0, 0, 20),
+                     (BPF_JEQ_K, None, ("ret", EPERM), 0),
+                     (BPF_LD_W_ABS, 0, 0, 16),
+                     (BPF_JEQ_K, ("ret", ALLOW), None, strict_pid),
+                     (BPF_JEQ_K, ("ret", ALLOW), ("ret", EPERM), 0)]
+        # fcntl: no owner or signal for SIGIO (args[1], the command, an int).
+        prog += [(BPF_JEQ_K, None, 4, nr["fcntl"]),
+                 (BPF_LD_W_ABS, 0, 0, 24),
+                 (BPF_JEQ_K, ("ret", EPERM), None, F_SETOWN),
+                 (BPF_JEQ_K, ("ret", EPERM), None, F_SETSIG),
+                 (BPF_JEQ_K, ("ret", EPERM), ("ret", ALLOW), F_SETOWN_EX)]
     prog += [(BPF_JEQ_K, None, ("ret", ALLOW), nr["socket"]),
              (BPF_LD_W_ABS, 0, 0, 16),  # args[0], low word (little-endian)
              (BPF_JEQ_K, ("ret", ALLOW), ("ret", EACCES), AF_UNIX)]
@@ -228,7 +256,8 @@ class Jail:
         self.system = system
         self.strict = strict and seccomp
         try:
-            seccomp_program(strict_pid=1 if self.strict else None)  # the arch is known here
+            if self.strict:
+                seccomp_program(strict_pid=1)  # the arch is supported: fail here, not later
             self.prog = ctypes.create_string_buffer(seccomp_program()) \
                 if seccomp and not self.strict else None
             if system:

@@ -12,12 +12,14 @@ loader, its libraries and wamrc, checked against SHA256SUMS before each compile.
   no temporary file). No right to create a file anywhere; no devices, /proc, /etc, /tmp or the
   host's installation. Its stdout and stderr go to a log file, opened by the CLI.
 - seccomp, stricter than QEMU's (wbjail strict): no socket of any family, no fork (threads
-  only), no setsid or setpgid, signals only to itself; and QEMU's list (no ptrace, no
+  only), no setsid or setpgid, signals only to itself (no SIGIO owner either), limits,
+  priority, CPUs and memory policy only its own, no namespace; and QEMU's list (no ptrace, no
   metadata changes).
 - rlimits: the output's and the log's size (RLIMIT_FSIZE), address space, CPU time, open files,
   no core.
 - Its own process group, which it can't leave and can't grow beyond its threads: killed whole
-  past the wall-clock timeout, and after every compile.
+  past the wall-clock timeout, and after every compile, before the child is reaped (its pid
+  can't be reused yet). It also dies if the CLI does (PR_SET_PDEATHSIG).
 - Where the caller has a delegated cgroup, the child joins it first (cgroup_procs).
 
 A failure or a timeout raises CompileError, never a fallback (decision 6). The output is
@@ -26,15 +28,18 @@ magic and version, its code free of LSE atomics (decision 5: they hang the Pi's 
 The caller copies the bytes returned; nothing is renamed into place. The log's tail, in an
 error, has its control characters replaced.
 """
+import ctypes
 import errno
 import hashlib
 import os
 import resource
+import select
 import signal
 import stat
 import struct
 import subprocess
 import tempfile
+import time
 
 import wbjail
 
@@ -184,12 +189,19 @@ def read_module(path, max_bytes=WASM_MAX):
     return data
 
 
-def _child(jail, limits, cgroup_procs):
+PR_SET_PDEATHSIG = 1
+_prctl = ctypes.CDLL(None, use_errno=True).prctl
+
+
+def _child(jail, limits, cgroup_procs, parent):
     """In the child, before exec: its own process group (killed whole on every path; the jail
-    then forbids leaving it), the cgroup, rlimits, then the jail (last: its own writes are
-    outside the allowlist). Any failure exits 126: wamrc never runs unconfined."""
+    then forbids leaving it), death with the CLI (SIGKILL if it dies first), the cgroup,
+    rlimits, then the jail (last: its own writes are outside the allowlist). Any failure exits
+    126: wamrc never runs unconfined."""
     try:
         os.setpgid(0, 0)
+        if _prctl(PR_SET_PDEATHSIG, signal.SIGKILL, 0, 0, 0) != 0 or os.getppid() != parent:
+            os._exit(126)
         if cgroup_procs is not None:
             with open(cgroup_procs, "w") as f:
                 f.write(str(os.getpid()))
@@ -264,24 +276,37 @@ def compile(wasm, work, bundle, timeout=TIMEOUT_S, memory=MEMORY, cpu=CPU_S,
             os.path.join(bundle, "lib"), prog, *WAMRC_FLAGS, "--stack-usage=" + su,
             "-o", out, mod]
     logfd = os.open(log, os.O_WRONLY | os.O_APPEND | os.O_NOFOLLOW | os.O_CLOEXEC)
+    parent = os.getpid()
     try:
         p = subprocess.Popen(argv, cwd="/", env={}, stdin=subprocess.DEVNULL, stdout=logfd,
                              stderr=logfd, close_fds=True,
-                             preexec_fn=lambda: _child(jail, limits, cgroup_procs))
+                             preexec_fn=lambda: _child(jail, limits, cgroup_procs, parent))
     except OSError as e:
         raise CompileError("wamrc couldn't start: %s" % e)
     finally:
         os.close(logfd)
         jail.close()
+    # Wait on a pidfd, then kill the group while the child is still unreaped: its pid, which
+    # names the group, can't have been reused by then.
+    timed_out = True
     try:
-        p.wait(timeout=timeout)
-        timed_out = False
-    except subprocess.TimeoutExpired:
-        timed_out = True
+        pidfd = os.pidfd_open(p.pid)
+        try:
+            poll = select.poll()
+            poll.register(pidfd, select.POLLIN)
+            deadline = time.monotonic() + timeout
+            while True:
+                left = deadline - time.monotonic()
+                if left <= 0:
+                    break
+                if poll.poll(left * 1000):
+                    timed_out = False
+                    break
+        finally:
+            os.close(pidfd)
     finally:
         _killpg(p.pid)  # every path: nothing of wamrc's outlives the compile
-        if p.returncode is None:
-            p.wait()
+        p.wait()
     tail = _tail(log)
     if timed_out:
         raise CompileError("wamrc timed out after %d s" % timeout)

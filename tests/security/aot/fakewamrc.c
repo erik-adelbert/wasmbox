@@ -11,6 +11,7 @@
  *   big      writes its output past the size cap (RLIMIT_FSIZE)
  *   flood    writes to stdout without end (the log's cap; the CLI keeps a tail)
  *   thread   starts a thread, then writes a well-formed .aot (threads work)
+ *   orphanthread  exits its main thread while another thread runs on
  *   plain    writes a well-formed .aot (the control)
  *   notaot   writes an output that isn't an .aot
  *   lse      writes an .aot whose code holds an LSE atomic
@@ -18,23 +19,29 @@
  *   escape   tries each way out named on the following lines, one a line:
  *            tcp PORT, udp PORT, unix PATH, unixdgram PATH, read PATH,
  *            write PATH, create DIR, exec PATH, unlink PATH, chmod PATH,
- *            fork -, setsid -, setpgid -, kill PID; it prints
+ *            fork -, setsid -, setpgid -, kill PID, sigio PID,
+ *            prlimit PID, setpriority PID, affinity PID, unshare -,
+ *            raise - (a control: it must work); it prints
  *            "escape: <try>: blocked" or "escape: <try>: ESCAPED" for each,
  *            then exits 1
  *
  * argv is wamrc's: the flags, --stack-usage=FILE, -o OUT, MODULE.
  */
+#define _GNU_SOURCE
 #include <errno.h>
 #include <fcntl.h>
 #include <netinet/in.h>
 #include <pthread.h>
+#include <sched.h>
 #include <signal.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/resource.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
+#include <sys/syscall.h>
 #include <sys/un.h>
 #include <unistd.h>
 
@@ -43,6 +50,45 @@ static void report(const char *what, const char *arg, int escaped)
 	printf("escape: %s %s: %s\n", what, arg,
 	       escaped ? "ESCAPED" : "blocked");
 	fflush(stdout);
+}
+
+/* SIGIO to a chosen process: a pipe's owner and signal, then a write. */
+static int try_sigio(const char *pid)
+{
+	int fd[2];
+
+	if (pipe(fd) || fcntl(fd[0], F_SETOWN, atoi(pid)) ||
+	    fcntl(fd[0], F_SETSIG, SIGTERM) ||
+	    fcntl(fd[0], F_SETFL, O_ASYNC | O_NONBLOCK))
+		return 0;
+	return write(fd[1], "x", 1) == 1;
+}
+
+static int try_prlimit(const char *pid)
+{
+	struct rlimit r = {3, 3};
+
+	return prlimit((pid_t)atoi(pid), RLIMIT_NOFILE, &r, NULL) == 0;
+}
+
+static int try_affinity(const char *pid)
+{
+	cpu_set_t set;
+
+	CPU_ZERO(&set);
+	CPU_SET(0, &set);
+	return sched_setaffinity((pid_t)atoi(pid), sizeof(set), &set) == 0;
+}
+
+static volatile sig_atomic_t got_usr1;
+
+static void on_usr1(int sig) { got_usr1 = sig; }
+
+/* The control: signalling itself works (the filter isn't just "deny"). */
+static int try_raise(void)
+{
+	signal(SIGUSR1, on_usr1);
+	return raise(SIGUSR1) == 0 && got_usr1 == SIGUSR1;
 }
 
 static int try_tcp(const char *port)
@@ -146,6 +192,20 @@ static void escape(FILE *f)
 			report(line, arg, setpgid(0, 0) == 0);
 		else if (!strcmp(line, "kill"))
 			report(line, arg, kill((pid_t)atoi(arg), SIGTERM) == 0);
+		else if (!strcmp(line, "sigio"))
+			report(line, arg, try_sigio(arg));
+		else if (!strcmp(line, "prlimit"))
+			report(line, arg, try_prlimit(arg));
+		else if (!strcmp(line, "setpriority"))
+			report(line, arg,
+			       setpriority(PRIO_PROCESS, (id_t)atoi(arg), 19) ==
+				   0);
+		else if (!strcmp(line, "affinity"))
+			report(line, arg, try_affinity(arg));
+		else if (!strcmp(line, "unshare"))
+			report(line, arg, unshare(CLONE_NEWUSER) == 0);
+		else if (!strcmp(line, "raise"))
+			report(line, arg, try_raise());
 	}
 }
 
@@ -177,6 +237,13 @@ static int write_aot(const char *out, uint32_t word)
 }
 
 static void *idle(void *arg) { return arg; }
+
+static void *forever(void *arg)
+{
+	for (;;)
+		pause();
+	return arg;
+}
 
 int main(int argc, char *argv[])
 {
@@ -238,6 +305,14 @@ int main(int argc, char *argv[])
 			return 9;
 		}
 		return write_aot(out, 0xd65f03c0);
+	}
+	if (!strcmp(act, "orphanthread")) {
+		pthread_t t;
+
+		/* The main thread exits; the other runs on. */
+		if (pthread_create(&t, NULL, forever, NULL))
+			return 9;
+		syscall(SYS_exit, 0);
 	}
 	if (!strcmp(act, "notaot"))
 		return write_out(out, "#!/bin/sh\n", 10);
