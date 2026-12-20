@@ -159,8 +159,12 @@ def main():
         return p, r, con
 
     p, r, con = run(disk(crafted["real"]))
-    check("control: a marked disk with a real .aot runs it to its exit (aottest)",
-          r.get("status") == "exit" and r.get("code") == 0, (r, con[-300:]))
+    # Its output too: argv's "10" must arrive (a broken argv ran 0 rounds and still exited 0,
+    # hiding #166).
+    check("control: a marked disk with a real .aot runs it to its exit (aottest), its argv "
+          "intact", r.get("status") == "exit" and r.get("code") == 0 and
+          p.stdout.startswith(b"cpu_work: 10 rounds, checksum "), (r, p.stdout[:200],
+                                                                     con[-300:]))
 
     at = wbio.IN_PARAMS_AT
     cases = [
