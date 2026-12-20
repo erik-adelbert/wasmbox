@@ -37,12 +37,17 @@ class CacheError(RuntimeError):
     """The cache can't be used: the run fails (a host error), never silently uncached."""
 
 
+def cache_home():
+    """$XDG_CACHE_HOME if absolute (the XDG spec ignores a relative one), else ~/.cache."""
+    base = os.environ.get("XDG_CACHE_HOME", "")
+    return base if os.path.isabs(base) else os.path.join(os.path.expanduser("~"), ".cache")
+
+
 def default_dir():
     """$WASMBOX_AOT_CACHE, else $XDG_CACHE_HOME/wasmbox/aot, else ~/.cache/wasmbox/aot."""
     if os.environ.get("WASMBOX_AOT_CACHE"):
         return os.path.abspath(os.environ["WASMBOX_AOT_CACHE"])
-    base = os.environ.get("XDG_CACHE_HOME") or os.path.join(os.path.expanduser("~"), ".cache")
-    return os.path.join(os.path.abspath(base), "wasmbox", "aot")
+    return os.path.join(cache_home(), "wasmbox", "aot")
 
 
 def max_bytes():
@@ -58,9 +63,27 @@ def max_bytes():
     return n
 
 
+def _check_parents(path):
+    """Each directory above the cache: root's or this user's, and writable by no one else
+    unless sticky (as /tmp is). Else another user could move the cache away after its check
+    and put a directory of theirs in its place."""
+    p = os.path.dirname(path)
+    while True:
+        st = os.stat(p)
+        if st.st_uid not in (0, os.getuid()) or \
+                (st.st_mode & 0o022 and not st.st_mode & stat.S_ISVTX):
+            raise CacheError("the AOT cache %s: %s is another user's or writable by others "
+                             "(uid %d, mode %o); refused" % (path, p, st.st_uid,
+                                                             stat.S_IMODE(st.st_mode)))
+        if p == os.path.dirname(p):
+            return
+        p = os.path.dirname(p)
+
+
 def open_dir(path):
     """The cache directory, created 0700 if missing, then checked: this user's, a directory
-    and not a symlink, mode 0700 exactly (no group or other bits)."""
+    and not a symlink, mode 0700 exactly (no group or other bits); its parents as
+    _check_parents says."""
     old = os.umask(0o077)
     try:
         os.makedirs(path, 0o700, exist_ok=True)
@@ -68,6 +91,7 @@ def open_dir(path):
         raise CacheError("the AOT cache %s: %s" % (path, e))
     finally:
         os.umask(old)
+    _check_parents(path)
     st = os.lstat(path)
     if not stat.S_ISDIR(st.st_mode) or st.st_uid != os.getuid() or \
             stat.S_IMODE(st.st_mode) != 0o700:
@@ -125,6 +149,9 @@ def remove(cache, k):
             os.unlink(p)
         except FileNotFoundError:
             pass
+        except OSError as e:  # a directory planted there, say: not this CLI's to fix
+            raise CacheError("the AOT cache: can't remove the bad entry %s (%s); remove it "
+                             "by hand" % (p, e))
 
 
 def get(cache, k):
@@ -229,21 +256,34 @@ def _unlink(p):
         pass
 
 
-def compiled(module_bytes, bundle, cache=None, compile_kw=None):
+def compiled(module_bytes, bundle, cache=None, compile_kw=None, info=None):
     """The .aot for a module's bytes: from the cache, or compiled by the jailed wamrc and
-    inserted. Returns (data, info), info {"aot_cache": "hit"|"miss"|"bad entry ...",
-    "aot_sha256", "module_sha256"}. Raises wbaot.CompileError or CacheError: no fallback.
-    The bundle is hashed whole (verify_bundle) only before a compile: a hit runs none of it,
-    and its key already names the bundle's SHA256SUMS."""
+    inserted. Returns the bytes, and fills info (a dict, also on failure as far as it got):
+    "module_sha256", "aot_cache" ("hit", "miss", "bad entry ...", or "... (not stored: why)"
+    when the insert failed: the checked compile is used all the same), "aot_sha256". Raises
+    wbaot.CompileError or CacheError: no fallback. The bundle is hashed whole
+    (verify_bundle) only before a compile: a hit runs none of it, and its key already names
+    the bundle's SHA256SUMS."""
+    info = {} if info is None else info
+    limit = max_bytes()  # a bad value fails before any compile
     cache = open_dir(cache or default_dir())
-    sums, image = bundle_identity(bundle)
     module_sha = hashlib.sha256(module_bytes).hexdigest()
+    info["module_sha256"] = module_sha
+    sums, image = bundle_identity(bundle)
     k = key(module_sha, sums, image)
     data, why = get(cache, k)
-    info = {"module_sha256": module_sha, "aot_cache": "hit" if data is not None else why}
+    info["aot_cache"] = "hit" if data is not None else why
     if data is None:
-        wbaot.verify_bundle(bundle)
+        checked = wbaot.verify_bundle(bundle)
+        if checked != sums:  # the bundle changed since: key the bundle compiling
+            sums, image = bundle_identity(bundle)
+            if sums != checked:
+                raise wbaot.CompileError("the wamrc bundle changed during the run")
+            k = key(module_sha, sums, image)
         data = wbaot.compile_to(module_bytes, bundle, **(compile_kw or {}))
-        put(cache, k, data)
+        try:
+            put(cache, k, data, limit)
+        except (OSError, CacheError) as e:
+            info["aot_cache"] = "%s (not stored: %s)" % (why, e)
     info["aot_sha256"] = hashlib.sha256(data).hexdigest()
-    return data, info
+    return data

@@ -251,7 +251,7 @@ def state_dirs(opts):
     runs boot or run. kind "tree": no grant may be, hold or lie in it; "file": the directory of
     a file in use (the kernel, the initrd), so only grants that are or hold it reach the file.
     Paths given through symlinks count twice, as given and resolved."""
-    cache = os.environ.get("XDG_CACHE_HOME") or os.path.join(os.path.expanduser("~"), ".cache")
+    cache = wbcache.cache_home()
     out = [("WasmBox's code", UNIKERNEL, "tree"), ("the work directory", work_dir(), "tree"),
            ("the default work directory", os.path.join(cache, "wasmbox", "unikernel"), "tree")]
     if sys.pycache_prefix:
@@ -1080,8 +1080,11 @@ def main(start=None, test=False):
         result = why = None
         if opts.aot:
             # Compiled (or from the cache) before anything boots; a failure fails the run.
-            opts.aot_bytes, opts.aot_info = wbcache.compiled(
-                wbaot.read_module(opts.module), wbaot.bundle_dir(work_dir()))
+            # The module's path resolved once (the interpreter follows a symlink too);
+            # read_module then refuses one in its place.
+            opts.aot_bytes = wbcache.compiled(
+                wbaot.read_module(os.path.realpath(opts.module)),
+                wbaot.bundle_dir(work_dir()), info=opts.aot_info)
             mark("aot")
         if opts.pool and opts.aot:
             why = "no --aot pools yet: the pool runs the product kernel (#149)"

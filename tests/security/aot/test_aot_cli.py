@@ -18,6 +18,11 @@ pinned bundle (out/wamrc/), each run with a cache of its own ($WASMBOX_AOT_CACHE
   read-only one isn't (it can't change what boots);
 - eviction: past the cap, the least recently used entries go first, never the one just
   inserted; a hit counts as a use;
+- a cache under a directory others can write (not sticky) is refused; a bad cache cap fails the
+  run before any compile; an entry path the CLI can't remove fails the run, naming it; a store
+  that fails still runs the checked compile, the JSON saying it wasn't stored;
+- a module given through a symlink runs with --aot as without; a failed compile's JSON still
+  names the module's sha256;
 - --aot with --pool runs cold, saying why (no --aot pools yet, #149).
 """
 import hashlib
@@ -134,10 +139,17 @@ def run(scratch):
     with open(junk, "wb") as f:
         f.write(b"\0asm\1\0\0\0" + b"\xff" * 64)
     rc, r, out, err = wasmbox(cache, "--aot", junk)
-    check("a module wamrc rejects: host error, mode aot, nothing run, nothing cached",
+    check("a module wamrc rejects: host error, mode aot, nothing run, nothing cached; the "
+          "JSON still names the module's sha256",
           rc == 126 and r and r["status"] == "host-error" and r["mode"] == "aot" and
           "wamrc" in (r.get("error") or "") and "kernel" not in r and
+          r.get("module_sha256") == hashlib.sha256(open(junk, "rb").read()).hexdigest() and
           len(entries(cache)) == 1, (rc, r, err[-300:]))
+    alias = os.path.join(scratch, "alias.wasm")
+    os.symlink(HELLO, alias)
+    rc, r, out, err = wasmbox(cache, "--aot", alias)
+    check("--aot on a module given through a symlink: runs, as the interpreter does (a hit)",
+          rc == 0 and r and r["aot_cache"] == "hit" and GREETING in out, (rc, err[-300:]))
 
     # The cache directory.
     loose = fresh("loose")
@@ -162,7 +174,18 @@ def run(scratch):
     finally:
         os.getuid = real_getuid
     check("a cache directory of another uid refused (as that uid would see it)",
-          why is not None and "this user's" in why, why)
+          why is not None and ("this user's" in why or "another user's" in why), why)
+    shared = fresh("shared")
+    os.mkdir(shared, 0o700)
+    os.chmod(shared, 0o777)  # writable by others, not sticky: the cache could be moved away
+    rc, r, out, err = wasmbox(os.path.join(shared, "aot"), "--aot", HELLO)
+    check("a cache under a directory others can write (not sticky) refused",
+          rc == 126 and r and "writable by others" in (r.get("error") or ""),
+          (rc, r and r.get("error")))
+    rc, r, out, err = wasmbox(cache, "--aot", HELLO, env={"WASMBOX_AOT_CACHE_MAX": "lots"})
+    check("a bad WASMBOX_AOT_CACHE_MAX fails the run before any compile",
+          rc == 126 and r and "WASMBOX_AOT_CACHE_MAX" in (r.get("error") or ""),
+          (rc, r and r.get("error")))
 
     # Damaged entries: removed, recompiled, never booted.
     def damaged(label, damage):
@@ -208,6 +231,27 @@ def run(scratch):
     damaged("the .aot swapped for a symlink", symlinked)
     damaged("an LSE atomic planted, the .json made to match", lse_matching)
 
+    good = open(aot, "rb").read()
+    os.unlink(meta)
+    os.mkdir(meta)  # a directory where the .json goes: the CLI can't remove it
+    rc, r, out, err = wasmbox(cache, "--aot", HELLO)
+    check("an entry path that is a directory: a host error naming it, nothing booted",
+          rc == 126 and r and "remove it by hand" in (r.get("error") or "") and
+          "kernel" not in r, (rc, r and r.get("error")))
+    os.rmdir(meta)
+
+    # A store that fails (a full disk, say): the checked compile still runs, the JSON says so.
+    real_write = wbcache._write_atomic
+    info = {}
+    try:
+        wbcache._write_atomic = lambda *a: (_ for _ in ()).throw(OSError(28, "No space left"))
+        data = wbcache.compiled(open(HELLO, "rb").read(), BUNDLE, cache=fresh("full"),
+                                info=info)
+    finally:
+        wbcache._write_atomic = real_write
+    check("a failed store: the compile's bytes returned, aot_cache says not stored",
+          data == good and "not stored" in info.get("aot_cache", ""), info)
+
     # Grants over the cache.
     for host, label in ((cache, "the cache"), (scratch, "a directory holding the cache")):
         rc, r, out, err = wasmbox(cache, "--aot", "--dir", host + ":/c:rw", HELLO)
@@ -222,8 +266,13 @@ def run(scratch):
     for i, name in enumerate(("a", "b", "c")):
         wbcache.put(ev, name * 64, b"x" * 1000, limit=1 << 20)
         os.utime(os.path.join(ev, name * 64 + ".json"), (time.time() - 100 + i,) * 2)
-    os.utime(os.path.join(ev, "a" * 64 + ".json"))  # a use: a is now the most recent
-    wbcache.put(ev, "d" * 64, b"x" * 1000, limit=2500)
+    with open(os.path.join(ev, "a" * 64 + ".aot"), "wb") as f:
+        f.write(good)  # a real .aot, so that get() takes it: a hit, a use
+    with open(os.path.join(ev, "a" * 64 + ".json"), "w") as f:
+        json.dump({"v": 1, "sha256": hashlib.sha256(good).hexdigest(), "size": len(good)}, f)
+    os.utime(os.path.join(ev, "a" * 64 + ".json"), (time.time() - 200,) * 2)
+    check("(the stand-in entry a is a hit)", wbcache.get(ev, "a" * 64)[0] == good)
+    wbcache.put(ev, "d" * 64, b"x" * 1000, limit=len(good) + 1500)
     check("eviction: past the cap the least recently used go (b, c), not a used one or the "
           "new one", entries(ev) == ["a" * 64, "d" * 64], entries(ev))
     wbcache.put(ev, "e" * 64, b"x" * 1000, limit=500)
