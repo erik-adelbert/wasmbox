@@ -103,6 +103,7 @@ import time
 HERE = os.path.dirname(os.path.realpath(__file__))
 sys.path.insert(0, HERE)
 import wbaot  # noqa: E402
+import wbblessed  # noqa: E402
 import wbcache  # noqa: E402
 import wbio  # noqa: E402
 import wbpool  # noqa: E402
@@ -1026,6 +1027,27 @@ def main(start=None, test=False):
         r.error("--aot with --input-disk: the disk is booted as is")
     opts.aot_path, opts.aot_info, aot_dir = None, {}, None
     out = os.path.join(work_dir(), "out")
+    # A blessed runtime (ADR 0009 decisions 1 and 11, #151): a wasm that is, byte for byte, one
+    # of unikernel/blessed.json's runs its pinned .aot on the aot kernel, cold, by default.
+    # Not with --interp or --fuel (the interpreter), --kernel (the kernel named runs as asked)
+    # or --input-disk; --aot on it takes the blessed .aot instead of compiling.
+    opts.blessed, blessed_note = None, None
+    if not (opts.interp or opts.fuel is not None or opts.input_disk or
+            (opts.kernel and not opts.aot)):
+        try:
+            rt = wbblessed.match(os.path.realpath(opts.module))
+        except (wbblessed.BlessedError, ValueError, OSError) as e:
+            r.error("the blessed list: %s" % e)
+        if rt:
+            built = [f for f in (wbblessed.aot_file(work_dir(), rt),
+                                 os.path.join(out, "aot", "wasmbox_qemu-arm64"))
+                     if not os.path.isfile(f)]
+            if built:
+                blessed_note = "%s is blessed, but %s isn't built (unikernel/build-blessed.sh, " \
+                    "unikernel/build.sh aot): %s" % (rt["name"], " nor ".join(built),
+                                                     "compiled" if opts.aot else "interpreted")
+            else:
+                opts.blessed, opts.aot = rt, True
     # --fuel needs WAMR's instruction metering: the fuel kernel (ADR 0005); --aot the aot
     # kernel (ADR 0009 decision 2).
     # (The pool compares the two: an --aot pool runs the aot kernel, decision 2.)
@@ -1086,13 +1108,21 @@ def main(start=None, test=False):
                 if not os.path.isfile(f):
                     raise RuntimeError("missing %s (unikernel/build.sh builds the kernel)" % f)
             result = why = None
-            if opts.aot:
+            if opts.blessed:
+                # The pinned .aot, checked now, read once: these bytes are what is packed.
+                data = wbblessed.read_aot(wbblessed.aot_file(work_dir(), opts.blessed),
+                                          opts.blessed)
+                opts.aot_info.update(blessed=opts.blessed["name"],
+                                     module_sha256=opts.blessed["wasm_sha256"],
+                                     aot_sha256=opts.blessed["aot_sha256"])
+            elif opts.aot:
                 # Compiled (or from the cache) before anything boots; a failure fails the run.
                 # The module's path resolved once (the interpreter follows a symlink too);
                 # read_module then refuses one in its place.
                 data = wbcache.compiled(
                     wbaot.read_module(os.path.realpath(opts.module)),
                     wbaot.bundle_dir(work_dir()), info=opts.aot_info)
+            if opts.aot:
                 # One private copy for this run, cold or pooled: what goes on the input disk.
                 aot_dir = tempfile.mkdtemp(prefix="wasmbox-aot.")  # 0700
                 opts.aot_path = os.path.join(aot_dir, "module.aot")
@@ -1101,7 +1131,9 @@ def main(start=None, test=False):
                 with os.fdopen(fd, "wb") as f:
                     f.write(data)
                 mark("aot")
-            if opts.pool:
+            if opts.pool and opts.blessed:
+                why = "a blessed runtime runs cold (ADR 0009 decision 11)"
+            elif opts.pool:
                 result, stdout, stderr = run_pooled(opts, opts.module, opts.args)
                 if result is None:
                     why = stdout
@@ -1115,8 +1147,10 @@ def main(start=None, test=False):
     finally:
         if aot_dir:
             shutil.rmtree(aot_dir, ignore_errors=True)
-    result["mode"] = "aot" if opts.aot else "interp"
+    result["mode"] = "aot-blessed" if opts.blessed else "aot" if opts.aot else "interp"
     result.update(opts.aot_info)
+    if blessed_note:
+        result["blessed_note"] = blessed_note
     sys.stdout.buffer.write(stdout)
     sys.stdout.buffer.flush()
     sys.stderr.buffer.write(stderr)
