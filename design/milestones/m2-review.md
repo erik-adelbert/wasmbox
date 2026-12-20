@@ -129,10 +129,11 @@ as written; this changes no acceptance criterion.
 1. Accepting M2: still yours.
 2. ADR 0008: accepted and implemented (#118, #119): THP off by default where it applies.
 3. M3's draft: still yours. Its first item, the threat model, exists (#127, below).
-4. AOT: decided. ADR 0009, AOT as a product execution mode, accepted 2026-12-20 (#117; amended by #131–#133, #136, #138, #140; accepted in #141).
+4. AOT: decided. ADR 0009, AOT as a product execution mode, accepted 2026-12-20 (#117; amended in #127, #131–#134, #136, #138, #140; accepted in #141).
    Blessed runtimes (CPython, QuickJS) run AOT by default from `.aot` files built in CI; any
    other wasm is interpreted unless the caller passes `--aot`. Its work goes in its own
-   milestone, between M2 and M3 (Erika, 2026-12-20).
+   milestone, between M2 and M3 (Erika, 2026-12-20): "AOT: compiled execution",
+   `design/milestones/README.md`, issues #144–#153.
 5. `kvm` stays optional: unchanged (#120).
 6. #100: unchanged.
 7. Housekeeping: the `www.musl-libc.org` rule and erika.md 6e's box are still yours.
@@ -142,8 +143,8 @@ as written; this changes no acceptance criterion.
 | Property | Tests |
 |---|---|
 | A cold run's QEMU runs under seccomp too, not only a slot's (#128; the threat model found the gap, G1) | `unikernel/tests/test_pool.py` (on the Pi) |
-| On a Linux host, every QEMU, cold or pooled, runs in a Landlock and seccomp jail: a filesystem allowlist, no network, no Unix socket connects, no ptrace, no changes to the user's files' metadata (#137, G2 tier 1) | `tests/security/qemu/test_confine.py` (24 checks here, 22 on the Pi), `test_pool.py` |
-| A `:rw` grant over WasmBox's own state (its code, work directories, kernel, pool) is refused (#134, G3) | `tests/security/wasi/test_state.py` |
+| On a Linux host, every host QEMU (not the Docker fallback), cold or pooled, runs in a Landlock and seccomp jail: a filesystem allowlist, no network, no Unix socket connects, no ptrace, no changes to the user's files' metadata (#137, G2 tier 1) | `tests/security/qemu/test_confine.py` (as many checks as each kernel supports: 24 in the dev sandbox, 25 on GitHub's runners, 22 on the Pi, where the host refuses ptrace to everyone), `test_pool.py` |
+| A `:rw` grant over WasmBox's own state (its code, work directories, kernel, pool) is refused, and any grant over the pool's directory (#134, G3) | `tests/security/wasi/test_state.py` |
 
 **§4, the gaps:**
 - Gap 1 (an escaped QEMU reaches the pool's user): tier 1 is closed by the jail. What it leaves,

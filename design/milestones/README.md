@@ -41,6 +41,19 @@ Goal: a usable sandbox runner for agent-generated code.
 - Instance pooling or snapshotting, so cold start goes below the M1 number.
 - Benchmarks against baselines (wasmtime in a container, gVisor, Firecracker if feasible): cold start, throughput, RSS, image size.
 
+## AOT: compiled execution (opened 2026-12-20, Erika)
+
+Between M2 and M3. ADR 0009, accepted 2026-12-20: blessed runtimes (CPython, QuickJS) run AOT by
+default, from `.aot` files built in CI; any other wasm is interpreted unless the caller passes
+`--aot`. Tasks: the GitHub milestone "AOT: compiled execution" (#144–#153).
+
+- `--input-disk` out of the product CLI; the input header's AOT mark; the aot kernel with sealed
+  exec.
+- `wamrc` pinned, run without root in its own jail; opt-in `--aot` with a per-user cache; `--aot`
+  pools.
+- The blessed list and its `.aot` files built in CI; blessed runtimes AOT by default.
+- ADR 0009's security tests (decision 10), and its deferred measurements on the Pi.
+
 ## M3: Security evaluation (proposed)
 
 Goal: evidence for "without compromising isolation".
