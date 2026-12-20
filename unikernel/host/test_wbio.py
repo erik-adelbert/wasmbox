@@ -289,6 +289,27 @@ class InputDisk(Tmp):
         self.assertEqual(wbio.unpack_params(data, aot=True), dict(self.PARAMS, aot=1))
         self.assertEqual(struct.unpack_from("<I", data, wbio.IN_PARAMS_AT + 44)[0], 1)
 
+    def test_version_3_keeps_every_region_intact(self):
+        # The version 3 block is 4 bytes longer than version 2's: the header sector must still
+        # be one sector, and argv (the region right after it) untouched.
+        for aot in (False, True):
+            data, r = self.build(["io_args.wasm", "one", "two"], ["A=b"],
+                                 params=wbio.pack_params(**self.PARAMS, aot=aot), aot=aot)
+            self.assertEqual(self.region(data, r, wbio.ARGV), b"io_args.wasm\0one\0two\0")
+            self.assertEqual(self.region(data, r, wbio.ENV), b"A=b\0")
+            self.assertEqual(self.region(data, r, wbio.MODULE), b"\0asm\1\0\0\0")
+            # In place, as the pool writes a slot's disk.
+            p = self.path("fixed.img")
+            with open(p, "wb") as f:
+                f.truncate(1 << 20)
+            wbio.build_input(p, self.module(), ["io_args.wasm", "one"], params=wbio.pack_params(
+                **self.PARAMS, aot=aot), size=1 << 20)
+            with open(p, "rb") as f:
+                fixed = f.read()
+            self.assertEqual(len(fixed), 1 << 20)
+            rf = wbio.check_input(fixed, aot=aot)
+            self.assertEqual(self.region(fixed, rf, wbio.ARGV), b"io_args.wasm\0one\0")
+
     def test_each_kernel_takes_only_its_versions(self):
         v3, _ = self.build(params=wbio.pack_params(**self.PARAMS, aot=True), aot=True)
         v2, _ = self.build(params=wbio.pack_params(**self.PARAMS))
