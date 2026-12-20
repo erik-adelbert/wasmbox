@@ -98,8 +98,8 @@ def match(path, blessed=None):
         return None
     try:
         data = wbaot.read_module(path)
-    except wbaot.CompileError:
-        return None
+    except (wbaot.CompileError, OSError):
+        return None  # not readable as a module: not blessed (the run then says why)
     digest = sha256(data)
     for r in candidates:
         if len(data) == r["wasm_size"] and digest == r["wasm_sha256"]:

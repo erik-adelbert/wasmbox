@@ -1044,7 +1044,7 @@ def main(start=None, test=False):
             (opts.kernel and not opts.aot)):
         try:
             rt = wbblessed.match(os.path.realpath(opts.module))
-        except (wbblessed.BlessedError, ValueError, OSError) as e:
+        except (wbblessed.BlessedError, ValueError, OSError) as e:  # the list only
             r.error("the blessed list: %s" % e)
         if rt:
             built = [f for f in (wbblessed.aot_file(work_dir(), rt),

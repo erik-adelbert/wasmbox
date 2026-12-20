@@ -7,14 +7,16 @@ test can damage them), each run with an AOT cache of its own:
 - QuickJS, byte for byte the blessed wasm, runs its pinned .aot on the aot kernel, cold, and
   reports mode aot-blessed, the runtime and the .aot's sha256; nothing is compiled (the AOT
   cache stays empty). Its output, its arguments included, is what it prints interpreted.
-- The same wasm one byte longer (a valid custom section) runs interpreted on the product kernel.
+- The same wasm with one byte flipped (in a custom section: valid, the same size) runs interpreted
+  on the product kernel; with --kernel, the kernel named runs it, interpreted.
 - --interp and --fuel run it interpreted (product, fuel kernel); --aot takes the blessed .aot,
   still compiling nothing. A wasm that isn't blessed never boots the aot kernel without --aot.
 - A pool running beside it serves the other runs, never a blessed one: it runs cold, saying so.
 - The blessed .aot is checked before every boot, by the bytes read: one flipped byte with its
   size and times restored, a truncated copy, a symlink to the good one, a directory or a FIFO
   in its place each refuse the run (host error, no boot), never a fallback. Only when nothing
-  is there is the run interpreted, saying why.
+  is there is the run interpreted, saying why (a dangling symlink is refused); with --aot, it is
+  compiled like any module, to the same pinned bytes.
 - :rw grants over the blessed .aot files (their directory, one below it, or a symlink to it) or
   over the code tree holding the list are refused before anything runs; a read-only one isn't.
 - An --aot run of a module that prints its argv gets it intact (the version 3 header bug, #166).
@@ -152,14 +154,22 @@ def run(scratch, qjs, wasm):
           rc == 0 and r.get("mode") == "aot-blessed" and out == expect and empty(c),
           (rc, r, out, err[-300:]))
 
-    off = os.path.join(scratch, "qjs-one-byte-longer.wasm")
-    shutil.copy(wasm, off)
-    with open(off, "ab") as f:
-        f.write(b"\0\x02\x01x")  # a custom section named "x", empty
+    off = os.path.join(scratch, "qjs-one-byte-off.wasm")
+    with open(wasm, "rb") as f:
+        data = bytearray(f.read())
+    data[custom_payload(data)] ^= 1  # one byte of a custom section: still valid, same size
+    with open(off, "wb") as f:
+        f.write(data)
     rc, r, out, err = wasmbox(w, cache(), off, *ARGS)
-    check("a wasm one byte off the blessed one: interpreted on the product kernel",
-          rc == 0 and r.get("mode") == "interp" and r.get("kernel") == "product" and
-          out == expect and "blessed" not in r, (rc, r, out, err[-300:]))
+    check("a wasm one byte off the blessed one, same size: interpreted on the product kernel",
+          len(data) == qjs["wasm_size"] and rc == 0 and r.get("mode") == "interp" and
+          r.get("kernel") == "product" and out == expect and "blessed" not in r,
+          (rc, r, out, err[-300:]))
+    rc, r, out, err = wasmbox(w, cache(), "--kernel",
+                              os.path.join(w, "out", "product", "wasmbox_qemu-arm64"), wasm, *ARGS)
+    check("--kernel: the kernel named runs the blessed wasm, interpreted",
+          rc == 0 and r.get("mode") == "interp" and out == expect and "blessed" not in r,
+          (rc, r, err[-300:]))
     rc, r, out, err = wasmbox(w, cache(), os.path.join(w, "out", "hello.wasm"))
     check("a wasm that isn't blessed never boots the aot kernel without --aot",
           rc == 0 and r.get("mode") == "interp" and r.get("kernel") == "product",
@@ -246,6 +256,19 @@ def run(scratch, qjs, wasm):
     check("no blessed .aot built: interpreted, the JSON saying why",
           rc == 0 and r.get("mode") == "interp" and out == expect and
           "build-blessed" in (r.get("blessed_note") or ""), (rc, r, err[-300:]))
+    dw = work_dir(aot=False)
+    os.symlink(os.path.join(scratch, "nowhere.aot"), wbblessed.aot_file(dw, qjs))
+    rc, r, out, err = wasmbox(dw, cache(), wasm, *ARGS)
+    check("a dangling symlink in the .aot's place: refused, not a fallback",
+          rc != 0 and r.get("status") == "host-error" and "kernel" not in r, (rc, r, err[-300:]))
+    # --aot with no blessed .aot: compiled like any --aot module (the bundle linked in).
+    dw = work_dir(aot=False)
+    os.symlink(os.path.join(OUT, "wamrc"), os.path.join(dw, "out", "wamrc"))
+    c = cache()
+    rc, r, out, err = wasmbox(dw, c, "--aot", wasm, *ARGS)
+    check("--aot, the blessed .aot not built: compiled (mode aot), the same output",
+          rc == 0 and r.get("mode") == "aot" and out == expect and not empty(c) and
+          r.get("aot_sha256") == qjs["aot_sha256"], (rc, r, err[-300:]))
 
     # Grants (decision 4): never :rw over what decides the native code.
     bdir = os.path.join(w, "out", "blessed")
@@ -268,6 +291,30 @@ def run(scratch, qjs, wasm):
 
     print("test_blessed_run: %d/%d passed" % (count - len(failures), count))
     return 1 if failures else 0
+
+
+def custom_payload(wasm):
+    """An offset inside the first custom section's payload (opaque bytes: no loader checks them),
+    past its name."""
+    i = 8
+    while i < len(wasm):
+        sid, (n, j) = wasm[i], leb(wasm, i + 1)
+        if sid == 0:
+            ln, k = leb(wasm, j)
+            if j + n - (k + ln) > 1:
+                return k + ln + (j + n - (k + ln)) // 2
+        i = j + n
+    raise SystemExit("test_blessed_run: no custom section in the blessed wasm")
+
+
+def leb(b, i):
+    r = s = 0
+    while True:
+        r |= (b[i] & 127) << s
+        s += 7
+        i += 1
+        if b[i - 1] < 128:
+            return r, i
 
 
 def wait_paused(proc, sock, timeout=300):
