@@ -51,13 +51,13 @@ class Tmp(unittest.TestCase):
 
 class InputDisk(Tmp):
     def build(self, argv=("m.wasm",), env=(), stdin=None, module=b"\0asm\1\0\0\0",
-              params=None):
+              params=None, aot=False):
         p = self.path("in.img")
         size = wbio.build_input(p, self.module(module), argv, env, stdin, params=params)
         with open(p, "rb") as f:
             data = f.read()
         self.assertEqual(size, len(data))
-        return data, wbio.check_input(data)
+        return data, wbio.check_input(data, aot=aot)
 
     def region(self, data, regions, typ):
         off, n = regions[typ]
@@ -277,6 +277,52 @@ class InputDisk(Tmp):
         v1, _ = self.build()
         b = bytearray(v1)
         b[at] = ord("a")
+        with self.assertRaisesRegex(ValueError, 'reserved header'):
+            wbio.check_input(bytes(b))
+
+    # Version 3, the AOT mark (ADR 0009 decision 3).
+
+    def test_version_3_round_trip(self):
+        data, _ = self.build(params=wbio.pack_params(**self.PARAMS, aot=True), aot=True)
+        self.assertEqual(struct.unpack_from("<I", data, 8)[0], wbio.IN_VERSION_AOT)
+        self.assertEqual(wbio.header_version(data), 3)
+        self.assertEqual(wbio.unpack_params(data, aot=True), dict(self.PARAMS, aot=1))
+        self.assertEqual(struct.unpack_from("<I", data, wbio.IN_PARAMS_AT + 44)[0], 1)
+
+    def test_each_kernel_takes_only_its_versions(self):
+        v3, _ = self.build(params=wbio.pack_params(**self.PARAMS, aot=True), aot=True)
+        v2, _ = self.build(params=wbio.pack_params(**self.PARAMS))
+        v1, _ = self.build()
+        with self.assertRaisesRegex(ValueError, 'unsupported version 3'):
+            wbio.check_input(v3)  # the product and fuel kernels
+        for old, n in ((v1, 1), (v2, 2)):
+            with self.assertRaisesRegex(ValueError, 'unsupported version %d' % n):
+                wbio.check_input(old, aot=True)  # the aot kernel
+
+    def test_an_aot_run_takes_no_fuel(self):
+        with self.assertRaisesRegex(ValueError, 'no fuel'):
+            wbio.pack_params(**dict(self.PARAMS, fuel=1), aot=True)
+
+    def test_validator_rejects_each_broken_aot_param(self):
+        good, _ = self.build(params=wbio.pack_params(**self.PARAMS, aot=True), aot=True)
+        at = wbio.IN_PARAMS_AT
+
+        def broken(mutate, rule):
+            b = bytearray(good)
+            mutate(b)
+            with self.assertRaisesRegex(ValueError, rule):
+                wbio.check_input(bytes(b), aot=True)
+
+        broken(lambda b: struct.pack_into("<I", b, at + 44, 0), 'params: aot')
+        broken(lambda b: struct.pack_into("<I", b, at + 44, 2), 'params: aot')
+        broken(lambda b: struct.pack_into("<I", b, at + 40, 1), 'params: fuel in an AOT run')
+        broken(lambda b: b.__setitem__(at + 48, 1), 'reserved header')  # after the block
+        broken(lambda b: b.__setitem__(at - 1, 1), 'reserved header')  # between table and block
+        broken(lambda b: struct.pack_into("<Q", b, at + 16, 0), 'params: memory')
+        # A version 2 header with the mark's bytes set: they are reserved there.
+        v2, _ = self.build(params=wbio.pack_params(**self.PARAMS))
+        b = bytearray(v2)
+        struct.pack_into("<I", b, at + 44, 1)
         with self.assertRaisesRegex(ValueError, 'reserved header'):
             wbio.check_input(bytes(b))
 

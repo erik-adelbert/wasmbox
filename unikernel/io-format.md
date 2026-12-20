@@ -14,7 +14,7 @@ reverse. Any other combination is refused.
 
 ```
 offset 0   magic       8 bytes  "WBXIN\0\0\1"
-       8   version     u32      1, or 2 with the run's parameters (below)
+       8   version     u32      1, or 2 with the run's parameters, or 3: 2 plus the AOT mark (below)
       12   count       u32      number of regions, 1..8
       16   disk_size   u64      the device's size in bytes; must equal it
       24   reserved    40 bytes zero
@@ -56,6 +56,24 @@ pooled QEMU is started before its run is known):
 
 `wasmbox run` writes version 2 with the same values on both. A fuel limit still needs the fuel
 kernel.
+
+**Version 3** is the AOT mark (ADR 0009 decision 3): version 2's parameter block, then
+
+```
+offset 300 aot         u32       1: the module region holds an `.aot`, not wasm
+       304 (zero up to byte 512)
+```
+
+with the same rules as version 2, and two more: `aot` is 1, and `fuel` is 0 (WAMR meters only
+the interpreter). The product and fuel kernels refuse it as an unsupported version, so they
+fail closed. The aot kernel is to take version 3 and nothing older (#146); until then it is the
+spike's, which still takes versions 1 and 2 and refuses 3. The product CLI
+will write it only for AOT runs (#148, #151); until then only tests write it. A crafted
+version 3 disk goes through the test launcher (`unikernel/tests/wasmbox-test --input-disk`),
+which boots it only on a kernel that refuses it or a test kernel, never on the aot kernel
+(ADR 0009 decision 4). That guard is complete once the aot kernel takes only version 3: until
+#146, an unmarked crafted disk carrying an `.aot` still boots on the spike's aot kernel through
+the test launcher (the bench's AOT runs do).
 
 The guest refuses a disk that breaks any of these rules, and its status record then says so
 (kind 3).

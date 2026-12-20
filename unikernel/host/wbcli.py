@@ -481,8 +481,9 @@ def write_input(opts, module, argv, path, tag, size=None):
             stdin = sys.stdin.buffer
         elif opts.stdin:
             stdin = open(opts.stdin, "rb")
-        if opts.input_disk:  # test-only: a crafted disk, as is
-            shutil.copyfile(opts.input_disk, path)
+        if opts.input_disk:  # test-only: a crafted disk, as is: the bytes main() checked
+            with open(path, "wb") as f:
+                f.write(opts.crafted)
             return
         wbio.build_input(path, module, [os.path.basename(module)] + argv, opts.env, stdin,
                          opts.tree, wbio.pack_params(tag, opts.memory, opts.max_output,
@@ -597,7 +598,7 @@ class _Gone:
 def pool_needs(opts, module, argv, stdin_size):
     """What the run needs of a slot (wbpool's limits), or raises like run_ram_mib."""
     if opts.input_disk:
-        in_size = os.path.getsize(opts.input_disk)
+        in_size = len(opts.crafted)
     else:
         in_size = wbio.input_size(module, [os.path.basename(module)] + argv, opts.env,
                                   stdin_size, opts.tree)
@@ -665,8 +666,7 @@ def run_pooled(opts, module, argv):
         tag = desc["slot"]
         try:
             if opts.input_disk:  # test-only: a crafted disk, as is, into the fixed-size slot
-                with open(opts.input_disk, "rb") as f:
-                    crafted = f.read()
+                crafted = opts.crafted
                 if len(crafted) > lim["in_size"]:
                     raise ValueError("the input disk is larger than the slot's")
                 os.pwrite(in_fd, crafted, 0)
@@ -789,8 +789,8 @@ def run(opts, module, argv):
                                         stopped, console, backstop_s)
         mark("cold_finished")
         if opts.input_disk:
-            with open(opts.input_disk, "rb") as a, open(in_path, "rb") as b:
-                result["input_disk_unchanged"] = a.read() == b.read()
+            with open(in_path, "rb") as b:
+                result["input_disk_unchanged"] = b.read() == opts.crafted
     return result, stdout, stderr
 
 
@@ -901,6 +901,22 @@ def pool_main(opts):
 
 
 TEST_LAUNCHER = "unikernel/tests/wasmbox-test"
+# Kernels the test launcher may boot an AOT-marked disk on (ADR 0009 decision 4), by their
+# build variant (the build's out/<variant>/): those that refuse the mark themselves, to test
+# that they do, and the test-only ones. Not `aot`, the product's AOT kernel, nor a kernel
+# anywhere else. This is complete once the aot kernel takes only marked disks (#146): until
+# then the spike's aot kernel still boots an unmarked disk carrying an .aot (the bench does).
+MARK_KERNELS = ("product", "fuel", "quiet", "tight", "wxprobe", "aotdeny")
+
+
+def kernel_variant(kernel):
+    """The build variant of a kernel (a real path) at <work dir>/out/<variant>/
+    wasmbox_qemu-arm64, the build's own out/; None for any other path."""
+    out = os.path.realpath(os.path.join(work_dir(), "out"))
+    d, name = os.path.split(kernel)
+    if name != "wasmbox_qemu-arm64" or os.path.dirname(d) != out:
+        return None
+    return os.path.basename(d)
 
 
 def main(start=None, test=False):
@@ -978,6 +994,21 @@ def main(start=None, test=False):
     opts.kernel = os.path.abspath(opts.kernel or os.path.join(
         out, "fuel" if opts.fuel else "product", "wasmbox_qemu-arm64"))
     opts.rootfs = os.path.abspath(opts.rootfs) if opts.rootfs else None
+    if opts.input_disk:
+        # The kernel checked is the kernel booted (a symlink resolved once), and the disk's bytes
+        # checked are the bytes written: read once, here.
+        opts.kernel = os.path.realpath(opts.kernel)
+        opts.default_kernel = os.path.realpath(opts.default_kernel)  # the pool compares the two
+        try:
+            with open(opts.input_disk, "rb") as f:
+                opts.crafted = f.read()
+        except OSError as e:
+            r.error("--input-disk: %s" % e)
+        version = wbio.header_version(opts.crafted)
+        if version == wbio.IN_VERSION_AOT and kernel_variant(opts.kernel) not in MARK_KERNELS:
+            r.error("--input-disk: an AOT-marked disk boots only on a kernel that refuses it or a "
+                    "test kernel (%s), not %s (ADR 0009 decision 4)"
+                    % (", ".join(MARK_KERNELS), opts.kernel))
     opts.accel = opts.accel or ("kvm" if kvm_usable() else "tcg")
     if opts.timeout is None:
         opts.timeout = 60.0 if opts.accel == "kvm" else 300.0

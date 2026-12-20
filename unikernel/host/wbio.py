@@ -22,9 +22,11 @@ SECTOR = 512
 IN_MAGIC = b"WBXIN\0\0\1"
 IN_VERSION = 1  # without run parameters: the kernel command line gives them
 IN_VERSION_PARAMS = 2  # with them (ADR 0006): the command line's are then ceilings
+IN_VERSION_AOT = 3  # version 2 plus the AOT mark (ADR 0009 decision 3): only the aot kernel
 IN_HEADER = struct.Struct("<8sIIQ40x")  # magic, version, count, disk_size
 IN_PARAMS_AT = 256  # version 2: after the region table (64 + 8 * 24 = 256)
 IN_PARAMS = struct.Struct("<16sQQQI")  # tag, memory, out_cap, tree_cap, fuel (0: no limit)
+IN_PARAMS_AOT = struct.Struct("<16sQQQII")  # version 3: the same, then aot (1)
 IN_REGION = struct.Struct("<IIQQ")  # type, flags, offset, length
 MAX_REGIONS = 8
 ARGV, ENV, STDIN, MODULE, TREE = 1, 2, 3, 4, 5
@@ -301,8 +303,9 @@ def _check_archive(a, g):
             raise ValueError("grant %d: past the end" % g)
 
 
-def pack_params(tag, memory, out_cap, tree_cap=0, fuel=0):
-    """A version 2 header's parameter block. Raises ValueError on what the guest refuses."""
+def pack_params(tag, memory, out_cap, tree_cap=0, fuel=0, aot=False):
+    """A version 2 header's parameter block, or with aot a version 3 one (the AOT mark: no
+    fuel, WAMR meters only the interpreter). Raises ValueError on what the guest refuses."""
     t = _bytes(tag)
     if not 1 <= len(t) <= 16 or any(c not in b"0123456789abcdef" for c in t):
         raise ValueError("tag must be 1..16 lowercase hex digits")
@@ -312,13 +315,25 @@ def pack_params(tag, memory, out_cap, tree_cap=0, fuel=0):
         raise ValueError("fuel must be 0 (no limit) or 1..2^31-1")
     if not (0 <= out_cap < 1 << 64 and 0 <= tree_cap < 1 << 64):
         raise ValueError("caps must fit in 64 bits")
+    if aot:
+        if fuel:
+            raise ValueError("an AOT run takes no fuel")
+        return IN_PARAMS_AOT.pack(t, memory, out_cap, tree_cap, 0, 1)
     return IN_PARAMS.pack(t, memory, out_cap, tree_cap, fuel)
 
 
-def unpack_params(data):
-    """The parameter block of a version 2 header (bytes of the header sector), checked as the
-    guest checks it: {"tag", "memory", "out_cap", "tree_cap", "fuel"}."""
-    t, memory, out_cap, tree_cap, fuel = IN_PARAMS.unpack_from(data, IN_PARAMS_AT)
+def unpack_params(data, aot=False):
+    """The parameter block of a version 2 header, or with aot a version 3 one (bytes of the
+    header sector), checked as the guest checks it: {"tag", "memory", "out_cap", "tree_cap",
+    "fuel"}, and "aot" for version 3."""
+    if aot:
+        t, memory, out_cap, tree_cap, fuel, mark = IN_PARAMS_AOT.unpack_from(data, IN_PARAMS_AT)
+        if mark != 1:
+            raise ValueError("params: aot")
+        if fuel:
+            raise ValueError("params: fuel in an AOT run")
+    else:
+        t, memory, out_cap, tree_cap, fuel = IN_PARAMS.unpack_from(data, IN_PARAMS_AT)
     tag = t.rstrip(b"\0")
     if not tag or b"\0" in tag or any(c not in b"0123456789abcdef" for c in tag):
         raise ValueError("params: tag")
@@ -326,8 +341,11 @@ def unpack_params(data):
         raise ValueError("params: memory")
     if fuel > (1 << 31) - 1:
         raise ValueError("params: fuel")
-    return {"tag": tag.decode(), "memory": memory, "out_cap": out_cap, "tree_cap": tree_cap,
-            "fuel": fuel}
+    r = {"tag": tag.decode(), "memory": memory, "out_cap": out_cap, "tree_cap": tree_cap,
+         "fuel": fuel}
+    if aot:
+        r["aot"] = 1
+    return r
 
 
 def _check_args(argv, env):
@@ -362,7 +380,8 @@ def build_input(path, module, argv, env=(), stdin=None, tree=None, params=None, 
     """Write the input disk to `path`. module: path of the .wasm; argv: argv[0] first (at least
     one entry); env: "NAME=value" strings; stdin: a binary file object (copied in chunks) or
     None; tree: a tree region (bytes, from build_tree) or None; params: a parameter block
-    (pack_params) for a version 2 header, or None for version 1. size: write in place into an
+    (pack_params) for a version 2 header, or version 3 if it carries the AOT mark, or None for
+    version 1. size: write in place into an
     existing disk of exactly this many bytes (a pooled slot's, ADR 0006: QEMU already has it
     open, so its size can't change), all zero; else the disk is created at the size it needs.
     Returns the disk size."""
@@ -371,7 +390,7 @@ def build_input(path, module, argv, env=(), stdin=None, tree=None, params=None, 
         raise ValueError("module of 4 GiB or more")
     if size is not None and (os.path.getsize(path) != size or size % SECTOR):
         raise ValueError("the disk is not %d bytes" % size)
-    if params is not None and len(params) != IN_PARAMS.size:
+    if params is not None and len(params) not in (IN_PARAMS.size, IN_PARAMS_AOT.size):
         raise ValueError("params: not a parameter block")
     if tree is not None and len(tree) > MAX_TREE:
         raise ValueError("tree region of more than %d bytes" % MAX_TREE)
@@ -415,8 +434,9 @@ def build_input(path, module, argv, env=(), stdin=None, tree=None, params=None, 
         fits(off, 0)
         # The whole header sector in one write, last: every byte of it is ours, zero padded.
         h = bytearray(SECTOR)
-        IN_HEADER.pack_into(h, 0, IN_MAGIC, IN_VERSION if params is None else IN_VERSION_PARAMS,
-                            len(regions), size)
+        version = IN_VERSION if params is None else \
+            IN_VERSION_AOT if len(params) == IN_PARAMS_AOT.size else IN_VERSION_PARAMS
+        IN_HEADER.pack_into(h, 0, IN_MAGIC, version, len(regions), size)
         for i, (typ, o, ln) in enumerate(regions):
             IN_REGION.pack_into(h, IN_HEADER.size + i * IN_REGION.size, typ, 0, o, ln)
         if params is not None:
@@ -439,30 +459,40 @@ def _copy(src, dst, limit=None):
         n += len(b)
 
 
-def check_input(data):
+def header_version(data):
+    """The input disk's header version, or None if it doesn't start with the magic."""
+    if len(data) < IN_HEADER.size:
+        return None
+    magic, version, _, _ = IN_HEADER.unpack_from(data, 0)
+    return version if magic == IN_MAGIC else None
+
+
+def check_input(data, aot=False):
     """Validate an input disk image (bytes) against io-format.md: the rules the guest enforces.
-    Returns {type: (offset, length)}; raises ValueError naming the first rule broken."""
+    aot: as the aot kernel does (version 3 only, ADR 0009 decision 3); else as the product and
+    fuel kernels do (versions 1 and 2). Returns {type: (offset, length)}; raises ValueError
+    naming the first rule broken."""
     if len(data) < SECTOR or len(data) % SECTOR:
         raise ValueError("disk size %d is not a positive multiple of %d" % (len(data), SECTOR))
     magic, version, count, size = IN_HEADER.unpack_from(data, 0)
     if magic != IN_MAGIC:
         raise ValueError("bad magic")
-    if version not in (IN_VERSION, IN_VERSION_PARAMS):
+    if version not in ((IN_VERSION_AOT,) if aot else (IN_VERSION, IN_VERSION_PARAMS)):
         raise ValueError("unsupported version %d" % version)
     if not 1 <= count <= MAX_REGIONS:
         raise ValueError("region count %d out of 1..%d" % (count, MAX_REGIONS))
     if size != len(data):
         raise ValueError("disk_size %d is not the device size %d" % (size, len(data)))
     table_end = IN_HEADER.size + count * IN_REGION.size
-    p_end = IN_PARAMS_AT + IN_PARAMS.size
-    if version == IN_VERSION_PARAMS:
+    p_end = IN_PARAMS_AT + (IN_PARAMS_AOT if aot else IN_PARAMS).size
+    if version in (IN_VERSION_PARAMS, IN_VERSION_AOT):
         rest = data[table_end:IN_PARAMS_AT] + data[p_end:SECTOR]
     else:
         rest = data[table_end:SECTOR]
     if any(data[24:IN_HEADER.size]) or any(rest):
         raise ValueError("reserved header bytes not zero")
-    if version == IN_VERSION_PARAMS:
-        unpack_params(data)
+    if version in (IN_VERSION_PARAMS, IN_VERSION_AOT):
+        unpack_params(data, aot)
     regions, prev_end = {}, SECTOR
     for i in range(count):
         typ, flags, off, length = IN_REGION.unpack_from(data, IN_HEADER.size + i * IN_REGION.size)

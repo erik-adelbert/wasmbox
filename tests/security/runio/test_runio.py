@@ -16,6 +16,7 @@ Usage: tests/security/runio/test_runio.py
 import io
 import json
 import os
+import shutil
 import struct
 import subprocess
 import sys
@@ -28,6 +29,7 @@ WASMBOX = os.path.join(HOST, "wasmbox")
 WASMBOX_TEST = os.path.join(os.path.dirname(HOST), "tests", "wasmbox-test")  # --input-disk
 sys.path.insert(0, HOST)
 sys.dont_write_bytecode = True
+import wbcli  # noqa: E402
 import wbio  # noqa: E402
 
 SCRATCH = tempfile.mkdtemp(prefix="wasmbox-sec.")
@@ -395,6 +397,53 @@ big_max = module(os.path.join(SCRATCH, "bigmax.wasm"), [(1, RAN)], pages=1, max_
 p, r = run(big_max, "--memory", "1M")
 check("memory: a module declaring a 4 GiB maximum runs under a 1 MiB limit", r["status"] ==
       "exit" and RAN in p.stdout, r)
+
+# --- version 3: the AOT mark (ADR 0009 decisions 3 and 4) -------------------------------------
+# A well-formed AOT-marked disk (version 2's block, then aot = 1). The product and fuel kernels
+# refuse it before running anything: only the aot kernel takes version 3.
+v3 = os.path.join(SCRATCH, "v3.img")
+wbio.build_input(v3, mod, ["ran.wasm", "x"], ["A=1"], stdin=io.BytesIO(b"stdin"),
+                 params=wbio.pack_params(**V2, aot=True))
+with open(v3, "rb") as f:
+    V3 = f.read()
+wbio.check_input(V3, aot=True)  # what the aot kernel would accept
+for kernel_flags, which in (((), "product"), (("--fuel", "1000"), "fuel")):
+    c = os.path.join(SCRATCH, "v3-console.txt")
+    p, r = run(mod, "--input-disk", v3, "--console", c, *kernel_flags)
+    with open(c, "rb") as f:
+        con = f.read()
+    check("v3: the %s kernel refuses an AOT-marked disk (unsupported version), never runs it"
+          % which, r["status"] == "refused" and RAN not in p.stdout and
+          b"unsupported version" in con and r.get("input_disk_unchanged") is True,
+          (r.get("status"), con[-200:]))
+
+# The test launcher boots an AOT-marked disk only on a kernel that refuses it or a test kernel:
+# never on the product's aot kernel, nor on a kernel outside the build's out/ (exit 2, before
+# any boot). The aot kernel need not exist: the refusal comes first. (The guard is complete
+# once the aot kernel takes only marked disks, #146.)
+aot_kernel = os.path.join(wbcli.work_dir(), "out", "aot", "wasmbox_qemu-arm64")
+product_kernel = os.path.join(wbcli.work_dir(), "out", "product", "wasmbox_qemu-arm64")
+elsewhere = os.path.join(SCRATCH, "kernel-copy")
+shutil.copyfile(product_kernel, elsewhere)
+lookalike = os.path.join(SCRATCH, "out", "product", "wasmbox_qemu-arm64")  # not the build's out/
+os.makedirs(os.path.dirname(lookalike))
+shutil.copyfile(product_kernel, lookalike)
+via_link = os.path.join(SCRATCH, "aot-link")
+os.symlink(aot_kernel, via_link)
+for kernel, which in ((aot_kernel, "the product's aot kernel"),
+                      (via_link, "the aot kernel through a symlink"),
+                      (elsewhere, "a kernel outside out/"),
+                      (lookalike, "a kernel in a look-alike out/product/")):
+    pj = os.path.join(SCRATCH, "v3.json")
+    p = subprocess.run([sys.executable, WASMBOX_TEST, "run", "--json", pj, "--kernel", kernel,
+                        "--input-disk", v3, mod], capture_output=True, timeout=60)
+    check("the test launcher refuses an AOT-marked disk on %s, before booting" % which,
+          p.returncode == 2 and b"AOT-marked" in p.stderr and not os.path.exists(pj),
+          (p.returncode, p.stderr[-300:]))
+# Control: the same kernel copy boots an unmarked disk (the refusal is the mark's).
+p, r = run(mod, "--input-disk", good, "--kernel", elsewhere)
+check("control: a kernel outside out/ boots an unmarked crafted disk", r["status"] == "exit"
+      and r["code"] == 3, r)
 
 print("test_runio: %d/%d passed" % (count - len(failures), count))
 sys.exit(1 if failures else 0)
