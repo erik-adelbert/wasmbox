@@ -183,24 +183,34 @@ def seccomp_program(machine=None):
 
 class Jail:
     """QEMU's confinement for one run: reads (directories or files), the run's directory, and
-    devices. setup() goes in the child before exec; close() in the parent after the spawn."""
+    devices. setup() goes in the child before exec; close() in the parent after the spawn.
 
-    def __init__(self, files_ro, run_dir, devices=("/dev/kvm",), seccomp=True):
+    system=False drops the host's installation, /etc, /sys, /proc and the devices: the jail
+    then allows only what `extra` lists, (path, access) pairs (wamrc's jail, wbaot)."""
+
+    def __init__(self, files_ro=(), run_dir=None, devices=("/dev/kvm",), seccomp=True,
+                 system=True, extra=()):
         """seccomp=False: Landlock alone, for tests of that layer (never in the product)."""
         self.rules = Ruleset()
+        self.system = system
         try:
             self.prog = ctypes.create_string_buffer(seccomp_program()) if seccomp else None
-            for d in ("/usr", "/lib", "/lib64", "/bin", "/sbin"):
-                self.rules.allow_if_exists(d, READ_EXEC)
-            for d in ("/etc", "/sys", "/proc/sys"):
-                self.rules.allow_if_exists(d, READ)
-            for f in ("/proc/filesystems", "/proc/meminfo", "/proc/cpuinfo", "/dev/urandom"):
-                self.rules.allow_if_exists(f, FS_READ_FILE)
-            for f in ("/dev/null",) + tuple(devices):
-                self.rules.allow_if_exists(f, FS_READ_FILE | FS_WRITE_FILE)
+            if system:
+                for d in ("/usr", "/lib", "/lib64", "/bin", "/sbin"):
+                    self.rules.allow_if_exists(d, READ_EXEC)
+                for d in ("/etc", "/sys", "/proc/sys"):
+                    self.rules.allow_if_exists(d, READ)
+                for f in ("/proc/filesystems", "/proc/meminfo", "/proc/cpuinfo",
+                          "/dev/urandom"):
+                    self.rules.allow_if_exists(f, FS_READ_FILE)
+                for f in ("/dev/null",) + tuple(devices):
+                    self.rules.allow_if_exists(f, FS_READ_FILE | FS_WRITE_FILE)
             for f in files_ro:
                 self.rules.allow(f, FS_READ_FILE)
-            self.rules.allow(run_dir, RUN_DIR)
+            if run_dir is not None:
+                self.rules.allow(run_dir, RUN_DIR)
+            for path, access in extra:
+                self.rules.allow(path, access)
         except BaseException:
             self.rules.close()
             raise
@@ -215,7 +225,8 @@ class Jail:
     def setup(self):
         """In the child, before exec. Exits 126 on any failure: QEMU never runs unconfined."""
         try:  # its own /proc entry: only the child knows its pid
-            self.rules.allow("/proc/self", READ)
+            if self.system:
+                self.rules.allow("/proc/self", READ)
         except OSError:
             os._exit(126)
         if self.prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) != 0:

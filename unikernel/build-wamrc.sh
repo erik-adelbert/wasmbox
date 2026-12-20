@@ -74,7 +74,8 @@ ld="$stage/bundle/lib/ld-linux-aarch64.so.1"
 [[ -x "$ld" ]] || { echo "no ld-linux-aarch64.so.1 in the bundle" >&2; exit 1; }
 version="$("$ld" --inhibit-cache --library-path "$stage/bundle/lib" "$stage/bundle/wamrc" --version)" ||
   { echo "the bundled wamrc doesn't run on this host" >&2; exit 1; }
-(cd "$stage/bundle" && find . -type f | sort | xargs sha256sum) > "$stage/bundle/SHA256SUMS"
+(cd "$stage/bundle" && find . -type f ! -name SHA256SUMS | sort | xargs sha256sum) > "$stage/SHA256SUMS"
+mv "$stage/SHA256SUMS" "$stage/bundle/SHA256SUMS"
 {
   echo "wamrc: $version"
   echo "wamr: $WAMR_COMMIT (+ unikernel/patches/wamr-*.patch)"
