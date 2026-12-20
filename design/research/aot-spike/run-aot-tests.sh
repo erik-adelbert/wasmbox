@@ -5,7 +5,14 @@
 # Usage: design/research/aot-spike/run-aot-tests.sh WAMRC_IMAGE
 #   WAMRC_IMAGE: a Docker image with wamrc on its PATH (design/research/aot-spike/README.md)
 # Needs: unikernel/build.sh aot, then unikernel/tests/run-tests.sh (it builds the test modules).
+# shellcheck disable=SC2317 # the spike's script, unreachable below the historical exit
 set -euo pipefail
+
+# Historical (#111): since #146 the aot kernel takes no initrd (it runs only an .aot from a marked
+# input disk), so every boot below would be refused. Kept as the spike's record; AOT behaviour
+# under the product's rules is tests/security/aot/ (#146, #152).
+echo "run-aot-tests.sh: historical; the aot kernel has no initrd path since #146 (tests/security/aot/)" >&2
+exit 2
 
 here="$(cd "$(dirname "$0")/../../.." && pwd)"
 img="${1:?usage: $0 WAMRC_IMAGE}"

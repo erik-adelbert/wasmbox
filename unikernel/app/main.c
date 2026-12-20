@@ -335,6 +335,22 @@ int main(int argc, char *argv[])
 		runio_status(RUNIO_KIND_REFUSED, 0);
 		return 1;
 	}
+#ifdef WASMBOX_AOT
+	/*
+	 * ADR 0009 decisions 2 and 3: the aot kernel runs native code only from
+	 * a marked input disk (uk_runio.c takes version 3 only). No initrd
+	 * path, whose module carries no mark, and no fuel: WAMR meters only
+	 * the interpreter.
+	 */
+	if (disks != 0 || fuel != -1) {
+		fprintf(stderr,
+			"%s: the aot kernel runs only from marked disks, "
+			"without fuel\n",
+			pfx);
+		runio_status(RUNIO_KIND_REFUSED, 0);
+		return 1;
+	}
+#endif
 	if (out_bad || tree_bad) {
 		fprintf(stderr, "%s: bad -%c: a byte count\n", pfx,
 			out_bad ? 'o' : 'T');
@@ -408,6 +424,15 @@ int main(int argc, char *argv[])
 		fprintf(stderr, "%s: cannot read %s\n", pfx, path);
 		goto out_runtime;
 	}
+#ifdef WASMBOX_AOT
+	/* The mark says the module is an .aot: wasm, or anything else, is
+	 * refused before WAMR's loader sees it (it would take wasm). */
+	if (size < 4 || memcmp(buf, "\0aot", 4)) {
+		fprintf(stderr, "%s: load: not an AOT module\n", pfx);
+		runio_status(RUNIO_KIND_REFUSED, 0);
+		goto out_buf;
+	}
+#endif
 	module = wasm_runtime_load(buf, size, err, sizeof(err));
 	if (!module) {
 		fprintf(stderr, "%s: load: %s\n", pfx, err);

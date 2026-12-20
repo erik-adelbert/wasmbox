@@ -66,14 +66,14 @@ offset 300 aot         u32       1: the module region holds an `.aot`, not wasm
 
 with the same rules as version 2, and two more: `aot` is 1, and `fuel` is 0 (WAMR meters only
 the interpreter). The product and fuel kernels refuse it as an unsupported version, so they
-fail closed. The aot kernel is to take version 3 and nothing older (#146); until then it is the
-spike's, which still takes versions 1 and 2 and refuses 3. The product CLI
+fail closed. The aot kernel takes version 3 and nothing older (#146), an `.aot` module only,
+no `-f` on its command line, and never boots without the two disks. The product CLI
 will write it only for AOT runs (#148, #151); until then only tests write it. A crafted
 version 3 disk goes through the test launcher (`unikernel/tests/wasmbox-test --input-disk`),
 which boots it only on a kernel that refuses it or a test kernel, never on the aot kernel
-(ADR 0009 decision 4). That guard is complete once the aot kernel takes only version 3: until
-#146, an unmarked crafted disk carrying an `.aot` still boots on the spike's aot kernel through
-the test launcher (the bench's AOT runs do).
+(ADR 0009 decision 4). With the aot kernel taking only version 3, no crafted disk runs native
+code on it: an unmarked one is refused by the kernel, a marked one by the launcher. Tests and
+benches boot crafted marked disks on `aottest`, the aot kernel's code built apart.
 
 The guest refuses a disk that breaks any of these rules, and its status record then says so
 (kind 3).

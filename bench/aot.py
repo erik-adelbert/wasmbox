@@ -155,7 +155,7 @@ def main():
     if not kvm and not a.allow_tcg:
         m1.die("no usable /dev/kvm: numbers worth publishing need KVM (--allow-tcg to try)")
     product = os.path.join(out, "product", "wasmbox_qemu-arm64")
-    aot_kernel = os.path.join(out, "bench", "aot", "wasmbox_qemu-arm64")
+    aot_kernel = m1.aottest_kernel(out) or os.path.join(out, "aottest", "wasmbox_qemu-arm64")
     wamrc = os.path.join(out, "bench", "wamrc", "wamrc")
     mods_dir = os.path.join(out, "bench", "modules")
     tests_cpio = os.path.join(out, "tests", "tests.cpio")
@@ -250,7 +250,8 @@ def main():
                 # argv[0] as the CLI gives it for the wasm: the module file's name
                 wbio.build_input(os.path.join(tmp, "in-%s-%s.img" % (name, wl)), aots[name],
                                  [os.path.basename(mods[name])] + args, env=env, tree=tree,
-                                 params=wbio.pack_params("0", mem_bytes(mem), 1 << 20, 0))
+                                 params=wbio.pack_params("0", mem_bytes(mem), 1 << 20, 0,
+                                                         aot=True))
         except (OSError, ValueError) as e:
             m1.die("the AOT input disks: %s" % m1.public(str(e)))
         # Warm-up, and the guest RAM the CLI sizes for each interpreted module.

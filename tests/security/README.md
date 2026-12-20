@@ -15,8 +15,8 @@ a native probe kernel:
   refuses `--input-disk` (#144, ADR 0009 decision 4), checked first. Version 3, the AOT mark
   (#145): the product and fuel kernels refuse a well-formed marked disk, and the test launcher
   refuses to boot one on the aot kernel (also through a symlink) or a kernel outside the build's
-  `out/` (also a look-alike `out/product/`). Complete once the aot kernel takes only marked
-  disks (#146).
+  `out/` (also a look-alike `out/product/`). The aot kernel takes nothing but marked disks
+  (`aot/`), so no crafted disk runs native code on it.
 - `limits/`: CPU limits (#40, ADR 0005). `test_cpu.py`: an infinite loop stops on `--fuel`
   (status fuel) and on `--cpu-ms` (cpu-limit), a random_get loop that barely uses fuel stops on
   `--cpu-ms`, and the wall clock stops a module when no other limit is set.
@@ -46,6 +46,12 @@ a native probe kernel:
   alone, ABI 4+); kill() outside (ABI 6+). It can still read the kernel, the input disk and its
   own /proc entry, write the output disk and bind a socket in the run's directory. Unconfined,
   the same probe reaches every target (the control).
+- `aot/`: the aot kernel's input rules (#146, ADR 0009 decisions 2 and 3). `test_aot_kernel.py`
+  boots `aottest` (the aot kernel's code, built apart: the test launcher never boots crafted
+  marked disks on `aot`): a marked disk with a real `.aot` runs; refused, each by its rule, with
+  the disk unchanged and nothing run: an unmarked `.aot` (versions 1 and 2), wasm under the mark,
+  fuel in the header or on the kernel command line, a mark other than 1, an XIP `.aot`, an `.aot`
+  without its relocation section, and a boot with no disks (the initrd path).
 - `pool/`: the guest pool (#44, ADR 0006). `test_slots.py`, on the Pi (it needs a host QEMU,
   and its cgroup checks a delegated cgroup): input headers above a slot's ceilings refused,
   a version 1 disk given the slot's limits, output, CPU and timeout limits on the pooled path,
