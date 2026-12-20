@@ -19,6 +19,8 @@ h="$w/head"; git clone -q "$b" "$h"; git_id "$h"
 gate() { "$b/harness/gate.sh" "$b" "$h" "$base_sha" "$(git -C "$h" rev-parse HEAD)" "$@"; }
 sign() { git -C "$h" -c gpg.format=ssh -c user.signingkey="$w/$1" commit -q -S --allow-empty -m "chore(harness): approve"; }
 relock() { WASMBOX_ROOT="$h" "$h/harness/lock.sh" gen >/dev/null; }
+# The lock as BASE's patterns make it (protected.txt's own hash current): wrong only in coverage.
+relock_base() { WASMBOX_ROOT="$h" WASMBOX_PATTERNS="$b/harness/protected.txt" "$h/harness/lock.sh" gen >/dev/null; }
 
 # 1. ordinary change: passes unsigned
 echo '// x' >> "$h/src/main.c"; git -C "$h" commit -qam "feat: tweak main"
@@ -54,4 +56,29 @@ expect_fail "stale harness.lock"        gate "chore(harness): x"
 git -C "$h" reset -q --hard "$base_sha"
 git -C "$h" rm -q "$h/harness/gate.sh"; relock; git -C "$h" commit -qam "chore: cleanup"
 expect_fail "protected deletion"        gate "chore: cleanup"
+# 10. a PR protecting a new path, lock regenerated with it: passes signed, not unsigned
+git -C "$h" reset -q --hard "$base_sha"
+echo '{}' > "$h/src/list.json"; echo 'src/list.json' >> "$h/harness/protected.txt"; relock
+git -C "$h" add -A; git -C "$h" commit -qm "build: protect the list"
+expect_fail "new protected path unsigned" gate "build: protect the list"
+sign erika
+expect_ok   "new protected path signed"   gate "build: protect the list"
+# 11. ... and its lock must cover the new path
+git -C "$h" reset -q --hard "$base_sha"
+echo '{}' > "$h/src/list.json"; git -C "$h" add -A; git -C "$h" commit -qm "build: the list"
+echo 'src/list.json' >> "$h/harness/protected.txt"; relock_base
+git -C "$h" commit -qam "build: protect it"; sign erika
+expect_fail "new protected path, lock stale" gate "build: protect it"
+# 12. a signed PR dropping a pattern: its lock must drop the file too
+git -C "$h" reset -q --hard "$base_sha"
+sed -i.bak '/^\.github\/\*$/d' "$h/harness/protected.txt"; rm -f "$h/harness/protected.txt.bak"
+relock_base; git -C "$h" commit -qam "chore(harness): unprotect"; sign erika
+expect_fail "dropped pattern, lock stale" gate "chore(harness): unprotect"
+relock; git -C "$h" commit -qam "chore(harness): relock"; sign erika
+expect_ok   "dropped pattern, relocked"   gate "chore(harness): unprotect"
+# 13. a signed PR deleting protected.txt: refused (no patterns to verify the lock by)
+git -C "$h" reset -q --hard "$base_sha"
+git -C "$h" rm -q "$h/harness/protected.txt"; git -C "$h" commit -qm "chore(harness): drop the list"
+sign erika
+expect_fail "protected.txt deleted, signed" gate "chore(harness): drop the list"
 done_tests
