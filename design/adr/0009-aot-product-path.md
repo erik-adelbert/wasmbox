@@ -1,6 +1,6 @@
 # ADR 0009: AOT as a product execution mode
 
-- Status: proposed
+- Status: accepted (Erika, 2026-12-20: "i accept adr 0009")
 - Date: 2026-12-19
 - Deciders: Erika
 - Evidence: the spike, #111 (`design/research/aot-spike/`, PRs #112–#116);
@@ -51,7 +51,7 @@ only because each guest is single-use (ADR 0006): nothing outlives an AOT run.
 What keeps a module inside its linear memory is then the code `wamrc` and LLVM emitted: the
 bounds, stack and indirect-call checks.
 
-## Decision (proposed)
+## Decision
 
 1. **Which runs are AOT** (amended for #123). Erika decided (2026-12-19, after the Pi
    measurements below and the threat model) the first two points and the last; the rest are
@@ -62,10 +62,10 @@ bounds, stack and indirect-call checks.
    - **Any other wasm is interpreted by default.** AOT for it is opt-in, per run:
      `wasmbox run --aot`, or a pool started with `--aot`. It is compiled as decisions 5 and 6
      describe.
-   - *Proposed:* **`--interp` forces the interpreter**, blessed or not. So does `--fuel` (WAMR
+   - **`--interp` forces the interpreter**, blessed or not. So does `--fuel` (WAMR
      meters only the interpreter); `--aot --fuel` and `--aot --interp` are refused. `--aot` on a
      blessed wasm uses the blessed `.aot`: it is what `--aot` would compile, already pinned.
-   - *Proposed:* **the mode is in the result:** `interp`, `aot-blessed` or `aot`. A run's mode
+   - **The mode is in the result:** `interp`, `aot-blessed` or `aot`. A run's mode
      now depends on the module's exact digest, never on anything the module does: decision 6's
      rule that a failed compile never falls back to the interpreter stands.
    - **Later:** interpreting a first run while the module compiles in the background, then
@@ -231,7 +231,7 @@ bounds, stack and indirect-call checks.
 
 11. **Blessed runtimes are pinned and built like the kernels.**
    - **The blessed list is a file in the repository** (Erika, 2026-12-19: one per repository,
-     no per-user list). *Proposed:* it is embedded into the CLI when it is installed, rather
+     no per-user list). It is embedded into the CLI when it is installed, rather
      than read from a writable file at run time. Each entry names a runtime and pins:
      - its wasm, by URL and sha256 (as `bench/fetch-modules.sh` pins CPython and QuickJS);
      - its `.aot`, by sha256, and the `wamrc` build and flags that produce it (decision 5).
