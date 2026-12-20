@@ -906,7 +906,7 @@ TEST_LAUNCHER = "unikernel/tests/wasmbox-test"
 # that they do, and the test-only ones. Not `aot`, the product's AOT kernel, nor a kernel
 # anywhere else. The aot kernel takes nothing but marked disks (#146), so no crafted disk runs
 # native code on it.
-MARK_KERNELS = ("product", "fuel", "quiet", "tight", "wxprobe", "aottest", "aotdeny")
+MARK_KERNELS = ("product", "fuel", "quiet", "tight", "wxprobe", "aottest", "aotdeny", "aotsep")
 
 
 def kernel_variant(kernel):

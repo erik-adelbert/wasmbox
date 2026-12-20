@@ -1,0 +1,16 @@
+--- a/core/iwasm/aot/aot_loader.c
++++ b/core/iwasm/aot/aot_loader.c
+@@ -4027,7 +4027,13 @@
+                  * 2. pre-mmapped module load from aot_load_from_sections()
+                  * 3. nuttx & esp-idf: have separate region for MMAP_PROT_EXEC
+                  */
++                /* WasmBox: WASMBOX_TEST_NO_MERGE (test kernel aotsep, #146)
++                   forces the separate-mapping path, so that it is tested */
++#ifndef WASMBOX_TEST_NO_MERGE
+                 if (!module->is_indirect_mode && is_load_from_file_buf)
++#else
++                if (0)
++#endif
+                     if (!try_merge_data_and_text(&buf, &buf_end, module,
+                                                  error_buf, error_buf_size))
+                         LOG_WARNING("merge .data and .text sections failed");
