@@ -3,13 +3,16 @@
 
 - unikernel/blessed.json parses: every pin a sha256, names plain and unique, https URLs; its
   wamrc pins are wbaot's flags.
+- A list with a bad pin, URL, name, size or member, or two runtimes with one wasm (#151 picks
+  by the wasm's sha256), is refused.
 - The build (unikernel/host/wbblessed.py, through unikernel/build-blessed.sh) refuses, writing
   nothing and removing a stale file of the same name:
   - an .aot whose sha256 isn't the pinned one;
   - an .aot with an LSE atomic (wbaot's check), even one the list would pin;
   - a wasm whose sha256 isn't the pinned one (before any compile);
   - a wamrc bundle other than the pinned one, or flags other than the list's.
-  These run the hostile stand-in (fakewamrc, as test_wamrc does) on lists made for the test.
+  These run the hostile stand-in (fakewamrc, as test_wamrc does) on lists made for the test;
+  its .aot's sha256 comes from wbaot directly. An .aot the list doesn't name is removed.
 - Where the build ran (CI's TCG job), out/blessed/ holds each runtime's .aot with exactly its
   pinned sha256 and size, and no LSE atomic.
 """
@@ -76,8 +79,14 @@ def run(scratch):
           real and [r["name"] for r in real["runtimes"]] == ["quickjs", "cpython"])
     check("its wamrc flags are wbaot's", real and
           real["wamrc"]["flags"] == list(wbaot.WAMRC_FLAGS), real and real["wamrc"])
-    for field, value in (("aot_sha256", "00" * 31), ("url", "http://example.org/x.wasm"),
-                         ("name", "Py thon")):
+    for field, value, says in (("aot_sha256", "00" * 31, "aot_sha256"),
+                               ("url", "http://example.org/x.wasm", "https"),
+                               ("name", "Py thon", "name"), ("name", "\u01c6\u00df", "name"),
+                               ("aot_size", True, "aot_size"),
+                               ("aot_size", wbaot.OUT_MAX + 1, "aot_size"),
+                               ("member", ["x"], "member"), ("member", "../x", "member"),
+                               ("wasm_sha256", real["runtimes"][1]["wasm_sha256"],
+                                "another runtime")):
         bad = copy.deepcopy(real)
         bad["runtimes"][0][field] = value
         p = os.path.join(scratch, "bad.json")
@@ -88,7 +97,8 @@ def run(scratch):
             why = None
         except wbblessed.BlessedError as e:
             why = str(e)
-        check("a list with a bad %s refused" % field, why is not None, why)
+        check("a list with a bad %s (%r) refused, saying so" % (field, value),
+              why is not None and says in why, why)
 
     # The build's refusals, with the stand-in for wamrc and a list made here.
     def a_list(act, aot_sha=None, aot_size=None, **over):
@@ -117,19 +127,21 @@ def run(scratch):
         except (wbblessed.BlessedError, wbaot.CompileError) as e:
             return str(e)
 
-    # What the stand-in's well-formed .aot is, to pin it.
+    # What the stand-in's well-formed .aot is, from wbaot directly, to pin it.
     blessed, module = a_list("plain")
-    build(blessed, module, stale=False)
-    with open(os.path.join(out, "blessed.txt")) as f:
-        txt = f.read()
-    plain = [ln for ln in txt.splitlines() if ln.startswith("fake: .aot sha256 ")]
-    check("(control: an .aot of the stand-in's, its sha256 reported)", len(plain) == 1, txt)
-    got_sha, got_size = plain[0].split()[3], int(plain[0].split("(")[1].split()[0])
+    fake_aot = wbaot.compile_to(module, BUNDLE, wamrc=FAKE)
+    got_sha, got_size = sha(fake_aot), len(fake_aot)
     blessed, module = a_list("plain", got_sha, got_size)
     why = build(blessed, module)
-    check("control: an .aot with the pinned sha256 is written",
-          why is None and open(target, "rb").read() and sha(open(target, "rb").read()) ==
-          got_sha, why)
+    check("control: an .aot with the pinned sha256 is written, and listed in blessed.txt",
+          why is None and os.path.isfile(target) and sha(open(target, "rb").read()) ==
+          got_sha and got_sha in open(os.path.join(out, "blessed.txt")).read(), why)
+    orphan = os.path.join(out, "gone.aot")
+    with open(orphan, "wb") as f:
+        f.write(b"a runtime the list no longer names")
+    build(blessed, module, stale=False)
+    check("an .aot the list doesn't name is removed by the next build",
+          not os.path.exists(orphan) and os.path.isfile(target))
 
     blessed, module = a_list("plain", "22" * 32, got_size)
     why = build(blessed, module)
@@ -143,19 +155,20 @@ def run(scratch):
 
     blessed, module = a_list("plain", got_sha, got_size, wasm_sha256="33" * 32)
     why = build(blessed, module)
-    check("a wasm whose sha256 isn't the pinned one: refused before any compile",
-          why is not None and "wasm sha256" in why, why)
+    check("a wasm whose sha256 isn't the pinned one: refused, the stale file removed",
+          why is not None and "wasm sha256" in why and not os.path.exists(target), why)
 
     blessed, module = a_list("plain", got_sha, got_size)
     blessed["wamrc"]["bundle_sha256sums"] = "44" * 32
     why = build(blessed, module)
-    check("a wamrc bundle other than the pinned one: refused",
-          why is not None and "SHA256SUMS" in why, why)
+    check("a wamrc bundle other than the pinned one: refused, the stale file removed",
+          why is not None and "SHA256SUMS" in why and not os.path.exists(target), why)
 
     blessed, module = a_list("plain", got_sha, got_size)
     blessed["wamrc"]["flags"] = blessed["wamrc"]["flags"][:-1]
     why = build(blessed, module)
-    check("flags other than the list's: refused", why is not None and "flags" in why, why)
+    check("flags other than the list's: refused, the stale file removed",
+          why is not None and "flags" in why and not os.path.exists(target), why)
 
     # The real build's output, where it ran.
     built = os.path.join(OUT, "blessed")
