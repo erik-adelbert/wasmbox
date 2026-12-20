@@ -440,7 +440,11 @@ def build_input(path, module, argv, env=(), stdin=None, tree=None, params=None, 
         for i, (typ, o, ln) in enumerate(regions):
             IN_REGION.pack_into(h, IN_HEADER.size + i * IN_REGION.size, typ, 0, o, ln)
         if params is not None:
-            h[IN_PARAMS_AT:IN_PARAMS_AT + IN_PARAMS.size] = params
+            # Its own length: a slice of another length would resize h (version 3's block is
+            # 4 bytes longer than version 2's) and spill over argv, the next region.
+            h[IN_PARAMS_AT:IN_PARAMS_AT + len(params)] = params
+        if len(h) != SECTOR:
+            raise ValueError("the header sector: %d bytes" % len(h))
         f.seek(0)
         f.write(h)
     return size
