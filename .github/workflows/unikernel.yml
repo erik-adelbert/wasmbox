@@ -205,6 +205,11 @@ jobs:
         run: |
           chmod 755 "$WASMBOX_WORK/out/wamrc/lib/ld-linux-aarch64.so.1"
           PYTHONDONTWRITEBYTECODE=1 tests/security/aot/test_aot_cli.py
+      - name: wasmbox run --aot through an --aot pool, security tests (KVM, issue 149)
+        if: ${{ !cancelled() }}
+        run: |
+          chmod 755 "$WASMBOX_WORK/out/wamrc/lib/ld-linux-aarch64.so.1"
+          PYTHONDONTWRITEBYTECODE=1 tests/security/aot/test_aot_cli.py --pool
       - name: Upload KVM logs
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
