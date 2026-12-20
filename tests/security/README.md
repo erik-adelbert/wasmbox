@@ -62,6 +62,20 @@ a native probe kernel:
   seal and refuses XIP and a missing relocation section as the merged path does. Unikraft's
   assertions stay on (decision 9): in `unikernel/defconfig`, and in each aot-family kernel's
   effective config where it was built (CI's TCG job); no `NDEBUG` for WAMR's sources.
+- `aot/test_wamrc.py`: `wamrc` contained (#147, ADR 0009 decisions 5 and 6), through
+  `unikernel/host/wbaot.py`. The real `wamrc`, from the pinned bundle, compiles `cpu_work.wasm`
+  in its jail (to the same bytes as CI's spike `.aot`). A stand-in for a `wamrc` that a hostile
+  module took over (`fakewamrc.c`, run exactly as `wamrc` is) fails the compile when it hangs,
+  spins, exhausts memory, writes past its cap, writes something not an `.aot`, an `.aot` with an
+  LSE atomic, or a symlink in place of its output, or floods its log (the CLI's memory stays
+  flat); a well-formed `.aot` passes, and one written after starting a thread fails (no
+  thread). Its escape attempts are each blocked and leave no trace: TCP, UDP and Unix
+  connects or datagrams (to sockets the test holds), reading or writing the user's files,
+  creating a file anywhere, unlink, chmod, a signal to another process (`kill`, or SIGIO
+  through a chosen owner), a change to another process's limits, priority or CPUs, `setsid`,
+  `setpgid`, fork, exec; no process of it outlives the compile. Its seccomp allowlist is also
+  run in a BPF interpreter, so its decisions are checked whatever the kernel's Landlock scopes.
+  A bundle that doesn't match its `SHA256SUMS` is refused.
 - `pool/`: the guest pool (#44, ADR 0006). `test_slots.py`, on the Pi (it needs a host QEMU,
   and its cgroup checks a delegated cgroup): input headers above a slot's ceilings refused,
   a version 1 disk given the slot's limits, output, CPU and timeout limits on the pooled path,

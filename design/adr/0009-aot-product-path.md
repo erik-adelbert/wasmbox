@@ -127,9 +127,13 @@ bounds, stack and indirect-call checks.
        (the jail blocks the Docker socket, and rootless Podman needs a user namespace); no
        devices;
      - the module read-only;
-     - write on one output file only, which the CLI creates empty beforehand: no right to
-       create files. A compile writes nothing else (`strace` of one compile, 2026-12-20: one
-       `openat` for writing, its `-o` output).
+     - write on two files only, which the CLI creates empty beforehand: no right to create
+       files. They are the output, and LLVM's stack-usage report, which
+       `--stack-bounds-checks=1` needs and `wamrc` reads back (given with `--stack-usage`).
+       Without that flag, `wamrc` would create the report as a temporary file in its working
+       directory. (Corrected in #147, with Erika's agreement, 2026-12-20: the `strace` of
+       2026-12-20 had seen one `openat` for writing, the `-o` output; the jailed compile
+       showed the report's.) A compile writes nothing else.
    - **`RLIMIT_FSIZE`** caps the output's size. A size-limited tmpfs would need root or a user
      namespace.
    - **A wall-clock timeout; rlimits on memory and CPU; a cgroup cap on memory, CPU and pids

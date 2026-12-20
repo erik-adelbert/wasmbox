@@ -69,6 +69,12 @@ jobs:
         run: unikernel/build.sh aotdeny sealprobe aotsep
       - name: AOT kernel security tests (TCG, issue 146)
         run: PYTHONDONTWRITEBYTECODE=1 tests/security/aot/test_aot_kernel.py
+      # The product's wamrc (issue 147): the pinned bundle, out/wamrc/, and its jail's tests
+      # (they build the stand-in out/wamrc-fake/ here, for the Pi, which has no Docker).
+      - name: Build the wamrc bundle (issue 147)
+        run: unikernel/build-wamrc.sh
+      - name: wamrc jail security tests (TCG host, issue 147)
+        run: PYTHONDONTWRITEBYTECODE=1 tests/security/aot/test_wamrc.py
       # The bench baselines (#17), built here: this runner has the Pi's Ubuntu 24.04 libc.
       - name: Build iwasm and the RSS helper
         run: bench/build-iwasm.sh
@@ -108,6 +114,8 @@ jobs:
             ${{ runner.temp }}/uk/out/versions.txt
             ${{ runner.temp }}/uk/out/hello.wasm
             ${{ runner.temp }}/uk/out/bench/
+            ${{ runner.temp }}/uk/out/wamrc/
+            ${{ runner.temp }}/uk/out/wamrc-fake/
 
   # The same image and modules under KVM on the Pi 4 (no Docker there: run.sh uses the host QEMU).
   # Only trusted code, as for kvm-smoke: pushes, manual and weekly runs, same-repo PRs.
@@ -183,6 +191,12 @@ jobs:
       - name: AOT kernel security tests (KVM, issue 146)
         if: ${{ !cancelled() }}
         run: PYTHONDONTWRITEBYTECODE=1 tests/security/aot/test_aot_kernel.py
+      # The artifact drops exec bits: the bundle's loader is the one file run directly.
+      - name: wamrc jail security tests (Pi kernel, issue 147)
+        if: ${{ !cancelled() }}
+        run: |
+          chmod 755 "$WASMBOX_WORK/out/wamrc/lib/ld-linux-aarch64.so.1"
+          PYTHONDONTWRITEBYTECODE=1 tests/security/aot/test_wamrc.py
       - name: Upload KVM logs
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
