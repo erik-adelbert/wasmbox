@@ -35,7 +35,8 @@ Runs use two virtio-blk disks (ADR 0004), specified in `io-format.md`:
   (TCG). No rebuild per module.
 - `host/wbio.py` builds the input disk and parses the output disk, treating it as hostile.
 - `tests/wasmbox-test` is the same CLI for tests and benches: it alone takes `--input-disk`,
-  which boots a crafted input disk as is (ADR 0009 decision 4). Never part of the product.
+  which boots a crafted input disk as is (ADR 0009 decision 4). Not for the product: there is no
+  packaging yet, so it sits beside `host/wasmbox` in a checkout, harmless under same-uid trust.
 - Guest side: `app/uk_runio.c` (disks by flag and magic, polled virtio-blk I/O, the module's
   stdio as ukfile objects). With no block device the guest keeps the M1 initrd path, which
   `run.sh` and the M1 tests use.

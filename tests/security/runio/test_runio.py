@@ -124,13 +124,25 @@ wbio.build_input(good, mod, ["ran.wasm", "x"], ["A=1"], stdin=io.BytesIO(b"stdin
 with open(good, "rb") as f:
     GOOD = f.read()
 wbio.check_input(GOOD)
-# The product CLI never boots a disk as is: it refuses --input-disk before touching the disk.
-pj = os.path.join(SCRATCH, "product.json")
-p = subprocess.run([sys.executable, WASMBOX, "run", "--json", pj, "--input-disk", good, mod],
-                   capture_output=True, timeout=120)
-check("the product CLI refuses --input-disk (ADR 0009 decision 4), naming the test launcher",
-      p.returncode == 2 and b"wasmbox-test" in p.stderr and p.stdout == b"" and
-      not os.path.exists(pj), (p.returncode, p.stderr[-300:]))
+# The product CLI never boots a disk as is: it refuses --input-disk before touching the disk,
+# however the option is spelled. A FIFO as the disk: reading it would block (the timeout fails
+# the check).
+fifo = os.path.join(SCRATCH, "disk.fifo")
+os.mkfifo(fifo)
+for spelling in (["--input-disk", good], ["--input-disk=" + fifo], ["--input-d", fifo],
+                 ["--inp=" + good]):
+    pj = os.path.join(SCRATCH, "product.json")
+    try:
+        p = subprocess.run([sys.executable, WASMBOX, "run", "--json", pj, *spelling, mod],
+                           capture_output=True, timeout=60)
+        refused = p.returncode == 2 and b"wasmbox-test" in p.stderr and p.stdout == b"" and \
+            not os.path.exists(pj)
+        detail = (p.returncode, p.stderr[-300:])
+    except subprocess.TimeoutExpired:
+        refused, detail = False, "blocked reading the disk"
+    check("the product CLI refuses %s (ADR 0009 decision 4) before reading the disk, naming "
+          "the test launcher" % (spelling[0].split("=")[0] + ("=..." if "=" in spelling[0] else " ...")),
+          refused, detail)
 p, r = run(mod, "--input-disk", good)
 check("control: the crafted-disk path runs a valid disk", r["status"] == "exit" and
       r["code"] == 3 and r.get("input_disk_unchanged") is True, r)

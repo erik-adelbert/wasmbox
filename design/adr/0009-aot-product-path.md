@@ -299,7 +299,7 @@ default; *deferred* names where it waits.
 | Seccomp on cold runs (threat model G1) | done: #128 |
 | Grants over WasmBox's state (G3, decision 4) | done: #134; the cache and blessed files join it when built |
 | An escaped QEMU reaches files, network, Unix sockets (G2) | tier 1 done: #137 (issue #135), tested on the Pi; tier 2 (uid or namespaces, needs root) deferred to M3 |
-| `--input-disk` in the product CLI (decision 4) | done: #144, only the test launcher takes it; refusing an AOT mark there comes with the mark (#145) |
+| `--input-disk` in the product CLI (decision 4) | done: #154 (issue #144), only the test launcher takes it; refusing an AOT mark there comes with the mark (#145) |
 | What `--bounds-checks=1` costs alone | deferred: measured with the implementation |
 | Hashing the wasm and the `.aot` on every run (decision 11) | deferred: measured with the implementation |
 | `wamrc` reproducing the same bytes across hosts and image builds | deferred: checked when CI builds the blessed files |

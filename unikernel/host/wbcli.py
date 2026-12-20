@@ -909,7 +909,7 @@ def main(start=None, test=False):
     if start is not None:
         T_START = start
     mark("imported")
-    ap = argparse.ArgumentParser(prog="wasmbox", description=__doc__.split("\n")[0],
+    ap = argparse.ArgumentParser(prog="wasmbox-test" if test else "wasmbox", description=__doc__.split("\n")[0],
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="cmd", required=True)
     r = sub.add_parser("run", usage="wasmbox run [options] MODULE.wasm [ARG...]")
@@ -970,8 +970,8 @@ def main(start=None, test=False):
         pool_main(ap.parse_args())
     opts = ap.parse_args()
     if opts.input_disk and not test:
-        ap.error("--input-disk is test-only: it boots a disk as is, so only the test launcher, "
-                 "%s, takes it (ADR 0009 decision 4)" % TEST_LAUNCHER)
+        r.error("--input-disk is test-only: it boots a disk as is, so only the test launcher, "
+                "%s, takes it (ADR 0009 decision 4)" % TEST_LAUNCHER)
     out = os.path.join(work_dir(), "out")
     # --fuel needs WAMR's instruction metering: the fuel kernel (ADR 0005).
     opts.default_kernel = os.path.abspath(os.path.join(out, "product", "wasmbox_qemu-arm64"))

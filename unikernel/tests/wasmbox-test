@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """wasmbox-test: the CLI for tests and benches, with the test-only options the product CLI
 (unikernel/host/wasmbox) refuses: --input-disk, which boots a crafted input disk as is
-(ADR 0009 decision 4). Never installed with the product.
+(ADR 0009 decision 4). Not for the product: never to be packaged with it.
 """
 import time  # first: the run's timeline starts before every other import
 
