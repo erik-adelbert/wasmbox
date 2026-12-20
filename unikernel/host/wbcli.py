@@ -1041,7 +1041,7 @@ def main(start=None, test=False):
         if rt:
             built = [f for f in (wbblessed.aot_file(work_dir(), rt),
                                  os.path.join(out, "aot", "wasmbox_qemu-arm64"))
-                     if not os.path.isfile(f)]
+                     if not os.path.lexists(f)]  # anything else in its place: refused below
             if built:
                 blessed_note = "%s is blessed, but %s isn't built (unikernel/build-blessed.sh, " \
                     "unikernel/build.sh aot): %s" % (rt["name"], " nor ".join(built),
