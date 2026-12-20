@@ -1,6 +1,7 @@
 # ADR 0003: WAMR execution mode for M1
 
-- Status: accepted
+- Status: accepted. Decision 3 (AOT deferred to M2) is taken up by ADR 0009, AOT as a
+  product execution mode (accepted 2026-12-20).
 - Date: 2026-12-17
 - Deciders: Erika
 - Evidence: `design/research/m1-spike/` (#13, #14), in particular `native/` and `wx/`
