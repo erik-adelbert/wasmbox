@@ -23,7 +23,11 @@ pinned bundle (out/wamrc/), each run with a cache of its own ($WASMBOX_AOT_CACHE
   that fails still runs the checked compile, the JSON saying it wasn't stored;
 - a module given through a symlink runs with --aot as without; a failed compile's JSON still
   names the module's sha256;
-- --aot with --pool runs cold, saying why (no --aot pools yet, #149).
+- --aot with a --pool that isn't there runs cold, saying why.
+
+With --pool (#149, ADR 0009 decision 2) the same checks run through an --aot pool of the
+test's own (`wasmbox pool --aot`, its cgroup WASMBOX_POOL_CGROUP or none): every --aot run that
+boots must say path "pooled", and a plain run at that pool goes cold, its kernel not the pool's.
 """
 import hashlib
 import json
@@ -42,6 +46,7 @@ sys.dont_write_bytecode = True
 import wbaot  # noqa: E402
 import wbcache  # noqa: E402
 import wbcli  # noqa: E402
+import wbpool  # noqa: E402
 
 WORK = wbcli.work_dir()
 OUT = os.path.join(WORK, "out")
@@ -62,8 +67,35 @@ def check(name, cond, detail=""):
         failures.append(name)
 
 
+# The pooled mode (--pool, #149): an --aot pool of this test's; every --aot run without a
+# --pool of its own goes through it, and each that boots must say path "pooled".
+POOL = {"sock": None, "proc": None, "paths": []}
+
+
+def wait_paused(timeout=300):
+    end = time.monotonic() + timeout
+    while time.monotonic() < end and POOL["proc"].poll() is None:
+        try:
+            c = wbpool.PoolClient(POOL["sock"])
+            try:
+                if c.status().get("paused", 0) >= 1:
+                    return True
+            finally:
+                c.close()
+        except OSError:
+            pass
+        time.sleep(0.2)
+    return False
+
+
 def wasmbox(cache, *args, env=None):
     """(exit code, JSON result or None, stdout, stderr) of a `wasmbox run`."""
+    args = list(args)
+    pooled = POOL["sock"] and "--aot" in args and "--pool" not in args
+    if pooled:
+        if not wait_paused():
+            raise SystemExit("test_aot_cli: the pool has no paused slot")
+        args = ["--pool", POOL["sock"]] + args
     e = dict(os.environ, PYTHONDONTWRITEBYTECODE="1", **(env or {}))
     if cache is not None:
         e["WASMBOX_AOT_CACHE"] = cache
@@ -75,6 +107,9 @@ def wasmbox(cache, *args, env=None):
                 result = json.load(f)
         except (OSError, ValueError):
             result = None
+    if pooled and result and result.get("kernel"):  # it booted
+        POOL["paths"].append((result.get("path"), result.get("kernel"),
+                              result.get("pool_fallback")))
     return p.returncode, result, p.stdout, p.stderr
 
 
@@ -90,13 +125,36 @@ def main():
             return 1
     scratch = tempfile.mkdtemp(prefix="wasmbox-aot-cli-test.")
     os.chmod(scratch, 0o700)
+    log = None
     try:
+        if "--pool" in sys.argv[1:]:
+            cgroup = os.environ.get("WASMBOX_POOL_CGROUP") or "none"
+            POOL["sock"] = os.path.join(scratch, "pool", "pool.sock")
+            log = open(os.path.join(scratch, "pool.log"), "wb")
+            POOL["proc"] = subprocess.Popen(
+                [sys.executable, WASMBOX, "pool", "--aot", "--dir", os.path.dirname(POOL["sock"]),
+                 "--size", "1", "--cgroup", cgroup], stdout=subprocess.DEVNULL, stderr=log)
         return run(scratch)
     finally:
+        if POOL["proc"]:
+            POOL["proc"].terminate()
+            try:
+                POOL["proc"].wait(60)
+            except subprocess.TimeoutExpired:
+                POOL["proc"].kill()
+            log.close()
         shutil.rmtree(scratch, ignore_errors=True)
 
 
+def leftovers():
+    """The CLI's private .aot copies (wasmbox-aot.*) in the temporary directory."""
+    t = tempfile.gettempdir()
+    return {n for n in os.listdir(t) if n.startswith("wasmbox-aot.")}
+
+
 def run(scratch):
+    before = leftovers()
+
     def fresh(name):
         return os.path.join(scratch, name)  # missing: the CLI creates it
 
@@ -281,10 +339,29 @@ def run(scratch):
 
     # The pool.
     rc, r, out, err = wasmbox(cache, "--aot", "--pool", os.path.join(scratch, "no.sock"), HELLO)
-    check("--aot with --pool: cold, the reason given",
-          rc == 0 and r and r["path"] == "cold" and "#149" in (r.get("pool_fallback") or "") and
-          r["mode"] == "aot", (rc, r and r.get("pool_fallback"), err[-300:]))
+    check("--aot with a --pool that isn't there: cold, the reason given",
+          rc == 0 and r and r["path"] == "cold" and "no pool" in (r.get("pool_fallback") or "")
+          and r["mode"] == "aot", (rc, r and r.get("pool_fallback"), err[-300:]))
+    if POOL["sock"]:
+        wait_paused()
+        rc, r, out, err = wasmbox(cache, "--pool", POOL["sock"], HELLO)
+        check("pooled: a plain run at the --aot pool goes cold (its kernel isn't the pool's)",
+              rc == 0 and r and r["path"] == "cold" and r["mode"] == "interp" and
+              r["kernel"] == "product" and "of that kernel" in (r.get("pool_fallback") or ""),
+              (rc, r and r.get("pool_fallback")))
+        check("pooled: every --aot run that booted ran in the pool's slots (%d runs)"
+              % len(POOL["paths"]), len(POOL["paths"]) >= 8 and
+              all(p == "pooled" and k == "aot" for p, k, _ in POOL["paths"]), POOL["paths"])
+        wait_paused()
+        rc, r, out, err = wasmbox(cache, "--kernel", AOT_KERNEL, "--pool", POOL["sock"], HELLO)
+        check("pooled: the aot kernel named without --aot at the --aot pool: cold, refused by "
+              "the aot kernel (a wasm, no AOT mark)",
+              r and r["path"] == "cold" and r["status"] == "refused" and
+              "its own kernel" in (r.get("pool_fallback") or ""),
+              (rc, r and (r.get("status"), r.get("pool_fallback"))))
 
+    check("no private .aot copy left in %s" % tempfile.gettempdir(),
+          leftovers() <= before, leftovers() - before)
     print("test_aot_cli: %d/%d passed" % (count - len(failures), count))
     return 1 if failures else 0
 
