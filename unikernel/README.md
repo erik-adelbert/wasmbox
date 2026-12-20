@@ -97,6 +97,20 @@ refused function.
 There is no network either way: the kernel has no network stack and no socket syscalls, and
 QEMU runs with `-nic none`. The tests check all three.
 
+## The AOT compiler (ADR 0009, #147)
+
+`unikernel/build-wamrc.sh` builds the product's `wamrc` as a bundle in `out/wamrc/`. It is built
+from the pinned WAMR commit with `patches/wamr-*.patch`, against Debian's LLVM 19 pinned by
+version, on the base image `Dockerfile` pins by digest. The runtime image's id is recorded in
+`wamrc.txt`.
+
+The bundle holds `wamrc`, every library it loads (`libLLVM` and the rest) and the image's own
+dynamic loader. The CLI runs it directly in a jail, never through a container runtime, as:
+
+    lib/ld-linux-aarch64.so.1 --inhibit-cache --library-path lib wamrc ...
+
+so the host's libc plays no part. `SHA256SUMS` lists every file; the bundle is about 150 MB.
+
 ## `run.sh` exit status
 
 - **No module given:** 0 only if the guest prints `hello from wasm` and the module exits 0.
