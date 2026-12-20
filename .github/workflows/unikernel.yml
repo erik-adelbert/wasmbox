@@ -90,6 +90,13 @@ jobs:
           sudo apt-get install -y -q --no-install-recommends "llvm-19-dev=$v"
           bench/build-wamrc.sh
           bench/fetch-modules.sh
+      # The blessed runtimes (issue 150): QuickJS and CPython compiled with the pinned wamrc
+      # bundle, refused unless each .aot is the one unikernel/blessed.json pins (the downloads
+      # above, checked against the same pins, are reused).
+      - name: Build the blessed .aot files (issue 150)
+        run: unikernel/build-blessed.sh --modules "$WASMBOX_WORK/out/bench/modules"
+      - name: Blessed list and build security tests (issue 150)
+        run: PYTHONDONTWRITEBYTECODE=1 tests/security/aot/test_blessed.py
       - name: Fetch wasmtime (pinned)
         run: |
           # shellcheck source=/dev/null
@@ -119,6 +126,8 @@ jobs:
             ${{ runner.temp }}/uk/out/bench/
             ${{ runner.temp }}/uk/out/wamrc/
             ${{ runner.temp }}/uk/out/wamrc-fake/
+            ${{ runner.temp }}/uk/out/blessed/*.aot
+            ${{ runner.temp }}/uk/out/blessed/blessed.txt
 
   # The same image and modules under KVM on the Pi 4 (no Docker there: run.sh uses the host QEMU).
   # Only trusted code, as for kvm-smoke: pushes, manual and weekly runs, same-repo PRs.
