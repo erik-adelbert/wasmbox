@@ -116,19 +116,36 @@ bounds, stack and indirect-call checks.
      flags.
    - The CPU is pinned along with the kernel. The kernel build refuses LSE atomics, which hang
      the Pi; every `.aot` is checked for them before it's cached.
-6. **`wamrc` runs contained.** It parses hostile wasm with LLVM and WAMR's loader. So it gets:
-   - no network, a separate uid or user namespace, and seccomp;
-   - a wall-clock timeout, and a cgroup cap on memory, CPU and pids;
-   - the module read-only;
-   - write access only to a fresh scratch directory (`wamrc` writes a temporary object file
-     there), capped in size: a tmpfs with a size limit, or `RLIMIT_FSIZE`.
+6. **`wamrc` runs contained.** It parses hostile wasm with LLVM and WAMR's loader. So it gets
+   the following, which needs no root (Erika decided, 2026-12-20, after checking the Pi).
+   - **A jail built as QEMU's is** (#135, `unikernel/host/wbjail.py`; threat model §2 L4):
+     Landlock and seccomp, no network, no Unix socket connects, no ptrace, no changes to the
+     user's files' metadata. A host without Landlock fails the compile. What the jail leaves
+     is threat model G2's.
+     - `wamrc` gets its own allowlist: execute on the `wamrc` binary and `libLLVM`, extracted
+       from the pinned image (decision 5) and run directly, not through a container runtime
+       (the jail blocks the Docker socket, and rootless Podman needs a user namespace); no
+       devices;
+     - the module read-only;
+     - write on one output file only, which the CLI creates empty beforehand: no right to
+       create files. A compile writes nothing else (`strace` of one compile, 2026-12-20: one
+       `openat` for writing, its `-o` output).
+   - **`RLIMIT_FSIZE`** caps the output's size. A size-limited tmpfs would need root or a user
+     namespace.
+   - **A wall-clock timeout; rlimits on memory and CPU; a cgroup cap on memory, CPU and pids
+     where one is delegated.** Today only the pool has a delegated cgroup (threat model G12).
+   - **A separate uid or user namespace where the host gives one without root setup.** The Pi
+     doesn't: a separate uid needs root, and Ubuntu 24.04 strips an unprivileged user
+     namespace's capabilities unless an AppArmor profile allows it
+     (`kernel.apparmor_restrict_unprivileged_userns = 1` on the Pi, 2026-12-20). Root setup is
+     G2 tier 2's, deferred to M3.
 
    A failure or a timeout fails the run with a host error. There is no fallback to the
    interpreter, so a run's mode never depends on anything the module does.
 
    The CLI treats the output as hostile:
    - it opens it with `O_NOFOLLOW` and requires a regular file below a size bound;
-   - it copies it out of the scratch directory, rather than renaming it.
+   - it copies it into the cache, rather than renaming it.
 7. **A cache, per user, written only by the CLI.** Opt-in `--aot` runs use it now (Erika,
    2026-12-19), before the background compile (decision 1) is decided; whether that one adds
    a compile budget is decided with it.
@@ -146,7 +163,7 @@ bounds, stack and indirect-call checks.
    content. The cache is bounded in size, and the least recently used entry is evicted first.
 
    **What this protects against.** A `wamrc` compromised while compiling one module can write
-   only its scratch directory, so it can't plant code under another module's key. The re-check
+   only its own output file, so it can't plant code under another module's key. The re-check
    catches corruption, not a same-uid writer (decision 4). A module that compromises `wamrc`
    poisons only its own key, in its own user's cache: later runs of that same wasm get the code
    the attacker chose. That is no more than that module could already do, at EL1, in any run.
@@ -280,14 +297,16 @@ default; *deferred* names where it waits.
 | What `wamrc` costs on the Pi; large modules | done: #121, #130 (measured, decision 1 follows from it) |
 | W^X in the loader; two kernels | done: the spike, #112 |
 | Seccomp on cold runs (threat model G1) | done: #128 |
-| Grants over WasmBox's state (G3, decision 4) | #134, before default; the cache and blessed files join it when built |
-| An escaped QEMU reaches files, network, Unix sockets (G2) | tier 1 (#135), before default; tier 2 (uid or namespaces, needs root) deferred to M3 |
+| Grants over WasmBox's state (G3, decision 4) | done: #134; the cache and blessed files join it when built |
+| An escaped QEMU reaches files, network, Unix sockets (G2) | tier 1 done: #137 (issue #135), tested on the Pi; tier 2 (uid or namespaces, needs root) deferred to M3 |
 | `--input-disk` in the product CLI (decision 4) | before AOT ships: part of the implementation |
 | What `--bounds-checks=1` costs alone | deferred: measured with the implementation |
 | Hashing the wasm and the `.aot` on every run (decision 11) | deferred: measured with the implementation |
 | `wamrc` reproducing the same bytes across hosts and image builds | deferred: checked when CI builds the blessed files |
 | A script taking control inside a blessed runtime (decision 11) | accepted risk: contained by the `.aot`'s checks; tests in decision 10 |
-| Background compile; budget or cache | deferred: option (a), later |
+| `wamrc`'s containment without root (decision 6) | decided (Erika, 2026-12-20): a jail built as QEMU's, with `wamrc`'s own allowlist, rlimits, and a cgroup where one is delegated; a uid or namespace needs root on the Pi (G2 tier 2, M3) |
+| `wamrc` in its own microVM (Alternatives) | deferred: decided with the background compile (decision 1, *Later*; option (a) in #123), when compiles run without the caller asking, or sooner if the jail proves weak |
+| Background compile; budget or cache | deferred: decision 1, *Later* (option (a) in #123) |
 | Blessed runtimes in the pool | deferred: promotion if a pattern shows |
 | A registry of compiled artifacts | out of scope (Erika) |
 | G4–G15 (assertion-based W^X, QEMU unpinned, side channels, fuzzing, ...) | deferred: they apply to interpreted runs too; tracked in the threat model |
@@ -325,9 +344,11 @@ default; *deferred* names where it waits.
 - **`wamrc` inside the guest.** LLVM in the sandbox, and memory that must be writable, then
   executable: the case ADR 0003 decision 2 excludes.
 - **`wamrc` in its own microVM** (QEMU and KVM are already on the host). A stronger box for
-  LLVM parsing hostile input than a uid, namespace and seccomp, at the cost of a boot per
+  LLVM parsing hostile input than decision 6's Landlock and seccomp jail, at the cost of a boot per
   compile. A candidate if the compile's containment proves weak; the cache amortises the
-  boot.
+  boot. It needs a second pinned guest (Linux with LLVM: the Unikraft image can't run
+  `wamrc`), and RAM for `wamrc`'s peak (3.1 GiB for CPython, compiled in CI; opt-in modules
+  are mostly small). Deferred to the background compile (concerns table).
 - **No persistent cache.** It removes cache poisoning entirely, at the cost of a compile on
   every run. It remains the fallback if the cache's rules (decision 7) prove hard to hold.
 - **AOT by default for every module, with a cache** (this ADR's question in #123). Rejected for
