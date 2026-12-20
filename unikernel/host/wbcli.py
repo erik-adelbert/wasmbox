@@ -904,9 +904,9 @@ TEST_LAUNCHER = "unikernel/tests/wasmbox-test"
 # Kernels the test launcher may boot an AOT-marked disk on (ADR 0009 decision 4), by their
 # build variant (the build's out/<variant>/): those that refuse the mark themselves, to test
 # that they do, and the test-only ones. Not `aot`, the product's AOT kernel, nor a kernel
-# anywhere else. This is complete once the aot kernel takes only marked disks (#146): until
-# then the spike's aot kernel still boots an unmarked disk carrying an .aot (the bench does).
-MARK_KERNELS = ("product", "fuel", "quiet", "tight", "wxprobe", "aotdeny")
+# anywhere else. The aot kernel takes nothing but marked disks (#146), so no crafted disk runs
+# native code on it.
+MARK_KERNELS = ("product", "fuel", "quiet", "tight", "wxprobe", "aottest", "aotdeny")
 
 
 def kernel_variant(kernel):

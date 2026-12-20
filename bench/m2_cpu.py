@@ -42,11 +42,11 @@ METHOD = {
     "overhead": "work(fuel kernel) / work(product) - 1, without and with --fuel (the check "
                 "runs on every instruction either way); product_thp_off: the product kernel "
                 "with wasmbox run --thp off (QEMU without transparent huge pages, #105), "
-                "against the product kernel with the host's. aot_kernel_*: also against the product "
-                "kernel; aot_vs_interp: AOT against the interpreter on the aot kernel.",
-    "aot": "#111 (spike): the aot kernel (the product plus WAMR's AOT runtime) running "
-           "cpu_work.wasm interpreted (aot_kernel_interp) and cpu_work.aot (aot_kernel_aot), "
-           "compiled by wamrc with the flags in aot_build, delivered on an input disk built "
+                "against the product kernel with the host's. aot_kernel_aot: also against the "
+                "product kernel (the aot kernel interprets nothing since #146).",
+    "aot": "#111, #146: the aot kernel (the product plus WAMR's AOT runtime; its aottest "
+           "build, the same code) running cpu_work.aot (aot_kernel_aot), compiled by wamrc "
+           "with the flags in aot_build, delivered on a marked input disk (version 3) built "
            "beforehand (wasmbox-test run --input-disk; the module still sizes guest RAM). Same "
            "rounds, same checksum, same timing as the rest.",
     "native": "#94: cpu_work under iwasm on the host, no VM, in turn with the rest: iwasm "
@@ -108,12 +108,11 @@ def main():
     configs = {"product": (product, None, "host"), "fuel_kernel": (fuel_kernel, None, "host"),
                "fuel_kernel_limit": (fuel_kernel, FUEL, "host"),
                "product_thp_off": (product, None, "off")}
-    # #111 (spike): the aot kernel and cpu_work.aot, when the artifact has them
-    # (design/research/aot-spike/build-bench.sh).
-    aot_dir = os.path.join(out, "bench", "aot")
-    aot_kernel, aot_mod = (os.path.join(aot_dir, n) for n in ("wasmbox_qemu-arm64", "cpu_work.aot"))
-    if os.path.isfile(aot_kernel) and os.path.isfile(aot_mod):
-        configs["aot_kernel_interp"] = (aot_kernel, None, "host")
+    # #111, #146: the aot kernel (its aottest build) and cpu_work.aot, when the artifact has
+    # them (design/research/aot-spike/build-bench.sh).
+    aot_kernel = m1.aottest_kernel(out)
+    aot_mod = os.path.join(out, "bench", "aot", "cpu_work.aot")
+    if aot_kernel and os.path.isfile(aot_mod):
         configs["aot_kernel_aot"] = (aot_kernel, None, "host")
     else:
         aot_mod = None
@@ -129,9 +128,9 @@ def main():
         if aot_mod:
             for r in (0, a.rounds):
                 disks[r] = os.path.join(tmp, "aot-%d.img" % r)
-                # A version 2 header with wasmbox run's defaults, as the other arms get.
+                # A marked header (version 3) with wasmbox run's defaults, as the other arms get.
                 wbio.build_input(disks[r], aot_mod, ["cpu_work.wasm", str(r)],
-                                 params=wbio.pack_params("0", 64 << 20, 1 << 20))
+                                 params=wbio.pack_params("0", 64 << 20, 1 << 20, aot=True))
         samples = {c: {0: [], a.rounds: []} for c in configs}
         builds = {}
         for name in ("iwasm", "iwasm-Os", "iwasm-O2-a72", "iwasm-O2-a72-bare"):
@@ -182,10 +181,7 @@ def main():
                   file=sys.stderr)
         overhead = {c: round(results[c]["work_s"] / base - 1, 4)
                     for c in ("fuel_kernel", "fuel_kernel_limit", "product_thp_off",
-                              "aot_kernel_interp", "aot_kernel_aot") if c in results}
-        if "aot_kernel_aot" in results:
-            overhead["aot_vs_interp"] = round(results["aot_kernel_aot"]["work_s"] /
-                                              results["aot_kernel_interp"]["work_s"] - 1, 4)
+                              "aot_kernel_aot") if c in results}
         for c, v in results.items():
             print("bench: %-12s work %.3f s (boot %.3f s)" % (c, v["work_s"], v["boot_s_median"]),
                   file=sys.stderr)
@@ -217,6 +213,7 @@ def main():
         "native": native_res,
         "iwasm_builds": m1.read(os.path.join(out, "bench", "iwasm.txt")),
         "aot_build": m1.read(os.path.join(out, "bench", "aot", "aot.txt")),
+        "aot_kernel_sha256": m1.sha256(aot_kernel) if aot_mod else None,
     })
     path = a.out or os.path.join(
         ROOT, "bench", "results", f"m2-cpu-{now:%Y%m%dT%H%M%SZ}-{(commit or 'nocommit')[:12]}.json")

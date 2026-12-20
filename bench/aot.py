@@ -155,7 +155,7 @@ def main():
     if not kvm and not a.allow_tcg:
         m1.die("no usable /dev/kvm: numbers worth publishing need KVM (--allow-tcg to try)")
     product = os.path.join(out, "product", "wasmbox_qemu-arm64")
-    aot_kernel = os.path.join(out, "bench", "aot", "wasmbox_qemu-arm64")
+    aot_kernel = m1.aottest_kernel(out) or os.path.join(out, "aottest", "wasmbox_qemu-arm64")
     wamrc = os.path.join(out, "bench", "wamrc", "wamrc")
     mods_dir = os.path.join(out, "bench", "modules")
     tests_cpio = os.path.join(out, "tests", "tests.cpio")
@@ -250,7 +250,8 @@ def main():
                 # argv[0] as the CLI gives it for the wasm: the module file's name
                 wbio.build_input(os.path.join(tmp, "in-%s-%s.img" % (name, wl)), aots[name],
                                  [os.path.basename(mods[name])] + args, env=env, tree=tree,
-                                 params=wbio.pack_params("0", mem_bytes(mem), 1 << 20, 0))
+                                 params=wbio.pack_params("0", mem_bytes(mem), 1 << 20, 0,
+                                                         aot=True))
         except (OSError, ValueError) as e:
             m1.die("the AOT input disks: %s" % m1.public(str(e)))
         # Warm-up, and the guest RAM the CLI sizes for each interpreted module.
@@ -297,7 +298,6 @@ def main():
                     "grant": "the zip's lib/ at /lib, read-only", "memory": "256M"},
     }
     workloads = {k: v for k, v in workloads.items() if k in mods}
-    aot_txt = m1.read(os.path.join(out, "bench", "aot", "aot.txt")) or ""
     commit = m1.sh(["git", "-C", ROOT, "rev-parse", "HEAD"]) or os.environ.get("GITHUB_SHA")
     now = datetime.datetime.now(datetime.timezone.utc)
     result = m1.public({
@@ -313,9 +313,8 @@ def main():
             "unikernel": m1.read(os.path.join(out, "versions.txt")),
             "wamrc_build": m1.read(os.path.join(out, "bench", "wamrc", "wamrc.txt")),
             "libllvm19": m1.sh(["dpkg-query", "-W", "-f=${Version}", "libllvm19"]),
-            # Only the kernel's line: aot.txt's wamrc is the CI spike's, not the one timed here.
-            "aot_kernel_sha256": next((ln.split(": ", 1)[1] for ln in aot_txt.splitlines()
-                                       if ln.startswith("kernel sha256: ")), None),
+            # The kernel booted (out/aottest/ may be newer than aot.txt describes).
+            "aot_kernel_sha256": m1.sha256(aot_kernel),
             "modules": m1.read(os.path.join(mods_dir, "modules.txt")),
             "python": platform.python_version(),
         },

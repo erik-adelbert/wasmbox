@@ -54,6 +54,17 @@ enum { R_ARGV = 1, R_ENV, R_STDIN, R_MODULE, R_TREE };
 #define P_TREE_CAP 288
 #define P_FUEL 296
 #define P_END 300
+/* Version 3, the AOT mark (ADR 0009 decision 3): version 2, then aot. */
+#define P_AOT 300
+#define P_AOT_END 304
+/* The aot kernel takes version 3 only; the others, 1 and 2. */
+#ifdef WASMBOX_AOT
+#define VERSION_OK(v) ((v) == 3)
+#define P_LAST P_AOT_END
+#else
+#define VERSION_OK(v) ((v) == 1 || (v) == 2)
+#define P_LAST P_END
+#endif
 
 static const char IN_MAGIC[8] = {'W', 'B', 'X', 'I', 'N', 0, 0, 1};
 
@@ -261,6 +272,12 @@ static int params_check(const uint8_t *h, struct runio *r, char *err,
 	r->fuel = le32(h + P_FUEL);
 	if (r->fuel > INT_MAX)
 		return errf(err, errlen, "params: fuel"), -EINVAL;
+#ifdef WASMBOX_AOT
+	if (le32(h + P_AOT) != 1)
+		return errf(err, errlen, "params: aot"), -EINVAL;
+	if (r->fuel) /* WAMR meters only the interpreter */
+		return errf(err, errlen, "params: fuel in an AOT run"), -EINVAL;
+#endif
 	r->has_params = 1;
 	return 0;
 }
@@ -276,7 +293,7 @@ static int header_check(const uint8_t *h, struct region *reg, struct runio *r,
 	if (memcmp(h, IN_MAGIC, sizeof(IN_MAGIC)))
 		return errf(err, errlen, "bad magic"), -EINVAL;
 	version = le32(h + 8);
-	if (version != 1 && version != 2)
+	if (!VERSION_OK(version))
 		return errf(err, errlen, "unsupported version"), -EINVAL;
 	count = le32(h + 12);
 	if (count < 1 || count > MAX_REGIONS)
@@ -286,14 +303,15 @@ static int header_check(const uint8_t *h, struct region *reg, struct runio *r,
 		return errf(err, errlen, "disk_size is not the device size"),
 		       -EINVAL;
 	table_end = 64 + (size_t)count * 24;
-	/* Version 2: bytes P_TAG..P_END are the parameters (the table ends by
-	 * 64 + 8 * 24 = 256). Every other byte past the fields is zero. */
+	/* Versions 2 and 3: bytes P_TAG..P_LAST are the parameters (the table
+	 * ends by 64 + 8 * 24 = 256). Every other byte past the fields is
+	 * zero. */
 	for (size_t i = 24; i < SECTOR; i++)
 		if (h[i] && (i < 64 || i >= table_end) &&
-		    (version == 1 || i < P_TAG || i >= P_END))
+		    (version == 1 || i < P_TAG || i >= P_LAST))
 			return errf(err, errlen, "reserved header bytes"),
 			       -EINVAL;
-	if (version == 2 && (rc = params_check(h, r, err, errlen)))
+	if (version >= 2 && (rc = params_check(h, r, err, errlen)))
 		return rc;
 	for (uint32_t i = 0; i < count; i++) {
 		const uint8_t *e = h + 64 + i * 24;

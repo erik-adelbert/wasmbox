@@ -3,7 +3,8 @@
 # (CI's build job, or any arm64 host with Docker): the aot kernel, wamrc from the pinned WAMR
 # commit against Debian's LLVM 19 (pinned by package version, as unikernel/Dockerfile pins its
 # own), and cpu_work.wasm compiled by it. Outputs go to $WASMBOX_WORK/out/bench/aot/:
-#   wasmbox_qemu-arm64  the aot kernel (unikernel/build.sh aot)
+#   wasmbox_qemu-arm64  the aot kernel's aottest build (unikernel/build.sh aottest, #146: the
+#                       same code; the benches boot crafted marked disks only on it)
 #   cpu_work.aot        cpu_work.wasm, compiled with WAMRC_FLAGS below
 #   aot.txt             versions, flags and checksums
 # Needs: unikernel/build.sh and unikernel/tests/run-tests.sh run first (WAMR's sources and
@@ -19,10 +20,10 @@ work="${WASMBOX_WORK:-${XDG_CACHE_HOME:-$HOME/.cache}/wasmbox/unikernel}"
 work="$(cd "$work" && pwd)"
 mod="$work/out/tests/rootfs/cpu_work.wasm"
 if command -v sha256sum >/dev/null; then sum=(sha256sum); else sum=(shasum -a 256); fi
-"$here/unikernel/build.sh" aot
+"$here/unikernel/build.sh" aottest
 out="$work/out/bench/aot"
 mkdir -p "$out"
-cp "$work/out/aot/wasmbox_qemu-arm64" "$out/"
+cp "$work/out/aottest/wasmbox_qemu-arm64" "$out/"
 
 # The base image unikernel/Dockerfile uses, and LLVM pinned by version.
 base="$(sed -n 's/^FROM //p' "$here/unikernel/Dockerfile" | head -1)"
