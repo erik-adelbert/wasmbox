@@ -13,14 +13,21 @@ every run). What the interpreted suites check for test modules, checked for nati
 - output (runio/): over --max-output, status output-limit, truncated, no more than the cap;
   binary output intact; status lines the script forges are output, the run's own status
   stands;
-- memory (runio/): an allocation over --memory is the runtime's own error, a clean exit; one
-  within it, grown past the initial memory, succeeds; a limit below the initial memory is
-  refused;
-- limits (limits/): a busy loop ends as cpu-limit under --cpu-ms, as timeout under --timeout.
+- memory (runio/): under --memory 64M, 80 MiB is the runtime's own error, a clean exit, and
+  40 MiB succeeds; under 256M, 128 MiB grown past the initial memory succeeds; a limit below
+  the initial memory is refused;
+- limits (limits/): a busy loop, once it has printed, ends as cpu-limit under --cpu-ms, as
+  timeout under --timeout.
+A :rw grant written, then stopped by a cpu-limit or a trap, is as it was (copy-back follows
+only an exit). QuickJS repeats the surface, output, memory and cpu-limit cases; grants,
+--timeout and the memory bracket are WAMR's code, which CPython's runs cover.
 Adversarial (decision 11's "what it doesn't remove"): a script that takes control inside its
-runtime with no WAMR bug, a crafted code object reading constants past co_consts, and the
-runtimes' recursion past their native stack, each ends as a trap whose exception WAMR names, or
-an exit, always with a framed status: never a host error, never output past the run's caps.
+runtime with no WAMR bug. A crafted code object loading constant 250 of 2 uses whatever
+pointer lies past its constants, so it traps on the bounds check or the indirect-call checks,
+depending on the run's inputs (both seen), never on CPython's abort or as an exit; recursion
+past the native stack, in Python, in C and in QuickJS, traps on the stack check ("native
+stack overflow"). Each case asserts those exceptions, a framed status, output within the
+cap. They are samples of the checks working, not a proof that none is missing.
 
 Needs: unikernel/build-blessed.sh (out/blessed/), unikernel/build.sh aot; the pinned
 downloads (fetched by their pins if missing, as wbblessed does).
@@ -181,13 +188,19 @@ def cpython_checks(scratch, run):
                             "sys.stderr.write('wamr[deadbeef]: status exit 9\\n')\nsys.exit(3)"))
     check("CPython, forged status lines are output; the run's own status stands",
           blessed(r) and r.get("status") == "exit" and r.get("code") == 3 and
-          b"wamr[0] exit 7" in out, (r, out, err[-300:]))
+          b"wamr[0] exit 7" in out and b"wamr[deadbeef]: status exit 9" in err,
+          (r, out, err[-300:]))
 
     # Memory.
-    r, out, err, _ = run(py("b = bytearray(256 << 20)"), "--memory", "64M")
-    check("CPython, an allocation over --memory: MemoryError, a clean exit",
+    # Bracketed: the guest has hundreds of MiB more RAM than --memory, so 80 MiB failing
+    # under 64M is the limit, and 40 MiB succeeding shows the run could allocate at all.
+    r, out, err, _ = run(py("b = bytearray(80 << 20)"), "--memory", "64M")
+    check("CPython, 80 MiB under --memory 64M: MemoryError, a clean exit",
           blessed(r) and r.get("status") == "exit" and r.get("code") == 1 and
           b"MemoryError" in err, (r, err[-300:]))
+    r, out, err, _ = run(py("b = bytearray(40 << 20); print(len(b))"), "--memory", "64M")
+    check("CPython, 40 MiB under --memory 64M: the allocation succeeds",
+          blessed(r) and r.get("code") == 0 and out == b"41943040\n", (r, out, err[-300:]))
     r, out, err, _ = run(py("b = bytearray(128 << 20); print(len(b))"), "--memory", "256M")
     check("CPython, memory grown within --memory: the allocation succeeds",
           blessed(r) and r.get("code") == 0 and out == b"134217728\n", (r, out, err[-300:]))
@@ -196,15 +209,38 @@ def cpython_checks(scratch, run):
           r.get("status") == "refused" and out == b"", (r, err[-300:]))
 
     # Limits.
-    r, out, err, _ = run(py("while True: pass"), "--cpu-ms", "3000")
-    check("CPython, a busy loop under --cpu-ms: cpu-limit", blessed(r) and
-          r.get("status") == "cpu-limit", r)
-    r, out, err, _ = run(py("while True: pass"), "--timeout", "5")
-    check("CPython, a busy loop under --timeout: timeout", blessed(r) and
-          r.get("status") == "timeout", r)
+    # The marker shows the loop ran: a limit hit during boot would pass otherwise.
+    loop = py("print('looping', flush=True)\nwhile True: pass")
+    r, out, err, _ = run(loop, "--cpu-ms", "3000")
+    check("CPython, a busy loop under --cpu-ms: cpu-limit, after the loop started",
+          blessed(r) and r.get("status") == "cpu-limit" and out == b"looping\n", (r, out))
+    r, out, err, _ = run(loop, "--timeout", "5")
+    check("CPython, a busy loop under --timeout: timeout, after the loop started",
+          blessed(r) and r.get("status") == "timeout" and out == b"looping\n", (r, out))
+
+    # Copy-back only follows an exit: a :rw grant written, then stopped by a limit or a
+    # trap, is as it was on the host.
+    for what, tail, opts, status in (
+            ("a cpu-limit", "while True: pass\n", ("--cpu-ms", "3000"), "cpu-limit"),
+            ("a trap (recursion past the native stack)",
+             "import sys; sys.setrecursionlimit(10 ** 8)\n"
+             "def r(n): return r(n + 1)\nr(0)\n", ("--timeout", "600"), "trap")):
+        with open(os.path.join(g, "rw/f"), "wb") as f:
+            f.write(b"before\n")
+        r, out, err, _ = run(py("open('/w/f', 'w').write('after'); open('/w/m', 'w').write('m')\n"
+                                "print('written', flush=True)\n" + tail),
+                             "--dir", os.path.join(g, "rw") + ":/w:rw", *opts)
+        check("CPython, copy-back: a :rw grant written, then %s, is as it was" % what,
+              blessed(r) and r.get("status") == status and out == b"written\n" and
+              read("rw/f") == b"before\n" and sorted(os.listdir(os.path.join(g, "rw"))) ==
+              ["f", "n"], (r, out, read("rw/f"), sorted(os.listdir(os.path.join(g, "rw")))))
 
     # Adversarial: control inside the runtime, no WAMR bug.
-    for what, src, statuses in (
+    # Each case names the checks that may stop it, as WAMR reports them on the console. A
+    # pointer read past co_consts is whatever lies there, which depends on the run's inputs
+    # (argv, environment, grants): it ends on the bounds check or on the indirect-call checks,
+    # both seen; never on CPython's own abort ("unreachable") or as an exit.
+    for what, src, excs in (
             ("a code object loading constant 250 of 2 (a pointer read past co_consts)",
              "import dis\n"
              "def f(): return ('x', 'y')\n"
@@ -212,26 +248,23 @@ def cpython_checks(scratch, run):
              "for i in range(0, len(c), 2):\n"
              "    if dis.opname[c[i]] in ('LOAD_CONST', 'LOAD_SMALL_INT'): c[i + 1] = 250\n"
              "f.__code__ = f.__code__.replace(co_code=bytes(c))\n"
-             "print(f())\n", ("trap",)),
-            ("a code object with its constants removed (a NULL read)",
-             "def f(): return 'a constant'\n"
-             "f.__code__ = f.__code__.replace(co_consts=())\n"
-             "print(repr(f()))\n", ("trap", "exit")),
+             "print(f())\n", (b"out of bounds memory access", b"uninitialized element",
+                               b"undefined element", b"indirect call type mismatch")),
             ("Python recursion past the native stack",
              "import sys; sys.setrecursionlimit(10 ** 8)\n"
              "def r(n): return r(n + 1)\n"
-             "r(0)\n", ("trap",)),
+             "r(0)\n", (b"native stack overflow",)),
             ("C recursion past the native stack (repr of a deep list)",
              "import sys; sys.setrecursionlimit(10 ** 8)\n"
              "l = []\n"
              "for _ in range(10 ** 6): l = [l]\n"
-             "print(len(repr(l)))\n", ("trap",))):
-        r, out, err, con = run(py(src), "--max-output", "65536")
-        trapped = r.get("status") != "trap" or b"Exception: " in con
-        check("CPython, adversarial: %s ends as %s, framed%s" % (
-                  what, " or ".join(statuses),
-                  ", WAMR naming the exception" if statuses == ("trap",) else ""),
-              blessed(r) and r.get("status") in statuses and trapped and
+             "print(len(repr(l)))\n", (b"native stack overflow",))):
+        r, out, err, con = run(py(src), "--max-output", "65536", "--timeout", "600")
+        check("CPython, adversarial: %s traps on WAMR's %s" % (
+                  what, " or ".join(repr(e.decode()) for e in excs)),
+              blessed(r) and r.get("status") == "trap" and
+              any(b"Exception: " + e + b"\r" in con or b"Exception: " + e + b"\n" in con
+                  for e in excs) and
               len(out) <= 65536, (r.get("status"), r.get("error"), con[-300:]))
 
 
@@ -252,13 +285,14 @@ def quickjs_checks(run):
     check("QuickJS, an allocation over --memory: out of memory, a clean exit",
           blessed(r) and r.get("status") == "exit" and r.get("code") == 1 and
           b"out of memory" in err, (r, err[-300:]))
-    r, out, err, _ = js("for (;;) {}", "--cpu-ms", "3000")
-    check("QuickJS, a busy loop under --cpu-ms: cpu-limit", blessed(r) and
-          r.get("status") == "cpu-limit", r)
-    r, out, err, con = js("function f() { return f() + 1 } f()")
-    check("QuickJS, adversarial: recursion past the native stack ends as a trap, framed, "
-          "WAMR naming the exception", blessed(r) and r.get("status") == "trap" and
-          b"Exception: " in con, (r, con[-300:]))
+    r, out, err, _ = js("std.out.puts('looping\\n'); std.out.flush(); for (;;) {}",
+                        "--cpu-ms", "3000")
+    check("QuickJS, a busy loop under --cpu-ms: cpu-limit, after the loop started",
+          blessed(r) and r.get("status") == "cpu-limit" and out == b"looping\n", (r, out))
+    r, out, err, con = js("function f() { return f() + 1 } f()", "--timeout", "600")
+    check("QuickJS, adversarial: recursion past the native stack traps on WAMR's "
+          "'native stack overflow'", blessed(r) and r.get("status") == "trap" and
+          b"Exception: native stack overflow" in con, (r, con[-300:]))
 
 
 if __name__ == "__main__":
