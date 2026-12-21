@@ -375,8 +375,8 @@ own difference):
   runtime costs a stat. Without the check, a 32.5 MB module would pay 288 ms, at about
   110 MB/s.
 - **The wasm's hash only selects the `.aot`** (decision 11: the wasm isn't packed), while the
-  `.aot`'s hash is what keeps the native code pinned. Whether the first should be cheaper is
-  Erika's call: #173.
+  `.aot`'s hash is what keeps the native code pinned. Erika kept both hashes on every run
+  (2026-12-21, #173). A per-user match cache is the fix if M3 shows start latency matters.
 
 ## M2: AOT, the spike (#111)
 
