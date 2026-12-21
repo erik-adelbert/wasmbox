@@ -332,6 +332,14 @@ Two costs ADR 0009 left to measure on the Pi, both in `bench/aot.py`:
 The steps need the blessed `.aot` files (`unikernel/build-blessed.sh`) and CPython's zip
 (`bench/fetch-modules.sh`), which CI's merged artifacts hold on bench runs.
 
+**Does the SD card take part?** `bench/aot.py` and `bench/m2_coldstart.py` record each disk's
+I/O, from `/proc/diskstats` (whole disks; loop, RAM and zram devices left out), as
+`disk_io`. `aot.py` records it per phase (hash, compile, warm-up, measured runs);
+`m2_coldstart.py` over the measured rounds. `{}` means no disk I/O at all. Reads during the
+measured runs would mean the timings include the card. Writes are expected: they are the
+per-run disk images written back. `filesystems` names what holds the temporary directory and
+the work directory (tmpfs or a device). In the sandbox the measured runs read nothing.
+
 ### Results on the Pi
 
 `aot-20261221T044343Z-274320791019.json`: CI run 50721388070 (manual, `cpython=true`). Pi 4

@@ -698,7 +698,10 @@ def main():
         freq_before = m1.cpufreq()
         seed = a.seed if a.seed is not None else random.SystemRandom().randrange(1 << 32)
         rng = random.Random(seed)
+        disk_before = None
         for rnd in range(a.warmup + a.runs):
+            if rnd == a.warmup:
+                disk_before = m1.diskstats()  # the measured rounds only
             order = list(vs)
             rng.shuffle(order)  # no variant always follows the same one
             for n in order:
@@ -711,6 +714,7 @@ def main():
                 if rnd >= a.warmup:
                     samples[n].append(r)
         freq_after = m1.cpufreq()
+        disk_runs = m1.disk_delta(disk_before or {}, m1.diskstats())
 
         results = {}
         for n, (what, cmd) in vs.items():
@@ -755,6 +759,9 @@ def main():
             "python": platform.python_version(),
         },
         "cpufreq": {"before": freq_before, "after": freq_after},
+        # Did a disk (the Pi's SD card) take part in the measured rounds? {} is none at all.
+        "disk_io": {"variants": disk_runs},
+        "filesystems": {"tmp": m1.fs_of(tempfile.gettempdir()), "work": m1.fs_of(work)},
         "gic": gic,
         "module": {"path": "hello.wasm", "size_bytes": os.path.getsize(hello),
                    "sha256": m1.sha256(hello)},
