@@ -1,7 +1,9 @@
 name: unikernel
 
-# The WasmBox unikernel (#15, unikernel/README.md): build and test under QEMU TCG on a GitHub
-# arm64 runner, then `make m1-run` and the same behaviour tests under KVM on the Pi.
+# The WasmBox unikernel (#15, unikernel/README.md): build and test under QEMU TCG on GitHub arm64
+# runners, two jobs in parallel (M1/M2: the product and its tests; AOT: the aot kernel, wamrc and
+# the blessed runtimes), then the same tests under KVM on the Pi: on main, manual and weekly
+# runs, not on pull requests. Benchmark-only inputs are built only for manual and weekly runs.
 on:
   pull_request:
     paths:
@@ -41,11 +43,14 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'push' || github.event_name == 'pull_request' }}
 
 jobs:
-  # make m1-test: the kernels, the WAMR source-list check, 15 behaviour tests through run.sh,
-  # then the W^X security tests.
+  # M1/M2: make m1-test (the product and test kernels, the WAMR source-list checks, the behaviour
+  # tests through run.sh, the W^X, run I/O, CPU limit, WASI and grant security tests), then, for
+  # manual and weekly runs only, what the benchmarks need.
   build:
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 60
+    env:
+      BENCH: ${{ github.event_name == 'workflow_dispatch' || github.event_name == 'schedule' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -58,31 +63,23 @@ jobs:
         run: make m1-test
       - name: make m1-run (TCG)
         run: make m1-run
+      # Benchmark-only inputs (bench/README.md), manual and weekly runs:
       - name: Build the quiet kernel (cold-start bench, issue 43)
+        if: env.BENCH == 'true'
         run: unikernel/build.sh quiet
-      # The AOT spike (issue 111): the aot kernel's aottest build (issue 146), wamrc (Debian
-      # LLVM 19, pinned) and cpu_work.aot, into out/bench/aot/ (uploaded with out/bench/) for
-      # m2_cpu's AOT arms and the aot kernel's security tests.
+      # The AOT spike (issue 111): the aottest kernel, the bench's wamrc (Debian LLVM 19, pinned)
+      # and cpu_work.aot, into out/bench/aot/, for m2_cpu's AOT arms and bench/aot.py.
       - name: Build the AOT bench inputs (spike, issue 111)
+        if: env.BENCH == 'true'
         run: design/research/aot-spike/build-bench.sh
-      - name: Build the aot kernel and its test kernels (aot, aotdeny, sealprobe, aotsep; issues 146, 148)
-        run: unikernel/build.sh aot aotdeny sealprobe aotsep
-      - name: AOT kernel security tests (TCG, issue 146)
-        run: PYTHONDONTWRITEBYTECODE=1 tests/security/aot/test_aot_kernel.py
-      # The product's wamrc (issue 147): the pinned bundle, out/wamrc/, and its jail's tests
-      # (they build the stand-in out/wamrc-fake/ here, for the Pi, which has no Docker).
-      - name: Build the wamrc bundle (issue 147)
-        run: unikernel/build-wamrc.sh
-      - name: wamrc jail security tests (TCG host, issue 147)
-        run: PYTHONDONTWRITEBYTECODE=1 tests/security/aot/test_wamrc.py
-      - name: wasmbox run --aot and its cache, security tests (TCG, issue 148)
-        run: PYTHONDONTWRITEBYTECODE=1 tests/security/aot/test_aot_cli.py
       # The bench baselines (#17), built here: this runner has the Pi's Ubuntu 24.04 libc.
       - name: Build iwasm and the RSS helper
+        if: env.BENCH == 'true'
         run: bench/build-iwasm.sh
       # AOT on the host (issue 121): wamrc against Ubuntu's LLVM 19, pinned in build-wamrc.sh (the
       # Pi needs the same libllvm19), and the large modules bench/aot.py measures (pinned).
       - name: Build wamrc for the Pi, fetch the large modules (issue 121)
+        if: env.BENCH == 'true'
         run: |
           v="$(sed -n 's/^LLVM_VERSION="\(.*\)"$/\1/p' bench/build-wamrc.sh)"
           [[ -n "$v" ]] || { echo "::error::no LLVM_VERSION in bench/build-wamrc.sh"; exit 1; }
@@ -90,16 +87,8 @@ jobs:
           sudo apt-get install -y -q --no-install-recommends "llvm-19-dev=$v"
           bench/build-wamrc.sh
           bench/fetch-modules.sh
-      # The blessed runtimes (issue 150): QuickJS and CPython compiled with the pinned wamrc
-      # bundle, refused unless each .aot is the one unikernel/blessed.json pins (the downloads
-      # above, checked against the same pins, are reused).
-      - name: Build the blessed .aot files (issue 150)
-        run: unikernel/build-blessed.sh --modules "$WASMBOX_WORK/out/bench/modules"
-      - name: Blessed list and build security tests (issue 150)
-        run: PYTHONDONTWRITEBYTECODE=1 tests/security/aot/test_blessed.py
-      - name: Blessed runtimes run AOT by default, security tests (TCG, issue 151)
-        run: PYTHONDONTWRITEBYTECODE=1 tests/security/aot/test_blessed_run.py
       - name: Fetch wasmtime (pinned)
+        if: env.BENCH == 'true'
         run: |
           # shellcheck source=/dev/null
           . unikernel/pins.sh
@@ -108,7 +97,7 @@ jobs:
       - name: Upload kernels and modules
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: unikernel
+          name: uk-m1
           retention-days: 14
           if-no-files-found: error
           path: |
@@ -117,28 +106,72 @@ jobs:
             ${{ runner.temp }}/uk/out/wxprobe/wasmbox_qemu-arm64
             ${{ runner.temp }}/uk/out/fuel/wasmbox_qemu-arm64
             ${{ runner.temp }}/uk/out/quiet/wasmbox_qemu-arm64
-            ${{ runner.temp }}/uk/out/aot/wasmbox_qemu-arm64
-            ${{ runner.temp }}/uk/out/aotdeny/wasmbox_qemu-arm64
-            ${{ runner.temp }}/uk/out/sealprobe/wasmbox_qemu-arm64
-            ${{ runner.temp }}/uk/out/aotsep/wasmbox_qemu-arm64
             ${{ runner.temp }}/uk/out/hello.cpio
             ${{ runner.temp }}/uk/out/tests/tests.cpio
             ${{ runner.temp }}/uk/out/versions.txt
             ${{ runner.temp }}/uk/out/hello.wasm
             ${{ runner.temp }}/uk/out/bench/
+
+  # AOT (ADR 0009), in parallel with build: its own product and fuel kernels (the CLI tests'
+  # interpreted arms) and test modules, the aot kernel and its test kernels, the pinned wamrc
+  # bundle, the blessed .aot files, and every tests/security/aot/ test under TCG. Its artifact
+  # carries only what build's doesn't.
+  build-aot:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Work dir, TCG
+        run: |
+          echo "WASMBOX_WORK=$RUNNER_TEMP/uk" >> "$GITHUB_ENV"
+          echo "WASMBOX_ACCEL=tcg" >> "$GITHUB_ENV"
+      - name: Build the kernels (product, fuel, aot and its test kernels; issues 146, 148)
+        run: unikernel/build.sh product fuel aot aottest aotdeny sealprobe aotsep
+      - name: Build the test modules
+        run: MODULES_ONLY=1 unikernel/tests/run-tests.sh
+      # The product's wamrc (issue 147): the pinned bundle, out/wamrc/, and its jail's tests
+      # (they build the stand-in out/wamrc-fake/ here, for the Pi, which has no Docker). The
+      # aot kernel's tests compile their .aot with it.
+      - name: Build the wamrc bundle (issue 147)
+        run: unikernel/build-wamrc.sh
+      - name: AOT kernel security tests (TCG, issue 146)
+        run: PYTHONDONTWRITEBYTECODE=1 tests/security/aot/test_aot_kernel.py
+      - name: wamrc jail security tests (TCG host, issue 147)
+        run: PYTHONDONTWRITEBYTECODE=1 tests/security/aot/test_wamrc.py
+      - name: wasmbox run --aot and its cache, security tests (TCG, issue 148)
+        run: PYTHONDONTWRITEBYTECODE=1 tests/security/aot/test_aot_cli.py
+      # The blessed runtimes (issue 150): QuickJS and CPython compiled with the pinned wamrc
+      # bundle, refused unless each .aot is the one unikernel/blessed.json pins.
+      - name: Build the blessed .aot files (issue 150)
+        run: unikernel/build-blessed.sh --modules "$WASMBOX_WORK/out/bench/modules"  # shared with test_blessed_run
+      - name: Blessed list and build security tests (issue 150)
+        run: PYTHONDONTWRITEBYTECODE=1 tests/security/aot/test_blessed.py
+      - name: Blessed runtimes run AOT by default, security tests (TCG, issue 151)
+        run: PYTHONDONTWRITEBYTECODE=1 tests/security/aot/test_blessed_run.py
+      - name: Upload the AOT kernels, wamrc and the blessed files
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: uk-aot
+          retention-days: 14
+          if-no-files-found: error
+          path: |
+            ${{ runner.temp }}/uk/out/aot/wasmbox_qemu-arm64
+            ${{ runner.temp }}/uk/out/aottest/wasmbox_qemu-arm64
+            ${{ runner.temp }}/uk/out/aotdeny/wasmbox_qemu-arm64
+            ${{ runner.temp }}/uk/out/sealprobe/wasmbox_qemu-arm64
+            ${{ runner.temp }}/uk/out/aotsep/wasmbox_qemu-arm64
             ${{ runner.temp }}/uk/out/wamrc/
             ${{ runner.temp }}/uk/out/wamrc-fake/
             ${{ runner.temp }}/uk/out/blessed/*.aot
             ${{ runner.temp }}/uk/out/blessed/blessed.txt
 
-  # The same image and modules under KVM on the Pi 4 (no Docker there: run.sh uses the host QEMU).
-  # Only trusted code, as for kvm-smoke: pushes, manual and weekly runs, same-repo PRs.
+  # Both builds' kernels and modules under KVM on the Pi 4 (no Docker there: run.sh uses the host
+  # QEMU). Pushes to main, manual and weekly runs; not pull requests (the TCG jobs gate those).
   kvm:
-    needs: build
-    if: >-
-      vars.KVM_RUNNER == 'true' &&
-      (github.event_name != 'pull_request' ||
-       github.event.pull_request.head.repo.full_name == github.repository)
+    needs: [build, build-aot]
+    if: vars.KVM_RUNNER == 'true' && github.event_name != 'pull_request'
     runs-on: [self-hosted, linux, arm64, kvm]
     timeout-minutes: 30
     steps:
@@ -157,7 +190,8 @@ jobs:
           qemu-system-aarch64 --version | sed -n 1p
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: unikernel
+          pattern: uk-*
+          merge-multiple: true
           path: ${{ runner.temp }}/uk/out
       - name: make m1-run (KVM)
         run: |
@@ -202,10 +236,12 @@ jobs:
       - name: QEMU confinement security tests (Pi kernel, issue 135)
         if: ${{ !cancelled() }}
         run: PYTHONDONTWRITEBYTECODE=1 tests/security/qemu/test_confine.py
+      # The artifact drops exec bits: the bundle's loader is the one file run directly.
       - name: AOT kernel security tests (KVM, issue 146)
         if: ${{ !cancelled() }}
-        run: PYTHONDONTWRITEBYTECODE=1 tests/security/aot/test_aot_kernel.py
-      # The artifact drops exec bits: the bundle's loader is the one file run directly.
+        run: |
+          chmod 755 "$WASMBOX_WORK/out/wamrc/lib/ld-linux-aarch64.so.1"
+          PYTHONDONTWRITEBYTECODE=1 tests/security/aot/test_aot_kernel.py
       - name: wamrc jail security tests (Pi kernel, issue 147)
         if: ${{ !cancelled() }}
         run: |
@@ -238,7 +274,7 @@ jobs:
   # Manual and weekly runs only (bench/README.md). The JSON goes to an artifact; numbers are
   # committed to bench/results/ from a run on main.
   bench:
-    needs: [build, kvm]
+    needs: [build, build-aot, kvm]
     if: >-
       vars.KVM_RUNNER == 'true' &&
       (github.event_name == 'workflow_dispatch' || github.event_name == 'schedule')
@@ -252,7 +288,8 @@ jobs:
         run: echo "WASMBOX_WORK=$RUNNER_TEMP/uk" >> "$GITHUB_ENV"
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: unikernel
+          pattern: uk-*
+          merge-multiple: true
           path: ${{ runner.temp }}/uk/out
       - name: Run the bench (KVM)
         run: |
@@ -284,7 +321,7 @@ jobs:
   # Manual and weekly runs only, after this run's tests and the bench job (run even if that
   # failed), so one job holds the Pi at a time.
   aot:
-    needs: [build, kvm, bench]
+    needs: [build, build-aot, kvm, bench]
     if: >-
       !cancelled() && needs.kvm.result == 'success' &&
       vars.KVM_RUNNER == 'true' &&
@@ -299,7 +336,8 @@ jobs:
         run: echo "WASMBOX_WORK=$RUNNER_TEMP/uk" >> "$GITHUB_ENV"
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: unikernel
+          pattern: uk-*
+          merge-multiple: true
           path: ${{ runner.temp }}/uk/out
       - name: AOT against the interpreter (KVM, issue 121)
         env:

@@ -3,6 +3,7 @@
 # through run.sh (the `make m1-run` path) and checks its output and exit status.
 #
 # Usage: unikernel/tests/run-tests.sh      (after: unikernel/build.sh product tight)
+#        MODULES_ONLY=1 unikernel/tests/run-tests.sh   only the test modules (out/tests/), no kernel
 #   Accel and timeouts as for run.sh (kvm when /dev/kvm is usable, else tcg).
 # Exit 0 only if every test passes. Logs: $WASMBOX_WORK/out/tests/*.log
 set -euo pipefail
@@ -16,7 +17,10 @@ PYTHONDONTWRITEBYTECODE=1 python3 "$here/host/test_wbio.py" 2>&1 | tail -1 | gre
   { PYTHONDONTWRITEBYTECODE=1 python3 "$here/host/test_wbio.py"; echo "host/test_wbio.py failed" >&2; exit 1; }
 echo "  host/test_wbio.py OK"
 
+[[ "${MODULES_ONLY:-0}" == 1 && "${SKIP_MODULE_BUILD:-0}" == 1 ]] &&
+  { echo "MODULES_ONLY=1 with SKIP_MODULE_BUILD=1: nothing to do" >&2; exit 2; }
 for v in product tight fuel; do
+  [[ "${MODULES_ONLY:-0}" == 1 ]] && break
   [[ -f "$out/$v/wasmbox_qemu-arm64" ]] || { echo "missing $v kernel: run unikernel/build.sh product tight fuel" >&2; exit 2; }
 done
 
@@ -52,6 +56,7 @@ if [[ "${SKIP_MODULE_BUILD:-0}" != 1 ]]; then
   '
 fi
 [[ -f "$t/tests.cpio" ]] || { echo "missing $t/tests.cpio (built unless SKIP_MODULE_BUILD=1)" >&2; exit 2; }
+if [[ "${MODULES_ONLY:-0}" == 1 ]]; then echo "  modules: $t/tests.cpio"; exit 0; fi
 
 fail=0
 limit=() # extra run.sh options for the next expect

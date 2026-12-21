@@ -291,13 +291,14 @@ What it needs, and why:
   ```
   Expected: `kvm-ok`, two ranges, `userns-ok`. If `grep` prints nothing:
   `sudo usermod --add-subuids 300000-365535 --add-subgids 300000-365535 "$USER"`.
-- [x] Each time (the latest green `main` run; one command per line):
+- [x] Each time (the latest green manual run on `main`: since the build split, only manual and
+  weekly runs carry the bench inputs, in the `uk-m1` artifact; one command per line):
   ```bash
   cd ~
   R=erik-adelbert/wasmbox
-  read -r RUN SHA < <(gh run list -R $R -w unikernel -b main -s success -L 1 --json databaseId,headSha -q '.[0]|"\(.databaseId) \(.headSha)"')
+  read -r RUN SHA < <(gh run list -R $R -w unikernel -b main -s success -e workflow_dispatch -L 1 --json databaseId,headSha -q '.[0]|"\(.databaseId) \(.headSha)"')
   rm -rf ~/wb-bench ~/wb-artifact && git clone -q https://github.com/$R ~/wb-bench && git -C ~/wb-bench checkout -q "$SHA"
-  gh run download "$RUN" -R $R -n unikernel -D ~/wb-artifact
+  gh run download "$RUN" -R $R -n uk-m1 -D ~/wb-artifact
   cd ~/wb-bench && systemd-run --user --scope -p Delegate=yes bench/m2_baselines.py --artifact ~/wb-artifact --artifact-run "$RUN" --out ~/m2-baselines.json
   ```
   It prints one line per subject at the end. A baseline that can't run here is reported as
