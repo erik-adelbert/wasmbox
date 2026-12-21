@@ -4,7 +4,8 @@ Each milestone lists acceptance criteria that a machine or a reproducible measur
 Status: `M0` is complete (signed off 2026-12-16; follow-ups in the GitHub milestone).
 `M1` is complete (signed off 2026-12-17, review in `m1-review.md`). `M2` is complete
 (signed off 2026-12-20, review in `m2-review.md`).
-"AOT: compiled execution" (ADR 0009) is in progress, between M2 and M3. `M3`–`M4` are **proposed drafts**: Erika accepts or edits them before work starts. Tasks live in GitHub issues under the matching GitHub milestone.
+"AOT: compiled execution" (ADR 0009) is complete (signed off 2026-12-21, review in
+`aot-review.md`). `M3`–`M4` are **proposed drafts**: Erika accepts or edits them before work starts. Tasks live in GitHub issues under the matching GitHub milestone.
 
 ## M0: Harness (constrained dev and CI)
 
@@ -42,7 +43,7 @@ Goal: a usable sandbox runner for agent-generated code.
 - Instance pooling or snapshotting, so cold start goes below the M1 number.
 - Benchmarks against baselines (wasmtime in a container, gVisor, Firecracker if feasible): cold start, throughput, RSS, image size.
 
-## AOT: compiled execution (opened 2026-12-20, Erika)
+## AOT: compiled execution (done 2026-12-21)
 
 Between M2 and M3. ADR 0009, accepted 2026-12-20: blessed runtimes (CPython, QuickJS) run AOT by
 default, from `.aot` files built in CI; any other wasm is interpreted unless the caller passes
@@ -55,9 +56,10 @@ default, from `.aot` files built in CI; any other wasm is interpreted unless the
 - The blessed list and its `.aot` files built in CI; blessed runtimes AOT by default.
 - ADR 0009's security tests (decision 10), and its deferred measurements on the Pi.
 
-## M3: Security evaluation (proposed)
+## M3: Security evaluation (in progress, due 2027-01-03)
 
-Goal: evidence for "without compromising isolation".
+Goal: evidence for "without compromising isolation", written up as a technical report. The plan,
+accepted on 2026-12-21, is in `m3-proposal.md`. Its issues are #179–#189.
 
 - Threat model document (attacker = the submitted module, plus a malicious host-call sequence).
 - `tests/security/` escape corpus: path traversal, out-of-bounds memory, resource exhaustion, host-call abuse, timing of limits.
