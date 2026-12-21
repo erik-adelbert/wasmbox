@@ -236,7 +236,10 @@ bounds, stack and indirect-call checks.
 11. **Blessed runtimes are pinned and built like the kernels.**
    - **The blessed list is a file in the repository** (Erika, 2026-12-19: one per repository,
      no per-user list). It is embedded into the CLI when it is installed, rather
-     than read from a writable file at run time. Each entry names a runtime and pins:
+     than read from a writable file at run time. As built (#151, accepted by Erika,
+     2026-12-21): the CLI has no install step and runs from its checkout, so it reads
+     `unikernel/blessed.json` from its own code tree, a protected path that no `:rw` grant may
+     reach, with the same trust as the CLI's code. Each entry names a runtime and pins:
      - its wasm, by URL and sha256 (as `bench/fetch-modules.sh` pins CPython and QuickJS);
      - its `.aot`, by sha256, and the `wamrc` build and flags that produce it (decision 5).
    - **The `.aot` is built in CI** (Erika), with the pinned `wamrc` bundle, and the build refuses
