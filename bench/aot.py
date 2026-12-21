@@ -334,6 +334,7 @@ def main():
                       os.path.join(tmp, "in-%s-%s-%s.img" % (name, wl, mode))]
             return c + [mods[name]] + args
 
+        disk["before_disks"] = m1.diskstats()
         try:
             for (name, wl), (args, env, grant, _, mem) in loads.items():
                 for mode, aot in (("aot", aots[name]), ("aot_nobounds",
@@ -442,7 +443,8 @@ def main():
         # Did a disk (the Pi's SD card) take part? Each phase's I/O; {} is none at all.
         "disk_io": {
             "hash": m1.disk_delta(disk["before_hash"], disk["before_compile"]),
-            "compile": m1.disk_delta(disk["before_compile"], disk["before_warmup"]),
+            "compile": m1.disk_delta(disk["before_compile"], disk["before_disks"]),
+            "input_disks": m1.disk_delta(disk["before_disks"], disk["before_warmup"]),
             "warmup": m1.disk_delta(disk["before_warmup"], disk["before_runs"]),
             "runs": m1.disk_delta(disk["before_runs"], disk["after_runs"]),
         },

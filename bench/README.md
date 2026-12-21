@@ -333,12 +333,19 @@ The steps need the blessed `.aot` files (`unikernel/build-blessed.sh`) and CPyth
 (`bench/fetch-modules.sh`), which CI's merged artifacts hold on bench runs.
 
 **Does the SD card take part?** `bench/aot.py` and `bench/m2_coldstart.py` record each disk's
-I/O, from `/proc/diskstats` (whole disks; loop, RAM and zram devices left out), as
-`disk_io`. `aot.py` records it per phase (hash, compile, warm-up, measured runs);
-`m2_coldstart.py` over the measured rounds. `{}` means no disk I/O at all. Reads during the
-measured runs would mean the timings include the card. Writes are expected: they are the
-per-run disk images written back. `filesystems` names what holds the temporary directory and
-the work directory (tmpfs or a device). In the sandbox the measured runs read nothing.
+I/O from `/proc/diskstats` as `disk_io`. They count whole disks only, leaving out loop, RAM and
+zram devices. `{}` means no disk I/O at all.
+- `aot.py` records it per phase: hash, compile, building the input disks, warm-up, and the
+  measured runs.
+- `m2_coldstart.py` records it over the variants' measured rounds only; its `cli` sections
+  aren't covered.
+
+**Reads are the signal.** Reads during the measured runs would mean the timings include the
+card. Writes are only approximate per phase, because the counters cover the whole system (the
+runner's logs, journald), and the page cache writes dirty pages back 5–30 s late, so one phase's
+writes can land in the next. `filesystems` gives the type and source of what holds the temporary
+and work directories, tmpfs or a device, without the mount path. In the sandbox, the measured
+runs read nothing.
 
 ### Results on the Pi
 

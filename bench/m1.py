@@ -241,18 +241,20 @@ def disk_delta(before, after):
 
 
 def fs_of(path):
-    """The filesystem path lives on, from /proc/self/mounts: {mount, type, source}, or None.
-    The source is a device name (e.g. /dev/mmcblk0p2) or tmpfs, nothing site-specific."""
+    """The filesystem path lives on, from /proc/self/mounts: {type, source}, or None. The mount
+    point isn't recorded: on the Pi it can be the runner's home (ProtectHome=tmpfs). The source
+    is a device name (e.g. /dev/mmcblk0p2) or tmpfs, nothing site-specific."""
     path = os.path.realpath(path)
-    best = None
+    best, best_mnt = None, None
     for line in (read("/proc/self/mounts") or "").splitlines():
         f = line.split()
         if len(f) < 3:
             continue
-        mnt = f[1].replace("\\040", " ")
+        mnt = re.sub(r"\\([0-7]{3})", lambda m: chr(int(m[1], 8)), f[1])
+        # >=: of mounts on the same path, the last listed is the visible one
         if (path == mnt or path.startswith(mnt.rstrip("/") + "/")) and \
-                (best is None or len(mnt) > len(best["mount"])):
-            best = {"mount": mnt, "type": f[2], "source": f[0]}
+                (best_mnt is None or len(mnt) >= len(best_mnt)):
+            best, best_mnt = {"type": f[2], "source": f[0]}, mnt
     return best
 
 
