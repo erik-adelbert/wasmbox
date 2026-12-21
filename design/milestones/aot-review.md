@@ -1,5 +1,7 @@
 # AOT review: compiled execution
 
+**Signed off by Erika on 2026-12-21: the AOT milestone is done.**
+
 For Erika, before M3 starts (2026-12-21). The milestone "AOT: compiled execution" (ADR 0009,
 accepted 2026-12-20) has all ten issues closed (#144–#153). Everything below links to its
 evidence; nothing here is new work.
