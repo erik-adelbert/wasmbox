@@ -96,11 +96,13 @@ a native probe kernel:
   `:rw` grant as it was. A control one step inside each bound must exit 0 and write back.
 - `traps/test_hostcalls.py`: the WASI host-call abuse corpus (#180, M3). Each allowlisted
   import is called with hostile arguments: pointers at and across the end of memory and at
-  2^32 - 1, lengths and counts of 2^32 - 1, iovecs past memory, fds never opened, a directory
-  used as a file, and paths that are long, contain a NUL, use `..` or are absolute. That's 352
-  cases in each mode. Each call must return an errno (the guest then keeps working), or WAMR's
-  -1 on an iovec count overflow, or trap on WAMR's bounds check. Files outside the grant must
-  stay unchanged.
+  2^32 - 1, lengths and counts of 2^32 - 1, iovecs past memory or overlapping, fds never
+  opened at every fd argument, a directory used as a file, and paths that are long, contain a
+  NUL, use `..` or are absolute; every other path argument is a real name. That's 377 cases and
+  43 controls in each mode. Each call must return an errno (the guest then keeps working; EBADF
+  for a bad fd, EILSEQ for a NUL), or WAMR's -1 on an iovec count overflow, or trap on WAMR's
+  bounds check. Each control must get past the argument checks. A file outside the grant,
+  one case's `..` target, must stay unchanged.
 - `aot/test_blessed_suites.py`: blessed runs through the security suites' themes, and
   adversarial scripts (#152, ADR 0009 decision 10). Blessed CPython and QuickJS, each run
   checked to be `aot-blessed`: the environment is what was given, nothing outside the grants

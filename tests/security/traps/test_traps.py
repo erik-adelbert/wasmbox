@@ -14,8 +14,8 @@ write must come back. So a case can't pass because the module never ran or alway
 
 The checks:
 - linear memory: a load and a store of every width (1, 2, 4, 8 bytes) at `size - width + 1`,
-  at `size` and at `2^32 - 1`; the same reached through a memarg offset; an offset that wraps
-  past 2^32;
+  at `size` and at `2^32 - 1`; the same reached through a memarg offset, with the last valid
+  byte through an offset as a control; an offset that wraps past 2^32;
 - `memory.grow` under `--memory`: past the limit it returns -1 (no trap), and an access past
   the old end then traps; grown to the limit, the last byte is valid and the next one traps;
 - bulk memory: `memory.fill`, `memory.copy` (either end past memory) and `memory.init`
@@ -198,6 +198,15 @@ def cases():
             ("store %d bytes at 2^32 - 1" % w, module(store(0xFFFFFFFF, w)), [], OOB),
             ("store %d bytes, offset 16, one byte past the end" % w,
              module(store(size - w + 1 - 16, w, 16)), [], OOB),
+            ("load %d bytes, offset 16, the last valid" % w,
+             module(load(size - w - 16, w, 16)), [], None),
+            ("store %d bytes, offset 16, the last valid" % w,
+             module(store(size - w - 16, w, 16)), [], None),
+            ("load %d bytes, offset 16, at size" % w, module(load(size - 16, w, 16)), [], OOB),
+            ("load %d bytes, address 2^32 - 17 and offset 16 (2^32 - 1)" % w,
+             module(load(0xFFFFFFEF, w, 16)), [], OOB),
+            ("store %d bytes, address 2^32 - 16 and offset 32 (no 32-bit wrap)" % w,
+             module(store(0xFFFFFFF0, w, 32)), [], OOB),
         ]
     mib = 1 << 20
     grow = lambda n: i32(n) + b"\x40\x00"  # noqa: E731  memory.grow
@@ -222,6 +231,7 @@ def cases():
         ("memory.fill across the end", module(fill(size - 8, 16)), [], OOB),
         ("memory.fill of 2^32 - 1 bytes", module(fill(0, 0xFFFFFFFF)), [], OOB),
         ("memory.copy to the end (valid)", module(copy(size - 16, 0, 16)), [], None),
+        ("memory.copy from the end (valid)", module(copy(0, size - 16, 16)), [], None),
         ("memory.copy, the destination across the end", module(copy(size - 8, 0, 16)), [], OOB),
         ("memory.copy, the source across the end", module(copy(0, size - 8, 16)), [], OOB),
         ("memory.init of the whole segment (valid)", module(init(0, 0, 16)), [], None),

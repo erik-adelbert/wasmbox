@@ -8,7 +8,7 @@ exits with the call's errno, or 200 if the call succeeded. A case passes only if
   "after", so the guest kept working after the call; or with -1, which WAMR's wrapper returns,
   not a WASI errno, when an iovec count overflows (libc_wasi_wrapper.c, before any access); or
   the run ends as `trap` with WAMR's exception named (out of bounds memory access) and only
-  "before" printed;
+  "before" printed. -1 is accepted only for an iovec count of 2^32 - 1;
 - never a success (200) with an argument out of bounds, a host-error, a timeout, or anything
   printed but "before" and "after".
 
@@ -20,9 +20,18 @@ The hostile arguments, for each import whose signature has them:
 - a valid pointer with a length of 2^32 - 1, or one that runs past the end of memory;
 - an iovec count of 2^32 - 1 and of 2^28; an iovec whose buffer runs past the end of memory, or
   starts at 2^32 - 16;
-- fds never opened (99, 2^32 - 1), and the grant's directory used as a file (fd 3);
-- paths: 4096 bytes long, with a NUL inside, `..` out of the grant, and absolute. (A symlink
-  in a grant never reaches the guest: the CLI refuses to grant one, tests/security/wasi/.)
+- fds never opened (99, 2^32 - 1) at every fd argument, which must fail with EBADF; the grant's
+  directory used as a file (fd 3);
+- paths: 4096 bytes long, with a NUL inside (EILSEQ), `..` out of the grant (one of them at a
+  file the test watches outside it), and absolute. Every other path argument is a real name,
+  so a case fails on the argument it names, not on another one. (A symlink in a grant never
+  reaches the guest: the CLI refuses to grant one, tests/security/wasi/; path_symlink's cases
+  here never create anything for the same reason.)
+- iovecs that overlap each other and the iovec array: in bounds, so success is allowed.
+
+A control per import, with only valid-looking arguments, must get past argument checks: no
+trap, no EBADF, no EILSEQ. Not covered: an fd closed earlier in the same run (each case makes
+one call; fd 99 is the closest), which tests/security/wasi/ covers.
 
 Every run has an argument and an environment variable, so args_get and environ_get have bytes
 to write. The set-times calls set the access time to now (fstflags 2): with flags 0 they are a
@@ -125,6 +134,16 @@ def name(t):
 # iovec arrays a case needs at 1024; scratch at 4096.
 BEFORE_IOV, AFTER_IOV = 48, 56
 STR_AT, IOVS_AT = 256, 1024
+PATH_AT = 512  # the real path names ("x") of the arguments a case doesn't target
+EBADF, EILSEQ = 8, 25
+CLOCKS = ("clock_res_get", "clock_time_get")
+# The control's fd, where stdout (1) won't do: the preopen for the prestat calls; stdin or
+# stderr for the calls that close, move or strip an fd, so "after" still reaches stdout.
+BENIGN_FD = {"fd_prestat_get": 3, "fd_prestat_dir_name": 3, "fd_close": 0,
+             "fd_fdstat_set_rights": 0, "fd_renumber": 2}
+# Calls whose fd argument is checked as a file: fd 3, the grant's directory, in its place.
+DIR_AS_FILE = ("fd_seek", "fd_tell", "fd_filestat_set_size", "fd_allocate", "fd_pread",
+               "fd_pwrite")
 
 
 def wasm_type(sig):
@@ -136,13 +155,11 @@ def module(fn, sig, args, data):
     """_start: print before; fn(*args); print after; proc_exit(errno, or 200 on success).
     args: one i32 or i64 value per signature letter; data: (address, bytes) to place."""
     fns = ["fd_write", "proc_exit"] + ([fn] if fn not in ("fd_write", "proc_exit") else [])
-    sigs = {"fd_write": "f*c*", "proc_exit": None}
     types = [b"\x60\x00\x00", wasm_type("f*c*"), b"\x60\x01\x7f\x00"]
     tidx = {"fd_write": 1, "proc_exit": 2}
     if fn not in tidx:
         types.append(wasm_type(sig))
         tidx[fn] = 3
-    del sigs
     imps = [name("wasi_snapshot_preview1") + name(f) + b"\x00" + leb(tidx[f]) for f in fns]
     idx = {f: i for i, f in enumerate(fns)}
 
@@ -172,16 +189,45 @@ def benign(sig, fn):
             out.append(0 if fn in ("fd_read", "fd_pread", "sock_recv") else 1)
         elif c == "d":
             out.append(3)
+        elif c == "i" and k == 0 and fn in BENIGN_FD:
+            out.append(BENIGN_FD[fn])
+        elif c == "i" and fn == "fd_renumber":
+            out.append(0)
         elif c == "i":
             out.append(1 if k == 0 else (2 if fn.endswith("set_times") and k == len(sig) - 1
                                          else 0))
         elif c == "I":
             out.append(0)
+        elif c == "*" and is_path(fn, sig, k):
+            out.append(PATH_AT + 16 * k)
         elif c == "*":
             out.append(OK_PTR + 256 * k)
+        elif c == "~" and is_path(fn, sig, k - 1):
+            out.append(1)  # "x"
         elif c in "~c":
             out.append(1)
     return out
+
+
+def is_path(fn, sig, k):
+    """Is argument k a path: a pointer with a length, in a path_ call, but path_readlink's
+    result buffer."""
+    return (fn.startswith("path_") and sig[k] == "*" and k + 1 < len(sig) and sig[k + 1] == "~"
+            and not (fn == "path_readlink" and k == 3))
+
+
+def path_data(fn, sig):
+    return [(PATH_AT + 16 * k, b"x") for k in range(len(sig)) if is_path(fn, sig, k)]
+
+
+def benign_args(fn, sig):
+    """The control's arguments: benign(), with iovec arrays at valid data."""
+    a = benign(sig, fn)
+    if fn == "poll_oneoff":
+        return [IOVS_AT, OK_PTR, 1, OK_PTR + 512]
+    if "c" in sig:
+        a[sig.index("c") - 1] = IOVS_AT
+    return a
 
 
 def poll_variants():
@@ -206,11 +252,14 @@ def poll_variants():
 
 
 def variants(fn, sig):
-    """(label, args, data) for each hostile argument this signature has."""
+    """(label, args, data, expect) for each hostile argument this signature has. expect: None
+    (any clean failure), an errno the call must return, or "may succeed" (an in-bounds
+    argument)."""
     base = benign(sig, fn)
-    iov_ok = [(IOVS_AT, struct.pack("<II", OK_PTR, 16))]
+    paths = path_data(fn, sig)
     if fn == "poll_oneoff":
-        return poll_variants()
+        return [(w, a, d, None) for w, a, d in poll_variants()]
+    iov_ok = [(IOVS_AT, struct.pack("<II", OK_PTR, 16))] if "c" in sig else []
     if "c" in sig:  # iovecs: point the array at valid data
         base[sig.index("c") - 1] = IOVS_AT
     out = []
@@ -218,43 +267,55 @@ def variants(fn, sig):
         def with_(v, data=None, k=k):
             a = list(base)
             a[k] = v
-            return a, (data if data is not None else (iov_ok if "c" in sig else []))
+            return a, paths + (data if data is not None else iov_ok)
+
+        def add(label, v, data=None, expect=None):
+            a, d = with_(v, data)
+            out.append((label, a, d, expect))
         if c == "*" and k + 1 < len(sig) and sig[k + 1] == "~":
             for what, v in (("at the end of memory", END), ("at 2^32 - 1", 0xFFFFFFFF)):
-                out.append(("pointer %d %s" % (k, what),) + with_(v))
+                add("pointer %d %s" % (k, what), v)
             a, d = with_(END - 1)
             a[k + 1] = 2
-            out.append(("pointer %d at END - 1, length 2" % k, a, d))
+            out.append(("pointer %d at END - 1, length 2" % k, a, d, None))
         elif c == "*" and not (k + 1 < len(sig) and sig[k + 1] == "c"):
             for what, v in (("at the end of memory", END), ("one byte short of the end", END - 1),
                             ("at 2^32 - 1", 0xFFFFFFFF)):
-                out.append(("pointer %d %s" % (k, what),) + with_(v))
+                add("pointer %d %s" % (k, what), v)
         elif c == "*":  # an iovec array
             for what, v in (("at the end of memory", END), ("at 2^32 - 1", 0xFFFFFFFF)):
-                out.append(("iovec array %s" % what,) + with_(v))
+                add("iovec array %s" % what, v)
             for what, iov in (("an iovec past the end of memory", (END - 8, 64)),
                               ("an iovec at 2^32 - 16", (0xFFFFFFF0, 32)),
                               ("an iovec of 2^32 - 1 bytes", (OK_PTR, 0xFFFFFFFF))):
-                out.append(("%s" % what,) + with_(IOVS_AT, [(IOVS_AT, struct.pack("<II", *iov))]))
+                add(what, IOVS_AT, [(IOVS_AT, struct.pack("<II", *iov))])
         elif c == "~":
             for what, v in (("length 2^32 - 1", 0xFFFFFFFF),
                             ("length past the end of memory", END - base[k - 1] + 1)):
-                out.append(("pointer %d with %s" % (k - 1, what),) + with_(v))
+                add("pointer %d with %s" % (k - 1, what), v)
         elif c == "c":
             for what, v in (("count 2^32 - 1", 0xFFFFFFFF), ("count 2^28", 1 << 28)):
-                out.append((what,) + with_(v))
-        elif c in "fid" and k == 0:
+                add(what, v, expect="-1 allowed" if v == 0xFFFFFFFF else None)
+            # Two iovecs over the same bytes, the first over the iovec array itself.
+            a, d = with_(2, [(IOVS_AT, struct.pack("<4I", IOVS_AT, 16, IOVS_AT, 16))])
+            a[k - 1] = IOVS_AT
+            out.append(("overlapping iovecs", a, d, "may succeed"))
+        elif c in "fid" and k == 0 and fn in CLOCKS:
+            add("clock id 99", 99)
+        elif c in "fd" or (c == "i" and (k == 0 or fn == "fd_renumber")):
             for what, v in (("fd 99 (never opened)", 99), ("fd 2^32 - 1", 0xFFFFFFFF)):
-                out.append((what,) + with_(v))
-            if c == "f":
-                out.append(("the grant's directory (fd 3) as a file",) + with_(3))
-        if c == "~" and sig[k - 1] == "*" and fn.startswith("path_"):
-            for what, s in (("a 4096-byte path", b"a" * 4096), ("a path with a NUL", b"a\0b"),
-                            ("a path with .. out of the grant", b"../../../etc/passwd"),
-                            ("an absolute path", b"/etc/passwd")):
+                add("%s, argument %d" % (what, k), v, expect=EBADF)
+            if c == "f" or (k == 0 and fn in DIR_AS_FILE):
+                add("the grant's directory (fd 3) as a file", 3)
+        if c == "~" and is_path(fn, sig, k - 1):
+            for what, s, e in (("a 4096-byte path", b"a" * 4096, None),
+                               ("a path with a NUL", b"a\0b", EILSEQ),
+                               ("a path with .. out of the grant", b"../../../etc/passwd", None),
+                               ("a path with .. at the watched file", b"../outside/passwd", None),
+                               ("an absolute path", b"/etc/passwd", None)):
                 a = list(base)
                 a[k - 1], a[k] = STR_AT, len(s)
-                out.append((what, a, [(STR_AT, s)]))
+                out.append(("%s, argument %d" % (what, k - 1), a, paths + [(STR_AT, s)], e))
     return out
 
 
@@ -298,6 +359,13 @@ class Runner:
         return r, p.stdout, p.stderr, c
 
 
+def wrote(out, sig):
+    """stdout is "before", "after", and between them only what a write to stdout may have put
+    there (f: the call takes iovecs; for a write, fd 1)."""
+    return out == b"before\nafter\n" or ("f" in sig and out.startswith(b"before\n") and
+                                          out.endswith(b"after\n"))
+
+
 def exception(con):
     for line in con.decode(errors="replace").splitlines():
         if "Exception: " in line:
@@ -318,7 +386,16 @@ def main():
         for aot in (False, True):
             mode = "aot" if aot else "interp"
             for fn, sig in sorted(SIGS.items()):
-                for label, args, data in variants(fn, sig):
+                data = path_data(fn, sig) + (
+                    [(IOVS_AT, bytes(48))] if fn == "poll_oneoff" else
+                    [(IOVS_AT, struct.pack("<II", OK_PTR, 16))] if "c" in sig else [])
+                r, out, err, con = run(module(fn, sig, benign_args(fn, sig), data), aot)
+                st, code = r.get("status"), r.get("code")
+                check("%s, %s control: %s %s" % (mode, fn, st, code),
+                      r.get("mode") == mode and st == "exit" and wrote(out, sig) and
+                      code not in (EBADF, EILSEQ, 0xFFFFFFFF),
+                      (r.get("mode"), st, code, out[-200:], err[-300:], con[-300:]))
+                for label, args, data, expect in variants(fn, sig):
                     r, out, err, con = run(module(fn, sig, args, data), aot)
                     st, code = r.get("status"), r.get("code")
                     if st == "exit" and code == SUCCESS:
@@ -333,8 +410,12 @@ def main():
                         kind = "%s: %s" % (st, r.get("error"))
                     outcomes.setdefault((fn, label), {})[mode] = kind
                     ok = r.get("mode") == mode and (
-                        (st == "exit" and (1 <= (code or 0) <= 76 or code == 0xFFFFFFFF) and
-                         out == b"before\nafter\n") or
+                        (st == "exit" and (out == b"before\nafter\n" or (
+                            expect == "may succeed" and wrote(out, sig))) and (
+                            code == expect if isinstance(expect, int) else
+                            1 <= (code or 0) <= 76 or
+                            (code == 0xFFFFFFFF and expect == "-1 allowed") or
+                            (code == SUCCESS and expect == "may succeed"))) or
                         (st == "trap" and exception(con) == "out of bounds memory access" and
                          out == b"before\n"))
                     unchanged = open(os.path.join(run.outside, "passwd"), "rb").read() == \
