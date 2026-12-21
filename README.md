@@ -13,8 +13,11 @@ Status:
 - **M0** (development harness) and **M1** (Unikraft + WAMR "hello") are complete.
 - **M2** (a complete WASM execution platform: the `wasmbox run` CLI, WASI with explicit grants,
   limits, a guest pool) is complete ([review](design/milestones/m2-review.md)).
-- **In progress:** "AOT: compiled execution" ([ADR 0009](design/adr/0009-aot-product-path.md)).
-- **Next:** M3.
+- **AOT** (compiled execution, [ADR 0009](design/adr/0009-aot-product-path.md): blessed CPython
+  and QuickJS run from pinned `.aot` files by default, other wasm with `--aot`) is complete
+  ([review](design/milestones/aot-review.md)).
+- **In progress:** M3, a security evaluation written up as a technical report
+  ([plan](design/milestones/m3-proposal.md)), due 2027-01-03.
 
 See [`STATE.md`](STATE.md) and [`design/milestones`](design/milestones/README.md).
 
