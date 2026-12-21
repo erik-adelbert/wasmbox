@@ -4,7 +4,8 @@ Each milestone lists acceptance criteria that a machine or a reproducible measur
 Status: `M0` is complete (signed off 2026-12-16; follow-ups in the GitHub milestone).
 `M1` is complete (signed off 2026-12-17, review in `m1-review.md`). `M2` is complete
 (signed off 2026-12-20, review in `m2-review.md`).
-"AOT: compiled execution" (ADR 0009) is in progress, between M2 and M3. `M3`–`M4` are **proposed drafts**: Erika accepts or edits them before work starts. Tasks live in GitHub issues under the matching GitHub milestone.
+"AOT: compiled execution" (ADR 0009) has all its issues closed, and its review
+(`aot-review.md`) awaits Erika's sign-off. `M3`–`M4` are **proposed drafts**: Erika accepts or edits them before work starts. Tasks live in GitHub issues under the matching GitHub milestone.
 
 ## M0: Harness (constrained dev and CI)
 
@@ -57,7 +58,8 @@ default, from `.aot` files built in CI; any other wasm is interpreted unless the
 
 ## M3: Security evaluation (proposed)
 
-Goal: evidence for "without compromising isolation".
+Goal: evidence for "without compromising isolation". A concrete proposal, with criteria and issues,
+is in `m3-proposal.md`, for Erika to accept or edit.
 
 - Threat model document (attacker = the submitted module, plus a malicious host-call sequence).
 - `tests/security/` escape corpus: path traversal, out-of-bounds memory, resource exhaustion, host-call abuse, timing of limits.
