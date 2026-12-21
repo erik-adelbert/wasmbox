@@ -62,7 +62,8 @@ WAMRC_FLAGS = ["--target=aarch64v8", "--cpu=cortex-a72", "--bounds-checks=1",
 # Measurement only (#153): the same, but --bounds-checks=0.
 WAMRC_NOBOUNDS = ["--bounds-checks=0" if f == "--bounds-checks=1" else f for f in WAMRC_FLAGS]
 MODES = ("interp", "aot", "aot_nobounds")
-# Within CI's 90-minute job: 3 compiles of each module, then 5 runs of 12 subjects and a warm-up.
+# Within CI's 90-minute job: each module compiled twice (with and without bounds checks), then
+# a warm-up and 5 runs of 18 subjects; about 40 minutes with CPython on the Pi.
 RUN_TIMEOUT_S = 600
 COMPILE_TIMEOUT_S = 900
 PY_ENV = ["PYTHONHOME=/", "PYTHONDONTWRITEBYTECODE=1"]
@@ -80,7 +81,7 @@ METHOD = {
            "Interpreted: the product kernel, the module given as wasm (CPython with its "
            "standard library as a read-only --dir grant at /lib). AOT: the aot kernel, the .aot "
            "from the compile step on an input disk built before the run (the same argv, "
-           "environment and grant), given with --input-disk. Both modes get the guest RAM the "
+           "environment and grant), given with --input-disk. All modes get the guest RAM the "
            "CLI sizes for the interpreted run (--guest-ram). A warm-up runs each start workload "
            "once in each mode, unrecorded. work = median(work) - median(start).",
     "modules": "cpu_work and QuickJS; CPython only with --cpython (params.cpython).",
@@ -94,10 +95,14 @@ METHOD = {
             "match only, wbaot.read_module and sha256. no_size_check: wbaot.read_module and "
             "sha256 of the same module, what match would cost without its size check. "
             "read_aot: wbblessed.read_aot of each blessed .aot (out/blessed), read and "
-            "sha256. Medians in ms, and MB/s (10^6 bytes) for the read-and-hash ones.",
+            "sha256. Medians in ms, and MB/s (10^6 bytes) for the read-and-hash ones. QuickJS "
+            "and CPython are blessed, so match reads and hashes them too: their match_ms equals "
+            "no_size_check_ms by construction. What the size check saves is the hash of any "
+            "module that isn't blessed: cpu_work's match_ms (a stat) against its "
+            "no_size_check_ms, and, for a large module, cpython's no_size_check_ms.",
     "check": "QuickJS and CPython: the last output line is exactly the one this script computes "
              "for the same arithmetic. cpu_work: its checksum line. Every workload: every run, "
-             "in both modes, prints the same last line.",
+             "in every mode, prints the same last line.",
 }
 
 
@@ -171,6 +176,9 @@ def hash_costs(mods, out, n):
     for name, wasm in mods.items():
         size = os.path.getsize(wasm)
         ms_match, r = timed(lambda: wbblessed.match(wasm, blessed), n)
+        if (r["name"] if r else None) != (name if name != "cpu_work" else None):
+            m1.die("hash: %s matched %s on the blessed list, expected %s" % (
+                name, r and r["name"], name if name != "cpu_work" else "nothing"))
         ms_full, _ = timed(lambda: wbblessed.sha256(wbaot.read_module(wasm)), n)
         res["modules"][name] = {
             "bytes": size, "blessed": r["name"] if r else None,
@@ -180,7 +188,10 @@ def hash_costs(mods, out, n):
             name, size, ms_match, ms_full), file=sys.stderr)
     for r in blessed["runtimes"]:
         path = wbblessed.aot_file(os.path.dirname(out), r)
-        ms, _ = timed(lambda: wbblessed.read_aot(path, r), n)
+        try:
+            ms, _ = timed(lambda: wbblessed.read_aot(path, r), n)
+        except wbblessed.BlessedError as e:
+            m1.die("hash: %s" % m1.public(str(e)))
         res["aot"][r["name"]] = {"bytes": r["aot_size"], "read_aot_ms": ms,
                                  "mb_s": round(r["aot_size"] / 1e6 / (ms / 1000), 1)}
         print("bench: hash %s.aot %d bytes, read_aot %.3f ms" % (r["name"], r["aot_size"], ms),
@@ -198,7 +209,7 @@ def main():
     ap.add_argument("--compiles", type=int, default=1,
                     help="wamrc runs per module (2 or more also checks it's deterministic)")
     ap.add_argument("--cpython", action="store_true",
-                    help="also compile and run CPython (about an hour more on the Pi)")
+                    help="also compile and run CPython (about 30 minutes more on the Pi)")
     ap.add_argument("--js-n", type=int, default=2_000_000, help="the JS work loop's length")
     ap.add_argument("--py-n", type=int, default=1_000_000, help="the Python work loop's length")
     ap.add_argument("--hash-runs", type=int, default=20,
@@ -363,9 +374,16 @@ def main():
                     "samples": {wl: samples[(name, wl, mode)] for wl in ("start", "work")}}
             r_i, r_a = runs["%s_interp" % name], runs["%s_aot" % name]
             r_n = runs["%s_aot_nobounds" % name]
+            # Each round ran all subjects once: its own aot - aot_nobounds work cost, for spread.
+            per_round = [round((samples[(name, "work", "aot")][i]["seconds"] -
+                                samples[(name, "start", "aot")][i]["seconds"]) -
+                               (samples[(name, "work", "aot_nobounds")][i]["seconds"] -
+                                samples[(name, "start", "aot_nobounds")][i]["seconds"]), 3)
+                         for i in range(a.runs)]
             runs["%s_bounds_cost" % name] = {
                 "start_s": round(r_a["start_s_median"] - r_n["start_s_median"], 3),
                 "work_s": round(r_a["work_s"] - r_n["work_s"], 3),
+                "work_s_rounds": per_round,
                 "work_ratio": round(r_a["work_s"] / r_n["work_s"], 3) if r_n["work_s"] > 0
                 else None}
             print("bench: %-8s start %.3f -> %.3f s, work %.3f -> %.3f s; no bounds checks: "
