@@ -25,10 +25,11 @@ leave the input disk unchanged, and run nothing.
 - sealed exec (ADR 0009 decision 8): the sealprobe kernel (sealprobe.c) drives the mapping layer
   as a loader would; every check it prints must be ok (one grant, inside the load, then sealed).
 
-The .aot is cpu_work.aot from design/research/aot-spike/build-bench.sh
-($WASMBOX_WORK/out/bench/aot/, also in CI's bench artifact); the crafted ones are made from it.
+The .aot is cpu_work.wasm compiled here by the product's wamrc (the pinned bundle, out/wamrc/,
+in its jail: wbaot), as `wasmbox run --aot` compiles; the crafted ones are made from it.
 Needs: unikernel/build.sh aottest aotdeny sealprobe aotsep (aottest: or the bench artifact's copy of
-it, installed at out/aottest/), unikernel/tests/run-tests.sh (cpu_work.wasm), that .aot.
+it, installed at out/aottest/), unikernel/tests/run-tests.sh (cpu_work.wasm; MODULES_ONLY=1 builds
+just the modules), unikernel/build-wamrc.sh (the bundle).
 Usage: tests/security/aot/test_aot_kernel.py
 """
 import io
@@ -47,6 +48,7 @@ WASMBOX_TEST = os.path.join(ROOT, "unikernel", "tests", "wasmbox-test")
 RUN_SH = os.path.join(ROOT, "unikernel", "run.sh")
 sys.path.insert(0, HOST)
 sys.dont_write_bytecode = True
+import wbaot  # noqa: E402
 import wbcli  # noqa: E402
 import wbio  # noqa: E402
 
@@ -56,7 +58,7 @@ DENY_KERNEL = os.path.join(OUT, "aotdeny", "wasmbox_qemu-arm64")
 SEP_KERNEL = os.path.join(OUT, "aotsep", "wasmbox_qemu-arm64")
 SEAL_KERNEL = os.path.join(OUT, "sealprobe", "wasmbox_qemu-arm64")
 HELLO_CPIO = os.path.join(OUT, "hello.cpio")
-AOT = os.path.join(OUT, "bench", "aot", "cpu_work.aot")
+BUNDLE = wbaot.bundle_dir(wbcli.work_dir())
 WASM = os.path.join(OUT, "tests", "rootfs", "cpu_work.wasm")
 MiB = 1 << 20
 PARAMS = dict(tag="a07", memory=64 * MiB, out_cap=MiB, tree_cap=0, fuel=0)
@@ -103,12 +105,11 @@ def main():
                    (SEP_KERNEL, "unikernel/build.sh aotsep"),
                    (SEAL_KERNEL, "unikernel/build.sh sealprobe"),
                    (HELLO_CPIO, "unikernel/build.sh"),
-                   (AOT, "design/research/aot-spike/build-bench.sh")):
+                   (os.path.join(BUNDLE, "SHA256SUMS"), "unikernel/build-wamrc.sh")):
         if not os.path.isfile(f):
             print("test_aot_kernel: missing %s (%s)" % (f, how))
             return 1
-    with open(AOT, "rb") as f:
-        aot = f.read()
+    aot = wbaot.compile_to(wbaot.read_module(WASM), BUNDLE)  # the jail; LSE checked
     secs = sections(aot)
     check("the .aot starts with its magic and ends with its relocation section",
           aot[:4] == b"\0aot" and secs and secs[0][0] == 0 and

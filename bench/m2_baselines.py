@@ -388,7 +388,8 @@ def build(a, tmp, cg, want, pools):
     for f in (kernel, hello, os.path.join(art, "tests", "tests.cpio"), iwasm, RUSAGE, fc_init,
               wt_tar):
         if not os.path.isfile(f):
-            m1.die("missing %s: --artifact is CI's unikernel artifact (design/erika.md)" % f)
+            m1.die("missing %s: --artifact is CI's uk-m1 artifact of a manual run "
+                   "(design/erika.md)" % f)
     if digest(wt_tar) != p["WASMTIME_SHA256"]:
         m1.die("%s does not match WASMTIME_SHA256 in unikernel/pins.sh" % wt_tar)
     for f in (iwasm, RUSAGE, fc_init):  # a downloaded artifact loses its modes
@@ -629,7 +630,8 @@ def main():
     ap.add_argument("--artifact", default=os.path.join(
         os.environ.get("WASMBOX_WORK") or os.path.join(
             os.environ.get("XDG_CACHE_HOME") or os.path.expanduser("~/.cache"), "wasmbox",
-            "unikernel"), "out"), help="CI's unikernel artifact (default $WASMBOX_WORK/out)")
+            "unikernel"), "out"),
+        help="CI's uk-m1 artifact of a manual run (default $WASMBOX_WORK/out)")
     ap.add_argument("--artifact-run", help="the CI run it came from, for the record")
     ap.add_argument("--cache", default=os.path.join(
         os.environ.get("XDG_CACHE_HOME") or os.path.expanduser("~/.cache"), "wasmbox",
