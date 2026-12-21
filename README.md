@@ -16,8 +16,8 @@ Status:
 - **AOT** (compiled execution, [ADR 0009](design/adr/0009-aot-product-path.md): blessed CPython
   and QuickJS run from pinned `.aot` files by default, other wasm with `--aot`) is complete
   ([review](design/milestones/aot-review.md)).
-- **Next:** M3, security evaluation ([proposal](design/milestones/m3-proposal.md), awaiting
-  acceptance).
+- **In progress:** M3, a security evaluation written up as a technical report
+  ([plan](design/milestones/m3-proposal.md)), due 2027-01-03.
 
 See [`STATE.md`](STATE.md) and [`design/milestones`](design/milestones/README.md).
 

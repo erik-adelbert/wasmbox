@@ -1,7 +1,9 @@
-# M3 proposal: security evaluation
+# M3 plan: security evaluation
 
-For Erika (2026-12-21). This turns the M3 draft in `design/milestones/README.md` into checkable
-criteria and a list of issues. It is a proposal: nothing is created until you accept or edit it.
+**Accepted by Erika on 2026-12-21, with the decisions in §4.** M3 is a study, not a definitive
+evaluation. Its deliverable is a technical report Erika can publish (`report/wasmbox-tr.md`),
+due **Sunday 2027-01-03**. Its issues are #179–#189, under the GitHub milestone "M3: Security
+evaluation".
 
 Goal (unchanged): evidence for "without compromising isolation". In M3 the attacker is the
 submitted module, whether interpreted, `--aot` or a blessed runtime's script, plus any sequence
@@ -74,16 +76,25 @@ of host calls it can make.
 | 9 | `perf(bench)`: attack-surface rows for the baselines | the Pi, by you |
 | 10 | `docs(security)`: threat model updated with M3's findings, for acceptance | — |
 
-## 4. Decisions for you
+## 4. Decisions (Erika, 2026-12-21)
 
-1. **Scope.** Should M3 also close G2 tier 2: a uid per pool slot or user namespaces for QEMU.
-   That needs root setup on the Pi (your steps in `design/erika.md`), and it is hardening, not
-   evaluation. I'd keep it out, as M3.5 or the start of M4, unless the attack-surface table shows
-   it matters.
-2. **Fuzzing infrastructure.** Plain libFuzzer and atheris in our own workflow, pinned like
-   everything else, or ClusterFuzzLite, a third-party Action pinned by SHA. I'd start plain:
-   fewer moving parts, and the same pinning rules.
-3. **Fuzzing budget.** For example, one hour a night across the targets, on GitHub's free arm64
-   runners.
-4. **Limit-latency bounds** (criterion 3). I'd propose them from the first measurement, for you to
-   accept.
+1. **G2 tier 2 stays out of M3,** as M3.5 or the start of M4, unless the attack-surface table
+   shows it matters (#188).
+2. **Fuzzing is plain:** libFuzzer and atheris in our own workflow, pinned.
+3. **The fuzzing budget is one hour a night** on GitHub's arm64 runners.
+4. **Limit-latency bounds are set after a first measurement** (#181).
+5. **M3 ends on Sunday 2027-01-03** with the report. Criterion 4's "every crash triaged" becomes
+   "triaged as far as time allows". Any crash left open is listed as open in the report.
+
+## 5. Schedule
+
+| When | Work | Erika |
+|---|---|---|
+| Dec 21–22 | Trap and host-call corpora (#179, #180), one harness PR; latency bench (#181) | Sign the corpora PR |
+| Dec 22–23 | Fuzz targets (#182–#184) and the nightly workflow (#185), one harness PR, so the first night runs Dec 23 | Sign the fuzz PR |
+| Dec 23–27 | Attack-surface method and WasmBox's rows (#186); triage each night's crashes | One manual bench run (latency, diskstats); baseline rows on the Pi (#187) |
+| Dec 28–31 | Latency bounds; G2 tier 2 assessment (#188); the threat model and the report draft (#189) | — |
+| Jan 1–3 | Edits from Erika's review; the last nights' fuzzing folded in | Review the report |
+
+The calendar turns on Erika's signatures (about four harness PRs, one at a time) and on what the
+fuzzing finds.

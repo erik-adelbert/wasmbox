@@ -56,10 +56,10 @@ default, from `.aot` files built in CI; any other wasm is interpreted unless the
 - The blessed list and its `.aot` files built in CI; blessed runtimes AOT by default.
 - ADR 0009's security tests (decision 10), and its deferred measurements on the Pi.
 
-## M3: Security evaluation (proposed)
+## M3: Security evaluation (in progress, due 2027-01-03)
 
-Goal: evidence for "without compromising isolation". A concrete proposal, with criteria and issues,
-is in `m3-proposal.md`, for Erika to accept or edit.
+Goal: evidence for "without compromising isolation", written up as a technical report. The plan,
+accepted on 2026-12-21, is in `m3-proposal.md`. Its issues are #179–#189.
 
 - Threat model document (attacker = the submitted module, plus a malicious host-call sequence).
 - `tests/security/` escape corpus: path traversal, out-of-bounds memory, resource exhaustion, host-call abuse, timing of limits.
