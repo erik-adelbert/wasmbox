@@ -1,7 +1,7 @@
 # WasmBox: the guest threat model
 
-Status: draft for review (#122). It is the threat model ADR 0003 decision 3 and ADR 0009
-decision 9 require before AOT ships. Each claim cites the code, test or ADR that backs it; a
+Status: draft for review (#122), updated for AOT as shipped (#152). It is the threat model
+ADR 0003 decision 3 and ADR 0009 decision 9 require before AOT ships. Each claim cites the code, test or ADR that backs it; a
 claim nothing backs says so.
 
 ## 1. What WasmBox protects, and from whom
@@ -187,22 +187,42 @@ The CLI, the pool and the caller run as one user, and that user is trusted. So:
 
 ## 4. AOT: what changes
 
-ADR 0009 proposes AOT. As amended for #123, blessed runtimes (CPython, QuickJS) are AOT by
-default, from pinned `.aot` files built in CI; any other wasm is AOT only with `--aot`. In a
-blessed run LLVM never sees attacker-chosen wasm and the native code is fixed, but the first
-point below still applies: a script that takes control inside its runtime is contained only by
-the checks compiled into that fixed code. The other points apply in full to `--aot`, and to a
-blessed run once such a check is missing. With AOT:
+ADR 0009 (accepted) as shipped (#144 to #152): blessed runtimes (CPython, QuickJS;
+`unikernel/blessed.json`) run AOT by default, from pinned `.aot` files built in CI and checked
+by digest before every boot (#168); any other wasm is AOT only with `--aot`, compiled by the
+CLI (#163). In a blessed run LLVM never sees attacker-chosen wasm and the native code is fixed,
+but the first point below still applies: a script that takes control inside its runtime is
+contained only by the checks compiled into that fixed code. The other points apply in full to
+`--aot`, and to a blessed run once such a check is missing. With AOT:
 
 - **L1 disappears.** The module runs as native code `wamrc` and LLVM 19 produced. What keeps it
   inside its linear memory is the code they emitted: bounds checks (`--bounds-checks=1`;
   WasmBox has no guard pages), stack checks, indirect-call type checks. A bug that drops one
-  gives the module the guest at EL1.
+  gives the module the guest at EL1. What is tested (`tests/security/aot/test_blessed_suites.py`,
+  #152): blessed CPython and QuickJS keep the interpreted suites' properties (WASI surface,
+  grants and copy-back, output caps and framing, `--memory`, `--cpu-ms`, `--timeout`); a
+  crafted CPython code object that reads a pointer past its constants ends in a trap WAMR
+  names (an indirect call to an empty table slot: the indirect-call check held), and recursion
+  past the native stack, in Python, in C or in QuickJS, traps on the stack check. These are
+  samples of the checks working, not a proof that none is missing: G8 stands.
 - **The trusted base grows** by LLVM's code generation, `wamrc` and their build. `wamrc` also
-  parses hostile wasm on the host, so it runs contained (ADR 0009 decision 6, proposed).
-- **The runtime can't verify how an `.aot` was compiled.** ADR 0009 (proposed) answers with
-  provenance: the CLI compiles with fixed flags (decision 5), and only its output or a pinned
-  blessed `.aot` reaches an AOT guest (decisions 4, 11). The guest checks nothing itself. None of this is built yet.
+  parses hostile wasm on the host, so it runs contained: its own Landlock and seccomp jail,
+  an allowlist of the syscalls a compile makes, no threads, rlimits, killed with the CLI
+  (ADR 0009 decision 6; #162, `tests/security/aot/test_wamrc.py`). A blessed run never runs it.
+- **The runtime can't verify how an `.aot` was compiled.** ADR 0009 answers with provenance,
+  now built:
+  - the CLI compiles with fixed flags from a pinned `wamrc` bundle (decision 5, #161);
+  - only its output, from the per-user cache (0700, entries re-hashed on every read, #163),
+    or a pinned blessed `.aot` reaches an AOT guest;
+  - the test launcher's crafted disks never boot on the aot kernel, which takes only marked
+    disks (decisions 3 and 4, #154 to #156);
+  - the blessed list is protected, read from the CLI's code tree, and each `.aot` is opened
+    without following links and hashed, those bytes packed (decision 11, #165, #168);
+  - `:rw` grants over the cache, the blessed files and the list are refused (G3).
+
+  The guest checks nothing itself beyond the mark, the `.aot` magic and its loader patch's
+  refusals (XIP, no relocations). Execute is granted once per guest, only during the load,
+  then sealed (decision 8, #157): hygiene against WAMR bugs, not against code reuse.
 - **L2 no longer binds the module's own code.** It can rewrite page tables, clear `WXN`, call
   `mprotect`, skip WASI and write the output disk directly, status record included. Each guest
   is used once (ADR 0006), so the guest itself doesn't outlive the run. **What does outlive it**
@@ -217,7 +237,8 @@ blessed run once such a check is missing. With AOT:
   - read the virtual counter and the PMU, and build speculative-execution gadgets on the A72
     (Spectre v2 and BHB, speculative store bypass).
 
-  So L4 matters more: G2 should be closed before blessed runtimes are AOT by default.
+  So L4 matters more: G2 tier 1 (#135, the QEMU jail on Linux hosts) shipped before blessed
+  runtimes became AOT by default; tier 2 is M3's.
 - **Fuel has no meaning:** WAMR meters only the interpreter. `--cpu-ms` and `--timeout`
   remain.
 
@@ -307,8 +328,9 @@ blessed run once such a check is missing. With AOT:
 
 ## 8. What would change this model
 
-- **Blessed runtimes AOT by default** (#123): §4's first point applies to every blessed run,
-  and the rest after a missing check; G2, G3 and G8 weigh more.
+- **A new blessed runtime**, or a new `wamrc`, LLVM or flag: new fixed native code at EL1 for
+  every run of that wasm. It takes Erika's signature (the list is protected), and the issue
+  that adds it should rerun `test_blessed_suites.py`'s adversarial cases against it.
 - **A remote client of the pool**, or disks built by anyone but the user: same-uid trust (§3)
   no longer covers the disk's writer. That needs a MAC on the input disk (ADR 0009,
   Alternatives).

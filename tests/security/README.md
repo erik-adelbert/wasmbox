@@ -82,6 +82,16 @@ a native probe kernel:
   nothing and removing a stale file: an `.aot` other than the pinned one, one with an LSE
   atomic, a wasm other than the pinned one, another bundle, other flags. Where the build ran
   (CI), each `out/blessed/*.aot` has exactly its pinned sha256 and size.
+- `aot/test_blessed_suites.py`: blessed runs through the security suites' themes, and
+  adversarial scripts (#152, ADR 0009 decision 10). Blessed CPython and QuickJS, each run
+  checked to be `aot-blessed`: the environment is what was given, nothing outside the grants
+  exists, sockets are unsupported; a `:ro` write and `..` out of a grant fail, `:rw` writes
+  come back, the rest is untouched; output over the cap is `output-limit` within it, binary
+  output is intact, forged status lines are output; an allocation over `--memory` is the
+  runtime's own error, one within it succeeds, a limit below the initial memory is refused; a
+  busy loop is `cpu-limit` or `timeout`. Adversarial: a crafted CPython code object reading
+  past its constants traps (an indirect call to an empty table slot), a NULL constant is
+  contained, and recursion past the native stack (Python, C, QuickJS) traps; each framed.
 - `aot/test_blessed_run.py`: blessed runtimes run AOT by default (#151, ADR 0009 decisions 1,
   4, 10 and 11), through `wasmbox run` with QuickJS and a work directory of the test's own. The
   blessed wasm runs its pinned `.aot` on the aot kernel, cold, mode `aot-blessed`, compiling
