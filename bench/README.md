@@ -330,7 +330,53 @@ Two costs ADR 0009 left to measure on the Pi, both in `bench/aot.py`:
   also pays the disk read, which isn't measured.
 
 The steps need the blessed `.aot` files (`unikernel/build-blessed.sh`) and CPython's zip
-(`bench/fetch-modules.sh`), which CI's merged artifacts hold on bench runs. Pi results: none yet.
+(`bench/fetch-modules.sh`), which CI's merged artifacts hold on bench runs.
+
+### Results on the Pi
+
+`aot-20261221T044343Z-274320791019.json`: CI run 50721388070 (manual, `cpython=true`). Pi 4
+under KVM, QEMU 8.2.2, `libllvm19` 1:19.1.1-1ubuntu1~24.04.2, governor `ondemand`. 5 runs per
+subject and 20 timed calls per hash; medians. The interpreted and AOT figures match #121's
+within 4%.
+
+**What `--bounds-checks=1` costs alone** (seconds; work as in #121; the range is each round's
+own difference):
+
+| Module | Work, AOT | Work, no bounds checks | Cost | Cost per round | Start cost | `.aot` size |
+|---|---|---|---|---|---|---|
+| `cpu_work` | 0.196 | 0.131 | +0.065 (+50%) | 0.051–0.074 | −0.002 | 67 KB vs 58 KB (+16%) |
+| QuickJS | 0.990 | 0.826 | +0.164 (+20%) | 0.151–0.179 | +0.020 | 2.8 MB vs 2.0 MB (+35%) |
+| CPython | 1.993 | 1.590 | +0.403 (+25%) | 0.296–0.458 | +0.076 | 16.2 MB vs 13.0 MB (+25%) |
+
+- **Bounds checks cost 20–50% of the work loops**, almost nothing at start. With them, AOT
+  still runs these loops 16–21× faster than the interpreter (without: 20–32×).
+- **They also lengthen the compile:** 4.5, 194 and 719 s with them; 3.4, 111 and 486 s without.
+- **This is not a choice.** WasmBox has no guard pages, so without the checks a module's loads
+  and stores would reach the whole guest (ADR 0009 decision 5). The figure is the price of
+  that design, and what guard pages could someday save.
+
+**What hashing costs per run** (ms; the CLI's own functions; page cache warm). sha256 runs at
+100–145 MB/s on the A72, in software:
+
+| | Bytes | Time |
+|---|---|---|
+| `match()`, `cpu_work` (not blessed; the size check stops it at a stat) | 170 KB | 0.02 |
+| the same, read and hashed without the size check | 170 KB | 1.7 |
+| `match()`, QuickJS (blessed: read and sha256) | 1.6 MB | 14.7 |
+| `match()`, CPython (blessed: read and sha256) | 32.5 MB | 287 |
+| `read_aot()`, QuickJS `.aot` | 2.8 MB | 19.4 |
+| `read_aot()`, CPython `.aot` | 16.2 MB | 113 |
+
+- **A blessed CPython run pays about 0.40 s of checks before QEMU starts:** 287 ms on the wasm
+  and 113 ms on the `.aot`. That is a third on top of its 1.16 s AOT start (the bench boots
+  from prepared disks, so its start figure doesn't include them). A blessed QuickJS run pays
+  34 ms, 9% of its start.
+- **The size check is what keeps other modules cheap.** A module whose size matches no blessed
+  runtime costs a stat. Without the check, a 32.5 MB module would pay 288 ms, at about
+  110 MB/s.
+- **The wasm's hash only selects the `.aot`** (decision 11: the wasm isn't packed), while the
+  `.aot`'s hash is what keeps the native code pinned. Whether the first should be cheaper is
+  Erika's call: #173.
 
 ## M2: AOT, the spike (#111)
 

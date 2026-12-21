@@ -253,7 +253,7 @@ bounds, stack and indirect-call checks.
      hashes exactly the bytes it packs into the input disk, with no stat shortcut. The LSE
      check runs at build time. The wasm's digest only selects the `.aot`: the wasm isn't
      packed on the blessed path, so a wasm swapped after hashing just runs interpreted.
-   - **The cost per run** (to measure): every run hashes its wasm to see whether it is blessed
+   - **The cost per run** (measured, #153: about 0.40 s for CPython on the Pi): every run hashes its wasm to see whether it is blessed
      (32.5 MB for CPython; a size check first spares the others), and a blessed run hashes its
      `.aot` (16 MB). The Pi's A72 has no crypto extensions.
    - **The list decides what native code runs at EL1** for a matching wasm. It should become
@@ -309,8 +309,8 @@ default; *deferred* names where it waits.
 | Grants over WasmBox's state (G3, decision 4) | done: #134; the cache joined it (#163, `:rw` refused); the blessed files are in the work directory, already refused |
 | An escaped QEMU reaches files, network, Unix sockets (G2) | tier 1 done: #137 (issue #135), tested on the Pi; tier 2 (uid or namespaces, needs root) deferred to M3 |
 | `--input-disk` in the product CLI (decision 4) | done: #154 (issue #144), only the test launcher takes it; it refuses an AOT-marked disk on the aot kernel (#145), which takes nothing else (#146) |
-| What `--bounds-checks=1` costs alone | deferred: measured with the implementation |
-| Hashing the wasm and the `.aot` on every run (decision 11) | deferred: measured with the implementation |
+| What `--bounds-checks=1` costs alone | done: measured on the Pi (#153, `bench/README.md`): 20–50% of the work loops, almost nothing at start, `.aot` 16–35% larger; required without guard pages |
+| Hashing the wasm and the `.aot` on every run (decision 11) | measured on the Pi (#153): about 0.40 s per blessed CPython run (287 ms wasm, 113 ms `.aot`), 34 ms for QuickJS; a stat for any other module, thanks to the size check. Whether to make the wasm's match cheaper: #173 |
 | `wamrc` reproducing the same bytes across hosts and image builds | partly done (#150): the bundle (`wamrc` and every library it loads) is byte-identical built on CI's arm64 runner and on the development sandbox (arm64), and both compile QuickJS and CPython to the pinned `.aot` bytes. The image id is not reproducible (its layers carry build times), so the list pins the bundle's `SHA256SUMS`, not the image digest. An amd64 build of the image: not tried, the bundle is arm64 only |
 | A script taking control inside a blessed runtime (decision 11) | accepted risk: contained by the `.aot`'s checks; tests in decision 10 |
 | `wamrc`'s containment without root (decision 6) | decided (Erika, 2026-12-20): a jail built as QEMU's, with `wamrc`'s own allowlist, rlimits, and a cgroup where one is delegated; a uid or namespace needs root on the Pi (G2 tier 2, M3) |
@@ -332,8 +332,8 @@ default; *deferred* names where it waits.
 - **Blessed `.aot` files ship with the kernels:** 16 MB for CPython, 2.8 MB for QuickJS. The
   build compiles them once per toolchain change (CPython: 12 min on the Pi; much less on
   CI's arm64 runners, not yet measured).
-- **Every run hashes its wasm, and a blessed run its `.aot`** (decision 11): a cost to measure
-  on the Pi.
+- **Every run hashes its wasm, and a blessed run its `.aot`** (decision 11). On the Pi that is
+  a stat for most modules, and about 0.40 s for a blessed CPython run (#153).
 - **Another kernel to build, test and pin** (product, fuel, aot). The pool keeps a slot set per
   kernel.
 - **WAMR bumps** carry the loader patch forward; a patch that fails to apply fails the build.
