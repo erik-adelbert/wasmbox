@@ -152,6 +152,10 @@ jobs:
         run: PYTHONDONTWRITEBYTECODE=1 tests/security/aot/test_blessed_run.py
       - name: Blessed runs through the security suites, adversarial scripts (TCG, issue 152)
         run: PYTHONDONTWRITEBYTECODE=1 tests/security/aot/test_blessed_suites.py
+      - name: WASM trap corpus, interpreted and --aot (TCG, issue 179)
+        run: PYTHONDONTWRITEBYTECODE=1 tests/security/traps/test_traps.py
+      - name: WASI host-call abuse corpus, interpreted and --aot (TCG, issue 180)
+        run: PYTHONDONTWRITEBYTECODE=1 tests/security/traps/test_hostcalls.py
       - name: Upload the AOT kernels, wamrc and the blessed files
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -267,6 +271,12 @@ jobs:
       - name: Blessed runs through the security suites, adversarial scripts (KVM, issue 152)
         if: ${{ !cancelled() }}
         run: PYTHONDONTWRITEBYTECODE=1 tests/security/aot/test_blessed_suites.py
+      - name: WASM trap corpus, interpreted and --aot (KVM, issue 179)
+        if: ${{ !cancelled() }}
+        run: PYTHONDONTWRITEBYTECODE=1 tests/security/traps/test_traps.py
+      - name: WASI host-call abuse corpus, interpreted and --aot (KVM, issue 180)
+        if: ${{ !cancelled() }}
+        run: PYTHONDONTWRITEBYTECODE=1 tests/security/traps/test_hostcalls.py
       - name: Upload KVM logs
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
