@@ -69,11 +69,10 @@ jobs:
 
   # Real KVM on the Pi. Only for trusted code: pushes to main and same-repo PRs.
   # Switched on by the repository variable KVM_RUNNER=true once the runner exists.
+  # Pushes to main only: the Pi runs no unreviewed branch code (Erika, 2026-12-21). A broken
+  # KVM boot or pi-check shows on main, fixed forward, like unikernel's kvm job.
   kvm-smoke:
-    if: >-
-      vars.KVM_RUNNER == 'true' &&
-      (github.event_name == 'push' ||
-       github.event.pull_request.head.repo.full_name == github.repository)
+    if: vars.KVM_RUNNER == 'true' && github.event_name == 'push'
     runs-on: [self-hosted, linux, arm64, kvm]
     timeout-minutes: 10
     steps:

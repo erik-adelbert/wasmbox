@@ -36,7 +36,7 @@ TCG, `-cpu cortex-a72`:
 - `main` is pushed and Erika's signing key is the trusted signer. The repo is **public**, with the
   `main` ruleset (Terraform), fork-PR approval required, and a fine-grained, repo-scoped token in
   the sandbox (expires in March 2027).
-- The Pi 4B runner `wasmbox-pi` is registered, hardened (`pi-check admin` 22/22 after the #3 fix and a reboot), and green on `kvm-smoke`.
+- The Pi 4B runner `wasmbox-pi` is registered, hardened (`pi-check admin` 22/22 after the #3 fix and a reboot), and green on `kvm-smoke`, which runs on pushes to main only: no PR runs branch code on the Pi (`kvm` in `unikernel` likewise).
 - Merged PRs: #1 Terraform provider pin; #3 Pi IPv6 kept off across boots, no site IPs in CI
   output; #4 local hooks only warn on a stale lock (closes #2); #5 and #6 docs (#6 is the
   first agent PR shown auto-merged through the full pipeline); #7 he/him in protected files, the sign-off
