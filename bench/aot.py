@@ -11,13 +11,24 @@ for large, real modules.
    wasm), with the same argv, environment, grant and guest RAM, each with a start workload (the
    runtime's startup alone) and a work workload; work = median(work) - median(start). After a
    warm-up, runs interleave, in an order rotated each run.
+3. bounds checks (#153): each module also compiled with --bounds-checks=0, the rest of the
+   flags as fixed, runs as a third mode (aot_nobounds) in step 2's rotation: what
+   --bounds-checks=1 costs alone, start and work. Measurement only: WasmBox never runs such
+   code (no guard pages, so it would be unconfined).
+4. hashing (#153): what a blessed run's checks cost on this host, in the CLI's own code
+   (unikernel/host/wbblessed.py): match() on each module (a stat, then, only on a size match,
+   read and sha256), the same module read and hashed with no size check, and read_aot() of
+   each blessed .aot (read, sha256; no shortcut). --hash-runs times each, page cache warm
+   (one untimed pass first).
 
 Modules: cpu_work.wasm (tests.cpio) and QuickJS; CPython too with --cpython
-(bench/fetch-modules.sh). Benchmarks don't run per merge (bench/README.md). Needs
+(bench/fetch-modules.sh). Hashing always covers all three and the blessed .aot files
+(unikernel/build-blessed.sh). Benchmarks don't run per merge (bench/README.md). Needs
 qemu-system-aarch64, KVM (or --allow-tcg, whose numbers aren't to be published: CLAUDE.md), the
 artifact's bench/rusage, and libllvm19 at the version bench/build-wamrc.sh names.
 
-Usage: bench/aot.py [--runs 5] [--compiles 1] [--cpython] [--allow-tcg] [--out FILE]
+Usage: bench/aot.py [--runs 5] [--compiles 1] [--hash-runs 20] [--cpython] [--allow-tcg]
+                   [--out FILE]
 """
 import argparse
 import datetime
@@ -39,6 +50,8 @@ sys.path.insert(0, HERE)
 sys.path.insert(0, os.path.join(ROOT, "unikernel", "host"))
 sys.dont_write_bytecode = True
 import m1  # noqa: E402
+import wbaot  # noqa: E402
+import wbblessed  # noqa: E402
 import wbio  # noqa: E402
 
 WASMBOX = os.path.join(ROOT, "unikernel", "host", "wasmbox")
@@ -46,7 +59,11 @@ WASMBOX_TEST = os.path.join(ROOT, "unikernel", "tests", "wasmbox-test")  # takes
 # The flags ADR 0009 decision 5 fixes.
 WAMRC_FLAGS = ["--target=aarch64v8", "--cpu=cortex-a72", "--bounds-checks=1",
                "--stack-bounds-checks=1", "--disable-simd"]
-# Within CI's 90-minute job: 3 compiles of each module, then 5 runs of 12 subjects and a warm-up.
+# Measurement only (#153): the same, but --bounds-checks=0.
+WAMRC_NOBOUNDS = ["--bounds-checks=0" if f == "--bounds-checks=1" else f for f in WAMRC_FLAGS]
+MODES = ("interp", "aot", "aot_nobounds")
+# Within CI's 90-minute job: each module compiled twice (with and without bounds checks), then
+# a warm-up and 5 runs of 18 subjects; about 40 minutes with CPython on the Pi.
 RUN_TIMEOUT_S = 600
 COMPILE_TIMEOUT_S = 900
 PY_ENV = ["PYTHONHOME=/", "PYTHONDONTWRITEBYTECODE=1"]
@@ -64,13 +81,28 @@ METHOD = {
            "Interpreted: the product kernel, the module given as wasm (CPython with its "
            "standard library as a read-only --dir grant at /lib). AOT: the aot kernel, the .aot "
            "from the compile step on an input disk built before the run (the same argv, "
-           "environment and grant), given with --input-disk. Both modes get the guest RAM the "
+           "environment and grant), given with --input-disk. All modes get the guest RAM the "
            "CLI sizes for the interpreted run (--guest-ram). A warm-up runs each start workload "
            "once in each mode, unrecorded. work = median(work) - median(start).",
     "modules": "cpu_work and QuickJS; CPython only with --cpython (params.cpython).",
+    "bounds": "aot_nobounds: the module compiled once more, with %s, run as a third mode in "
+              "the same rotation, guest RAM and input disks as aot. bounds_cost_s = aot work_s "
+              "- aot_nobounds work_s (and start_s the same). Measurement only." %
+              " ".join(WAMRC_NOBOUNDS),
+    "hash": "The CLI's own functions, in this process, time.perf_counter around each call, "
+            "params.hash_runs timed calls after one untimed (page cache warm: what a run "
+            "after the first pays). match: wbblessed.match(module), a stat then, on a size "
+            "match only, wbaot.read_module and sha256. no_size_check: wbaot.read_module and "
+            "sha256 of the same module, what match would cost without its size check. "
+            "read_aot: wbblessed.read_aot of each blessed .aot (out/blessed), read and "
+            "sha256. Medians in ms, and MB/s (10^6 bytes) for the read-and-hash ones. QuickJS "
+            "and CPython are blessed, so match reads and hashes them too: their match_ms equals "
+            "no_size_check_ms by construction. What the size check saves is the hash of any "
+            "module that isn't blessed: cpu_work's match_ms (a stat) against its "
+            "no_size_check_ms, and, for a large module, cpython's no_size_check_ms.",
     "check": "QuickJS and CPython: the last output line is exactly the one this script computes "
              "for the same arithmetic. cpu_work: its checksum line. Every workload: every run, "
-             "in both modes, prints the same last line.",
+             "in every mode, prints the same last line.",
 }
 
 
@@ -86,11 +118,11 @@ def children_cpu():
     return r.ru_utime + r.ru_stime
 
 
-def compile_once(wamrc, wasm, out):
+def compile_once(wamrc, wasm, out, flags=WAMRC_FLAGS):
     with tempfile.TemporaryDirectory() as cwd, tempfile.NamedTemporaryFile() as rss:
         cpu0, t0 = children_cpu(), time.monotonic()
         try:
-            p = subprocess.run([m1.RUSAGE, rss.name, wamrc, *WAMRC_FLAGS, "-o", out, wasm],
+            p = subprocess.run([m1.RUSAGE, rss.name, wamrc, *flags, "-o", out, wasm],
                                cwd=cwd, capture_output=True, timeout=COMPILE_TIMEOUT_S)
         except subprocess.TimeoutExpired:
             m1.die("wamrc %s: over %d s" % (os.path.basename(wasm), COMPILE_TIMEOUT_S))
@@ -126,6 +158,47 @@ def run_once(cmd):
             "last_line": lines[-1].strip()}
 
 
+def timed(fn, n):
+    """The median ms of n calls of fn, after one untimed call; fn's last result."""
+    r = fn()
+    ts = []
+    for _ in range(n):
+        t0 = time.perf_counter()
+        r = fn()
+        ts.append((time.perf_counter() - t0) * 1000)
+    return round(statistics.median(ts), 3), r
+
+
+def hash_costs(mods, out, n):
+    """Step 4: what the blessed checks cost on this host, for each module and blessed .aot."""
+    blessed = wbblessed.load()
+    res = {"modules": {}, "aot": {}}
+    for name, wasm in mods.items():
+        size = os.path.getsize(wasm)
+        ms_match, r = timed(lambda: wbblessed.match(wasm, blessed), n)
+        if (r["name"] if r else None) != (name if name != "cpu_work" else None):
+            m1.die("hash: %s matched %s on the blessed list, expected %s" % (
+                name, r and r["name"], name if name != "cpu_work" else "nothing"))
+        ms_full, _ = timed(lambda: wbblessed.sha256(wbaot.read_module(wasm)), n)
+        res["modules"][name] = {
+            "bytes": size, "blessed": r["name"] if r else None,
+            "match_ms": ms_match, "no_size_check_ms": ms_full,
+            "no_size_check_mb_s": round(size / 1e6 / (ms_full / 1000), 1) if ms_full else None}
+        print("bench: hash %-8s %d bytes, match %.3f ms, no size check %.3f ms" % (
+            name, size, ms_match, ms_full), file=sys.stderr)
+    for r in blessed["runtimes"]:
+        path = wbblessed.aot_file(os.path.dirname(out), r)
+        try:
+            ms, _ = timed(lambda: wbblessed.read_aot(path, r), n)
+        except wbblessed.BlessedError as e:
+            m1.die("hash: %s" % m1.public(str(e)))
+        res["aot"][r["name"]] = {"bytes": r["aot_size"], "read_aot_ms": ms,
+                                 "mb_s": round(r["aot_size"] / 1e6 / (ms / 1000), 1)}
+        print("bench: hash %s.aot %d bytes, read_aot %.3f ms" % (r["name"], r["aot_size"], ms),
+              file=sys.stderr)
+    return res
+
+
 def mem_bytes(s):
     return int(s[:-1]) << {"K": 10, "M": 20, "G": 30}[s[-1]]
 
@@ -136,14 +209,16 @@ def main():
     ap.add_argument("--compiles", type=int, default=1,
                     help="wamrc runs per module (2 or more also checks it's deterministic)")
     ap.add_argument("--cpython", action="store_true",
-                    help="also compile and run CPython (about an hour more on the Pi)")
+                    help="also compile and run CPython (about 30 minutes more on the Pi)")
     ap.add_argument("--js-n", type=int, default=2_000_000, help="the JS work loop's length")
     ap.add_argument("--py-n", type=int, default=1_000_000, help="the Python work loop's length")
+    ap.add_argument("--hash-runs", type=int, default=20,
+                    help="timed calls of each hashing measurement")
     ap.add_argument("--allow-tcg", action="store_true")
     ap.add_argument("--out")
     a = ap.parse_args()
-    if a.compiles < 1 or a.runs < 1:
-        m1.die("--compiles and --runs must be at least 1")
+    if a.compiles < 1 or a.runs < 1 or a.hash_runs < 1:
+        m1.die("--compiles, --runs and --hash-runs must be at least 1")
     work = os.environ.get("WASMBOX_WORK") or os.path.join(
         os.environ.get("XDG_CACHE_HOME") or os.path.expanduser("~/.cache"), "wasmbox", "unikernel")
     out = os.path.join(work, "out")
@@ -162,10 +237,14 @@ def main():
     qjs = os.path.join(mods_dir, "qjs-wasi.wasm")
     py_zip = os.path.join(mods_dir, "python-3.15.3-wasi_sdk-33.zip")
     m1.RUSAGE = os.path.join(out, "bench", "rusage")
-    for f in (product, aot_kernel, wamrc, qjs, tests_cpio, m1.RUSAGE) + ((py_zip,) if a.cpython else ()):
+    try:
+        blessed_aots = [wbblessed.aot_file(work, r) for r in wbblessed.load()["runtimes"]]
+    except wbblessed.BlessedError as e:
+        m1.die("the blessed list: %s" % m1.public(str(e)))
+    for f in [product, aot_kernel, wamrc, qjs, tests_cpio, m1.RUSAGE, py_zip] + blessed_aots:
         if not os.path.isfile(f):
             m1.die("missing %s (the CI artifact; or unikernel/build.sh, bench/build-iwasm.sh, "
-                   "bench/build-wamrc.sh, bench/fetch-modules.sh, "
+                   "bench/build-wamrc.sh, bench/fetch-modules.sh, unikernel/build-blessed.sh, "
                    "design/research/aot-spike/build-bench.sh)" % m1.public(f))
     for f in (wamrc, m1.RUSAGE):
         os.chmod(f, 0o755)  # artifacts drop the mode
@@ -184,9 +263,9 @@ def main():
             cpu = os.path.join(tmp, "cpu_work.wasm")
             with open(cpu, "wb") as f:
                 f.write(files["cpu_work.wasm"])
-            if a.cpython:
-                with zipfile.ZipFile(py_zip) as z:
-                    z.extractall(os.path.join(tmp, "py"))
+            with zipfile.ZipFile(py_zip) as z:  # hashing always needs python.wasm
+                z.extractall(os.path.join(tmp, "py"),
+                             None if a.cpython else ["python.wasm"])
         except (OSError, KeyError, ValueError, zipfile.BadZipFile) as e:
             m1.die("the modules: %s" % m1.public(str(e)))
         py = os.path.join(tmp, "py", "python.wasm")
@@ -194,6 +273,10 @@ def main():
         mods = {"cpu_work": cpu, "quickjs": qjs}
         if a.cpython:
             mods["cpython"] = py
+
+        # 4. hashing, first: it needs only the files, and fails fast
+        hash_res = hash_costs({"cpu_work": cpu, "quickjs": qjs, "cpython": py}, out,
+                              a.hash_runs)
 
         # 1. compile
         compile_res, aots = {}, {}
@@ -204,6 +287,9 @@ def main():
                 samples.append(compile_once(wamrc, wasm, o))
                 digests.add(m1.sha256(o))
             aots[name] = o
+            o_nb = os.path.join(tmp, "%s-nobounds.aot" % name)
+            nb = compile_once(wamrc, wasm, o_nb, WAMRC_NOBOUNDS)
+            aots[name + "/nobounds"] = o_nb
             compile_res[name] = {
                 "wasm_bytes": os.path.getsize(wasm), "wasm_sha256": m1.sha256(wasm),
                 "aot_bytes": os.path.getsize(o), "aot_sha256": sorted(digests),
@@ -212,7 +298,9 @@ def main():
                 "samples": samples,
                 "wall_s_median": statistics.median(s["wall_s"] for s in samples),
                 "cpu_s_median": statistics.median(s["cpu_s"] for s in samples),
-                "peak_rss_kib_max": max(s["peak_rss_kib"] for s in samples)}
+                "peak_rss_kib_max": max(s["peak_rss_kib"] for s in samples),
+                "nobounds": dict(nb, aot_bytes=os.path.getsize(o_nb),
+                                 aot_sha256=m1.sha256(o_nb))}
             print("bench: wamrc %-8s %.1f s, peak %d MiB, %d -> %d bytes" % (
                 name, compile_res[name]["wall_s_median"],
                 compile_res[name]["peak_rss_kib_max"] // 1024, os.path.getsize(wasm),
@@ -241,17 +329,19 @@ def main():
                 c += ["--kernel", product] + (["--dir", grant + ":/lib:ro"] if grant else [])
             else:
                 c += ["--kernel", aot_kernel, "--input-disk",
-                      os.path.join(tmp, "in-%s-%s.img" % (name, wl))]
+                      os.path.join(tmp, "in-%s-%s-%s.img" % (name, wl, mode))]
             return c + [mods[name]] + args
 
         try:
             for (name, wl), (args, env, grant, _, mem) in loads.items():
-                tree = wbio.build_tree([(grant, "/lib", False)], 64 << 20) if grant else None
-                # argv[0] as the CLI gives it for the wasm: the module file's name
-                wbio.build_input(os.path.join(tmp, "in-%s-%s.img" % (name, wl)), aots[name],
-                                 [os.path.basename(mods[name])] + args, env=env, tree=tree,
-                                 params=wbio.pack_params("0", mem_bytes(mem), 1 << 20, 0,
-                                                         aot=True))
+                for mode, aot in (("aot", aots[name]), ("aot_nobounds",
+                                                        aots[name + "/nobounds"])):
+                    tree = wbio.build_tree([(grant, "/lib", False)], 64 << 20) if grant else None
+                    # argv[0] as the CLI gives it for the wasm: the module file's name
+                    wbio.build_input(os.path.join(tmp, "in-%s-%s-%s.img" % (name, wl, mode)),
+                                     aot, [os.path.basename(mods[name])] + args, env=env,
+                                     tree=tree, params=wbio.pack_params(
+                                         "0", mem_bytes(mem), 1 << 20, 0, aot=True))
         except (OSError, ValueError) as e:
             m1.die("the AOT input disks: %s" % m1.public(str(e)))
         # Warm-up, and the guest RAM the CLI sizes for each interpreted module.
@@ -259,20 +349,21 @@ def main():
         for name in mods:
             ram[name] = run_once(cmd(name, "start", "interp"))["guest_ram_mib"]
             run_once(cmd(name, "start", "aot", ram[name]))
-        keys = [(n, wl, m) for n in mods for wl in ("start", "work") for m in ("interp", "aot")]
+            run_once(cmd(name, "start", "aot_nobounds", ram[name]))
+        keys = [(n, wl, m) for n in mods for wl in ("start", "work") for m in MODES]
         samples = {k: [] for k in keys}
         for i in range(a.runs):
             k0 = i % len(keys)
             for k in keys[k0:] + keys[:k0]:
                 samples[k].append(run_once(cmd(*k, ram=ram[k[0]])))
         for (name, wl), (_, _, _, want, _) in loads.items():
-            seen = {s["last_line"] for m in ("interp", "aot") for s in samples[(name, wl, m)]}
+            seen = {s["last_line"] for m in MODES for s in samples[(name, wl, m)]}
             if len(seen) != 1 or (want and seen != {want}) or \
                     (not want and "checksum" not in next(iter(seen))):
                 m1.die("%s %s: outputs %r, expected %r" % (name, wl, sorted(seen), want))
         runs = {}
         for name in mods:
-            for mode in ("interp", "aot"):
+            for mode in MODES:
                 st = [s["seconds"] for s in samples[(name, "start", mode)]]
                 wk = [s["seconds"] for s in samples[(name, "work", mode)]]
                 runs["%s_%s" % (name, mode)] = {
@@ -282,9 +373,23 @@ def main():
                     "work_s": round(statistics.median(wk) - statistics.median(st), 3),
                     "samples": {wl: samples[(name, wl, mode)] for wl in ("start", "work")}}
             r_i, r_a = runs["%s_interp" % name], runs["%s_aot" % name]
-            print("bench: %-8s start %.3f -> %.3f s, work %.3f -> %.3f s" % (
-                name, r_i["start_s_median"], r_a["start_s_median"], r_i["work_s"],
-                r_a["work_s"]), file=sys.stderr)
+            r_n = runs["%s_aot_nobounds" % name]
+            # Each round ran all subjects once: its own aot - aot_nobounds work cost, for spread.
+            per_round = [round((samples[(name, "work", "aot")][i]["seconds"] -
+                                samples[(name, "start", "aot")][i]["seconds"]) -
+                               (samples[(name, "work", "aot_nobounds")][i]["seconds"] -
+                                samples[(name, "start", "aot_nobounds")][i]["seconds"]), 3)
+                         for i in range(a.runs)]
+            runs["%s_bounds_cost" % name] = {
+                "start_s": round(r_a["start_s_median"] - r_n["start_s_median"], 3),
+                "work_s": round(r_a["work_s"] - r_n["work_s"], 3),
+                "work_s_rounds": per_round,
+                "work_ratio": round(r_a["work_s"] / r_n["work_s"], 3) if r_n["work_s"] > 0
+                else None}
+            print("bench: %-8s start %.3f -> %.3f s, work %.3f -> %.3f s; no bounds checks: "
+                  "start %.3f s, work %.3f s" % (
+                      name, r_i["start_s_median"], r_a["start_s_median"], r_i["work_s"],
+                      r_a["work_s"], r_n["start_s_median"], r_n["work_s"]), file=sys.stderr)
         accels = {s["accel"] for v in samples.values() for s in v}
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
@@ -321,12 +426,14 @@ def main():
         "cpufreq_before": cpufreq_before,
         "cpufreq_after": m1.cpufreq(),
         "rusage_floor_kib": floor,
-        "params": {"runs": a.runs, "compiles": a.compiles, "cpython": a.cpython,
+        "params": {"runs": a.runs, "compiles": a.compiles, "hash_runs": a.hash_runs,
+                   "cpython": a.cpython,
                    "js_n": a.js_n, "py_n": a.py_n if a.cpython else None},
         "method": METHOD,
         "workloads": workloads,
         "compile": compile_res,
         "runs": runs,
+        "hash": hash_res,
     })
     path = a.out or os.path.join(
         ROOT, "bench", "results", f"aot-{now:%Y%m%dT%H%M%SZ}-{(commit or 'nocommit')[:12]}.json")

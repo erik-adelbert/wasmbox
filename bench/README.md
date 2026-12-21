@@ -305,6 +305,33 @@ CI runs it in the `aot` job (manual and weekly runs, after `bench`) and uploads 
 `aot-bench` artifact. The weekly run leaves CPython out; a manual run includes it when its
 `cpython` box is ticked (`gh workflow run unikernel.yml -f cpython=true`).
 
+## AOT: what bounds checks and the blessed hashing cost (#153)
+
+Two costs ADR 0009 left to measure on the Pi, both in `bench/aot.py`:
+- **`--bounds-checks=1` alone.** Each module is also compiled with `--bounds-checks=0`, the rest of
+  the flags as fixed, and runs as a third mode, `aot_nobounds`, in the same rotation, guest RAM
+  and input disks as `aot`. `runs.NAME_bounds_cost` holds `aot` minus `aot_nobounds` (start
+  and work), the work ratio, and each round's own work difference (`work_s_rounds`: the spread,
+  since the medians are a point estimate); `compile.NAME.nobounds` holds that compile and the
+  `.aot`'s size. Measurement only: with no guard pages, WasmBox never runs such code.
+- **Hashing per blessed run.** The CLI's own functions, timed in-process, page cache warm, after
+  one untimed call (`--hash-runs`, default 20):
+  - `wbblessed.match()` on each module, a stat and, only on a size match, a read and a sha256;
+  - the same read and sha256 without the size check;
+  - `wbblessed.read_aot()` on each blessed `.aot`, read and hashed every run, no shortcut.
+
+  This covers cpu_work, QuickJS and CPython's 32.5 MB `python.wasm` (always, even without
+  `--cpython`) and the 2.8 MB and 16.2 MB `.aot` files. The A72 has no crypto extensions, so
+  sha256 runs in software there. Results land in `hash`. QuickJS and CPython are blessed, so
+  `match` hashes them as well: their two figures are the same by construction. What the size
+  check saves is the hash of a module that isn't blessed: for a small one, cpu_work's
+  `match_ms` (a stat) against its `no_size_check_ms`; for a large one, CPython's
+  `no_size_check_ms`. Both are measured with the page cache warm. A first run after a reboot
+  also pays the disk read, which isn't measured.
+
+The steps need the blessed `.aot` files (`unikernel/build-blessed.sh`) and CPython's zip
+(`bench/fetch-modules.sh`), which CI's merged artifacts hold on bench runs. Pi results: none yet.
+
 ## M2: AOT, the spike (#111)
 
 CI run 50445322945 (#114's, the Pi under KVM, 5 runs interleaved with the other subjects):
