@@ -3,14 +3,18 @@
 
 For each limit, a module that crosses it, run through `wasmbox run` cold, interpreted and
 `--aot`, --runs times each, in an order rotated each round:
-- --timeout T: a module that spins forever. Overshoot: the run's `seconds` (the CLI's start to
-  its result) minus T. The CLI checks its deadline in the loop that reads QEMU's console.
+- --timeout T: a module that spins forever. Overshoot: the run's `seconds` minus T. Both count
+  from the CLI's spawn of QEMU (the deadline's base); `seconds` ends when QEMU is killed and
+  reaped, so the overshoot is the time past the deadline plus the kill.
 - --cpu-ms N: the same module. Overshoot: `qemu_cpu_ms` (QEMU's user and system CPU, boot
-  included) minus N, and the run's seconds. The CLI polls QEMU's CPU time every 20 ms.
+  included) minus N, and the run's seconds. The CLI polls QEMU's CPU time every 20 ms, read
+  from /proc in 10 ms ticks, so up to about 30 ms is the poll. RLIMIT_CPU, the backstop, is
+  well above N; the bench stops if QEMU's CPU time reaches it.
 - --max-output N: a module that writes 4 KiB to stdout forever. The guest enforces the cap at
-  the write that crosses it. Recorded: the bytes the caller gets (at most N), the status, and
-  the run's seconds against a module that writes N - 4 KiB and exits (the difference is the
-  cost of stopping).
+  the write that crosses it. Recorded: the status, which says the guest stopped it; the bytes
+  the caller gets (the host also trims to N, so this is not the guest's evidence); and the
+  run's seconds against a module that writes N - 4 KiB and exits. Their difference is the cost
+  of stopping, within the noise of whole cold runs (a few ms).
 - --memory M: a module that grows memory one page at a time until memory.grow returns -1, then
   exits with the pages it reached. memory.grow fails synchronously: the check is that the
   module never holds more than M, so no latency applies.
@@ -47,6 +51,7 @@ TIMEOUT_S = 2
 CPU_MS = 1500
 MAX_OUTPUT = 64 << 10
 MEMORY_MIB = 4
+BACKSTOP_S = -(-CPU_MS // 1000) + 1  # the CLI's RLIMIT_CPU for --cpu-ms (wbcli.spawn)
 METHOD = {
     "runs": "Each subject --runs times, cold (wasmbox run, no pool), interpreted (--interp) and "
             "compiled (--aot, compiled once into a cache of this run's own before the first "
@@ -54,11 +59,14 @@ METHOD = {
     "timeout": "A module spinning forever (loop br 0) under --timeout %d. overshoot_s = the "
                "JSON's seconds - %d." % (TIMEOUT_S, TIMEOUT_S),
     "cpu": "The same module under --cpu-ms %d. overshoot_ms = qemu_cpu_ms - %d (boot included "
-           "in both). seconds as well." % (CPU_MS, CPU_MS),
+           "in both). seconds as well. The CLI polls every 20 ms, /proc counts in 10 ms "
+           "ticks; RLIMIT_CPU (%d s) never fired." % (CPU_MS, CPU_MS, BACKSTOP_S),
     "output": "A module writing 4 KiB to stdout forever, under --max-output %d: the bytes "
               "received and the status. Against a module that writes %d bytes, one 4 KiB "
               "chunk under the cap (which counts the output disk's framing too), and exits: "
-              "stop_cost_s = median(flood seconds) - median(exact seconds)." %
+              "stop_cost_s = median(flood seconds) - median(exact seconds): whole cold runs, "
+              "so a few ms of it are noise. The status is the evidence that the guest stopped "
+              "the module; the host trims stdout to the cap as well." %
               (MAX_OUTPUT, MAX_OUTPUT - 4096),
     "memory": "A module growing memory one page at a time until memory.grow returns -1, under "
               "--memory %dM: the pages reached (its exit code). It must be exactly %d." %
@@ -193,6 +201,10 @@ def main():
                 if r["status"] != SUBJECTS[s][2]:
                     m1.die("%s %s: status %s, expected %s (%s)" % (s, m, r["status"],
                                                                    SUBJECTS[s][2], r))
+                if s == "cpu" and (r["qemu_cpu_ms"] is None or
+                                   r["qemu_cpu_ms"] >= BACKSTOP_S * 1000):
+                    m1.die("cpu %s: QEMU's CPU time %s: the backstop, not the poll" %
+                           (m, r["qemu_cpu_ms"]))
                 samples[(s, m)].append(r)
         disk_io = m1.disk_delta(disk0, m1.diskstats())
     finally:

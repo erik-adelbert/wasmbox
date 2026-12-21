@@ -406,9 +406,9 @@ own difference):
 - **`--memory 4M`:** a module growing memory one page at a time until `memory.grow` returns
   -1. It must reach exactly 64 pages: the limit is synchronous.
 
-The bench stops if a limit doesn't hold. It records `disk_io` and `filesystems` like the AOT
-bench. It runs in CI's `aot` job on manual and weekly runs, and uploads `m3-limits.json`. Pi
-results: none yet.
+The bench stops if a limit doesn't hold, or if `--cpu-ms`'s RLIMIT_CPU backstop is what stopped
+QEMU. It records `disk_io` and `filesystems` like the AOT bench. Run it on the Pi by hand (CI
+wiring would be a `harness` PR); results: none yet.
 
 ## M2: AOT, the spike (#111)
 
