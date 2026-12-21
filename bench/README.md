@@ -393,6 +393,23 @@ own difference):
   `.aot`'s hash is what keeps the native code pinned. Erika kept both hashes on every run
   (2026-12-21, #173). A per-user match cache is the fix if M3 shows start latency matters.
 
+## M3: how long a module runs past its limits (#181)
+
+`bench/m3_limits.py` crosses each limit with a generated module, cold, interpreted and `--aot`,
+20 runs each in a rotated order:
+- **`--timeout 2`:** a module spinning forever. The overshoot is the run's `seconds` minus 2.
+- **`--cpu-ms 1500`:** the same module. The overshoot is QEMU's CPU time minus 1500 ms; the CLI
+  polls it every 20 ms.
+- **`--max-output 64K`:** a module writing 4 KiB forever. Recorded: the bytes received (the cap
+  counts the output disk's framing, so 65,408 bytes of stdout fit), and the stop cost against
+  a module that writes one chunk under the cap and exits.
+- **`--memory 4M`:** a module growing memory one page at a time until `memory.grow` returns
+  -1. It must reach exactly 64 pages: the limit is synchronous.
+
+The bench stops if a limit doesn't hold, or if `--cpu-ms`'s RLIMIT_CPU backstop is what stopped
+QEMU. It records `disk_io` and `filesystems` like the AOT bench. Run it on the Pi by hand (CI
+wiring would be a `harness` PR); results: none yet.
+
 ## M2: AOT, the spike (#111)
 
 CI run 50445322945 (#114's, the Pi under KVM, 5 runs interleaved with the other subjects):
