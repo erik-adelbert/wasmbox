@@ -13,15 +13,11 @@ and any .aot the list doesn't name: a refusal leaves no file, never an older one
 Usage: python3 unikernel/host/wbblessed.py build [--only NAME] [--modules DIR]
   --modules DIR  where downloads are kept and reused (default <work>/out/blessed/src)
 """
-import argparse
 import hashlib
-import io
 import json
 import os
-import subprocess
+import stat
 import sys
-import tempfile
-import zipfile
 
 HERE = os.path.dirname(os.path.realpath(__file__))
 sys.path.insert(0, HERE)
@@ -87,8 +83,58 @@ def sha256(data):
     return hashlib.sha256(data).hexdigest()
 
 
+def match(path, blessed=None):
+    """The runtime whose wasm the file at path is, byte for byte, or None (#151). Size first, a
+    stat, so most modules are never read; then the bytes read once (wbaot.read_module: no
+    symlink, a regular file) and their sha256. The digest only selects the .aot: the wasm itself
+    isn't packed on the blessed path."""
+    blessed = blessed or load()
+    try:
+        size = os.stat(path).st_size
+    except OSError:
+        return None
+    candidates = [r for r in blessed["runtimes"] if r["wasm_size"] == size]
+    if not candidates:
+        return None
+    try:
+        data = wbaot.read_module(path)
+    except (wbaot.CompileError, OSError):
+        return None  # not readable as a module: not blessed (the run then says why)
+    digest = sha256(data)
+    for r in candidates:
+        if len(data) == r["wasm_size"] and digest == r["wasm_sha256"]:
+            return r
+    return None
+
+
+def aot_file(work, r):
+    return os.path.join(work, "out", "blessed", r["name"] + ".aot")
+
+
+def read_aot(path, r):
+    """The blessed .aot's bytes, checked before every boot (decision 11): opened with O_NOFOLLOW,
+    a regular file, read once, exactly the pinned sha256 and size; no stat shortcut. The caller
+    packs these bytes. Raises BlessedError, which refuses the run."""
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC | os.O_NONBLOCK)
+    except OSError as e:
+        raise BlessedError("the blessed %s.aot: %s" % (r["name"], e))
+    with os.fdopen(fd, "rb") as f:
+        if not stat.S_ISREG(os.fstat(f.fileno()).st_mode):
+            raise BlessedError("the blessed %s.aot is not a regular file" % r["name"])
+        data = f.read(r["aot_size"] + 1)
+    got = sha256(data)
+    if len(data) != r["aot_size"] or got != r["aot_sha256"]:
+        raise BlessedError("the blessed %s.aot is not the pinned one (sha256 %s, %d bytes; "
+                           "pinned %s, %d): refused" % (r["name"], got, len(data),
+                                                        r["aot_sha256"], r["aot_size"]))
+    return data
+
+
 def fetch(r, cache):
     """The runtime's download, from cache if its sha256 matches, else by curl (pinned)."""
+    import subprocess
+    import tempfile
     name = os.path.basename(r["url"])
     path = os.path.join(cache, name)
     if os.path.isfile(path):
@@ -117,6 +163,8 @@ def fetch(r, cache):
 
 def wasm_of(r, download):
     """The runtime's wasm: the download itself, or its zip member; checked against the pin."""
+    import io
+    import zipfile
     data = download
     if r.get("member"):
         with zipfile.ZipFile(io.BytesIO(download)) as z:
@@ -143,6 +191,7 @@ def build(work, only=None, modules=None, log=sys.stdout, blessed=None, out=None,
           compile_kw=None, fetcher=None):
     """blessed (a loaded list), out, compile_kw (wbaot.compile's, e.g. a stand-in wamrc) and
     fetcher (r, modules -> bytes): for tests."""
+    import tempfile
     blessed = blessed or load()
     bundle = wbaot.bundle_dir(work)
     out = out or os.path.join(work, "out", "blessed")
@@ -200,6 +249,9 @@ def build(work, only=None, modules=None, log=sys.stdout, blessed=None, out=None,
 
 
 def main():
+    import argparse
+    import subprocess
+    import zipfile
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     sub = ap.add_subparsers(dest="cmd", required=True)
     b = sub.add_parser("build")

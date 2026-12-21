@@ -141,6 +141,15 @@ jail, and writes `out/blessed/NAME.aot` only if it has exactly the pinned sha256
 atomic; anything else fails the build and removes a stale file. CI builds them on every run
 (QuickJS and CPython: under two minutes on an arm64 runner).
 
+`wasmbox run` uses them by default (#151): a wasm whose size, then sha256, is a listed
+runtime's boots `out/blessed/NAME.aot` on the aot kernel, cold, and reports mode `aot-blessed`.
+The `.aot` is opened with `O_NOFOLLOW`, must be a regular file, and is read and hashed before
+every boot; those bytes are what is packed, and any others refuse the run. Not built, the run
+is interpreted, its JSON's `blessed_note` saying why. `--interp`, `--fuel` and `--kernel` run
+as asked. The CLI runs from its checkout, with no install step, so it reads the list from its
+own code tree, which no `:rw` grant may reach, as no grant may reach the work directory holding
+the `.aot` files.
+
 ## `run.sh` exit status
 
 - **No module given:** 0 only if the guest prints `hello from wasm` and the module exits 0.

@@ -262,8 +262,9 @@ blessed run once such a check is missing. With AOT:
   CLI's bytecode cache if `PYTHONPYCACHEPREFIX` moves it; one that is or holds the kernel's or
   initrd's directory; and any grant reaching the pool's directory (with `--pool`). Compared by
   device and inode of real paths, and a kernel, initrd or socket given through a symlink counts
-  as given and as resolved. Left:
-  - the AOT cache and blessed `.aot` files join the list when they exist (ADR 0009 decision 4);
+  as given and as resolved. The AOT cache is on the list (#163: `:rw` only; a read-only grant
+  can't change what boots), and the blessed `.aot` files and their list are covered by the work
+  directory and the code tree (#151). Left:
   - a pool the run doesn't name, and a cold run's temporary directory (a random name), aren't
     known to the check;
   - code outside WasmBox that later runs execute (`python3`, QEMU and Docker on `PATH`, the
