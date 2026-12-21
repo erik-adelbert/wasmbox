@@ -275,8 +275,10 @@ def main():
             mods["cpython"] = py
 
         # 4. hashing, first: it needs only the files, and fails fast
+        disk = {"before_hash": m1.diskstats()}
         hash_res = hash_costs({"cpu_work": cpu, "quickjs": qjs, "cpython": py}, out,
                               a.hash_runs)
+        disk["before_compile"] = m1.diskstats()
 
         # 1. compile
         compile_res, aots = {}, {}
@@ -332,6 +334,7 @@ def main():
                       os.path.join(tmp, "in-%s-%s-%s.img" % (name, wl, mode))]
             return c + [mods[name]] + args
 
+        disk["before_disks"] = m1.diskstats()
         try:
             for (name, wl), (args, env, grant, _, mem) in loads.items():
                 for mode, aot in (("aot", aots[name]), ("aot_nobounds",
@@ -345,6 +348,7 @@ def main():
         except (OSError, ValueError) as e:
             m1.die("the AOT input disks: %s" % m1.public(str(e)))
         # Warm-up, and the guest RAM the CLI sizes for each interpreted module.
+        disk["before_warmup"] = m1.diskstats()
         ram = {}
         for name in mods:
             ram[name] = run_once(cmd(name, "start", "interp"))["guest_ram_mib"]
@@ -352,10 +356,12 @@ def main():
             run_once(cmd(name, "start", "aot_nobounds", ram[name]))
         keys = [(n, wl, m) for n in mods for wl in ("start", "work") for m in MODES]
         samples = {k: [] for k in keys}
+        disk["before_runs"] = m1.diskstats()
         for i in range(a.runs):
             k0 = i % len(keys)
             for k in keys[k0:] + keys[:k0]:
                 samples[k].append(run_once(cmd(*k, ram=ram[k[0]])))
+        disk["after_runs"] = m1.diskstats()
         for (name, wl), (_, _, _, want, _) in loads.items():
             seen = {s["last_line"] for m in MODES for s in samples[(name, wl, m)]}
             if len(seen) != 1 or (want and seen != {want}) or \
@@ -434,6 +440,15 @@ def main():
         "compile": compile_res,
         "runs": runs,
         "hash": hash_res,
+        # Did a disk (the Pi's SD card) take part? Each phase's I/O; {} is none at all.
+        "disk_io": {
+            "hash": m1.disk_delta(disk["before_hash"], disk["before_compile"]),
+            "compile": m1.disk_delta(disk["before_compile"], disk["before_disks"]),
+            "input_disks": m1.disk_delta(disk["before_disks"], disk["before_warmup"]),
+            "warmup": m1.disk_delta(disk["before_warmup"], disk["before_runs"]),
+            "runs": m1.disk_delta(disk["before_runs"], disk["after_runs"]),
+        },
+        "filesystems": {"tmp": m1.fs_of(tempfile.gettempdir()), "work": m1.fs_of(work)},
     })
     path = a.out or os.path.join(
         ROOT, "bench", "results", f"aot-{now:%Y%m%dT%H%M%SZ}-{(commit or 'nocommit')[:12]}.json")

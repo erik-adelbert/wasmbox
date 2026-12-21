@@ -211,6 +211,53 @@ def cpufreq():
              ("max_khz", "scaling_max_freq"))}
 
 
+def diskstats():
+    """The whole disks' I/O counters from /proc/diskstats (#153: does the SD card reach the
+    timings?): {name: (reads, sectors read, writes, sectors written)}, 512-byte sectors. Loop,
+    RAM and zram devices and partitions are left out. {} where there is no /proc/diskstats."""
+    res = {}
+    for line in (read("/proc/diskstats") or "").splitlines():
+        f = line.split()
+        if len(f) < 10 or f[2].startswith(("loop", "ram", "zram")) or \
+                not os.path.isdir(os.path.join("/sys/block", f[2])):
+            continue
+        res[f[2]] = (int(f[3]), int(f[5]), int(f[7]), int(f[9]))
+    return res
+
+
+def disk_delta(before, after):
+    """What each disk did between two diskstats(): reads, KiB read, writes, KiB written. Disks
+    that did nothing are left out, so {} means no disk I/O at all."""
+    res = {}
+    for name, b in before.items():
+        x = after.get(name)
+        if x is None:
+            continue
+        d = [x[i] - b[i] for i in range(4)]
+        if any(d):
+            res[name] = {"reads": d[0], "read_kib": d[1] // 2, "writes": d[2],
+                         "written_kib": d[3] // 2}
+    return res
+
+
+def fs_of(path):
+    """The filesystem path lives on, from /proc/self/mounts: {type, source}, or None. The mount
+    point isn't recorded: on the Pi it can be the runner's home (ProtectHome=tmpfs). The source
+    is a device name (e.g. /dev/mmcblk0p2) or tmpfs, nothing site-specific."""
+    path = os.path.realpath(path)
+    best, best_mnt = None, None
+    for line in (read("/proc/self/mounts") or "").splitlines():
+        f = line.split()
+        if len(f) < 3:
+            continue
+        mnt = re.sub(r"\\([0-7]{3})", lambda m: chr(int(m[1], 8)), f[1])
+        # >=: of mounts on the same path, the last listed is the visible one
+        if (path == mnt or path.startswith(mnt.rstrip("/") + "/")) and \
+                (best_mnt is None or len(mnt) >= len(best_mnt)):
+            best, best_mnt = {"type": f[2], "source": f[0]}, mnt
+    return best
+
+
 def sh(cmd):
     try:
         return subprocess.run(cmd, capture_output=True, text=True, check=True).stdout.strip()
