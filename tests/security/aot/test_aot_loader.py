@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""The AOT loader's bounds checks (#192; unikernel/patches/wamr-aot-bounds.patch): three fields
+"""The AOT loader's bounds checks (#192, #197; unikernel/patches/wamr-aot-bounds.patch): fields
 of an .aot that WAMR 2.4.6 used unchecked, found by fuzzing the loader (fuzz/, #182).
 
 WasmBox never loads an .aot the attacker supplies (ADR 0009: only the jailed wamrc's output,
@@ -18,12 +18,28 @@ nothing run:
   (one past) and at 2^32 - 2: without the check, WAMR's instantiation indexes the globals with
   the heap base's and writes the global it finds, when an app heap is configured (WasmBox's
   is 0, so the product never reached that write; the check holds whatever the heap).
-  Not covered: a module with imported globals (it couldn't be instantiated for the control).
+  Not covered: a module with imported globals (it couldn't be instantiated for the control);
+- an active element segment's table index, at the table count (one past) and at 2^32 - 1:
+  without the check, instantiation indexes the instance's tables with it (an assertion is the
+  only check there) and writes the segment's values through what it finds;
+- a table's initial size over its maximum, with the table marked growable and not, and as
+  an imported table: without the check a growable table's storage is the maximum's slots
+  while its element segments are bounded by the initial size, so instantiation writes the
+  segment's values past the storage (a heap write whose offset and values come from the file);
+- the symbol table's length in the relocation section, one byte over what the section holds
+  and 2^32 - 1: without the check the loader validates the symbol strings past the section's
+  end, and past the file's when the section is the last;
+- the imported-memory count, 1 and 2^32 - 1 (wamrc always writes 0: it turns an imported
+  memory into a defined one): without the check the count stands with no array behind it,
+  and walking the module's imports reads through a null pointer.
 
 The .aot is a small module generated here (two functions, three globals, `__data_end` and
-`__heap_base` exported) and compiled by the product's wamrc in its jail, as `wasmbox run --aot`
-compiles. Controls: it runs to its exit as compiled, and with each auxiliary index moved to
-the last global (the largest index the check accepts).
+`__heap_base` exported, one table with one element segment) and compiled by the product's wamrc in its jail, as `wasmbox run --aot`
+compiles. Controls: it runs to its exit as compiled, with each auxiliary index moved to
+the last global (the largest index the check accepts), with the element segment made passive
+and its table index out of range (only an active segment's is used), and with the table's
+maximum over its initial size; with the table moved to the imported list it gets past the
+loader, to the guest's import policy.
 
 Needs: unikernel/build.sh aottest, unikernel/build-wamrc.sh.
 Usage: tests/security/aot/test_aot_loader.py
@@ -52,9 +68,11 @@ KERNEL = os.path.join(OUT, "aottest", "wasmbox_qemu-arm64")
 BUNDLE = wbaot.bundle_dir(wbcli.work_dir())
 MiB = 1 << 20
 PARAMS = dict(tag="a08", memory=64 * MiB, out_cap=MiB, tree_cap=0, fuel=0)
-SECTION_INIT_DATA, SECTION_TEXT = 1, 2
+SECTION_INIT_DATA, SECTION_TEXT, SECTION_RELOCATION = 1, 2, 5
 STACK_TOP, DATA_END, HEAP_BASE = 0x8000, 0x9000, 0xA5C0  # the globals' values, each distinct
-FUNCS, GLOBALS = 2, 3
+FUNCS, GLOBALS, TABLES = 2, 3, 1
+TABLE_SIZE, ELEM_AT = 8, 5  # the table's size, and where its one segment (function f) goes
+FUNCREF, I32_CONST = 0x70, 0x41
 EXIT = 7
 
 failures, count = [], 0
@@ -101,7 +119,8 @@ def name(t):
 
 def wasm():
     """_start: call f; proc_exit(EXIT). f: memory.grow(0). Globals: a mutable stack top,
-    __data_end, __heap_base (exported, so WAMR records them as the auxiliary globals)."""
+    __data_end, __heap_base (exported, so WAMR records them as the auxiliary globals). One
+    funcref table, with f at ELEM_AT from an active segment."""
     types = [b"\x60\x00\x00", b"\x60\x01\x7f\x00"]
     imps = [name("wasi_snapshot_preview1") + name("proc_exit") + b"\x00\x01"]
     glob = [b"\x7f\x01\x41" + sleb(STACK_TOP) + b"\x0b", b"\x7f\x00\x41" + sleb(DATA_END) + b"\x0b",
@@ -110,9 +129,11 @@ def wasm():
             name("__data_end") + b"\x03\x01", name("__heap_base") + b"\x03\x02"]
     start = b"\x00\x10\x02\x41" + sleb(EXIT) + b"\x10\x00\x0b"
     f = b"\x00\x41\x00\x40\x00\x1a\x0b"
+    table = bytes([FUNCREF, 1, TABLE_SIZE, TABLE_SIZE])
+    elem = b"\x00" + bytes([I32_CONST]) + sleb(ELEM_AT) + b"\x0b" + vec([leb(2)])
     return (b"\0asm\1\0\0\0" + sec(1, vec(types)) + sec(2, vec(imps)) +
-            sec(3, vec([b"\x00", b"\x00"])) + sec(5, vec([b"\x00\x01"])) + sec(6, vec(glob)) +
-            sec(7, vec(exps)) + sec(10, vec([leb(len(start)) + start, leb(len(f)) + f])))
+            sec(3, vec([b"\x00", b"\x00"])) + sec(4, vec([table])) + sec(5, vec([b"\x00\x01"])) +
+            sec(6, vec(glob)) + sec(7, vec(exps)) + sec(9, vec([elem])) + sec(10, vec([leb(len(start)) + start, leb(len(f)) + f])))
 
 
 def sections(data):
@@ -239,6 +260,67 @@ def run_cases(scratch):
         runs("%s's index at the last global" % label, put(at, "<I", GLOBALS - 1))
         refused("%s's index at the global count (one past)" % label, put(at, "<I", GLOBALS), why)
         refused("%s's index at 2^32 - 2" % label, put(at, "<I", 0xFFFFFFFE), why)
+
+    # 4. The element segment's table index: the u32 before the offset expression (an i32
+    # constant, ELEM_AT).
+    pat = struct.pack("<III", 0, I32_CONST, ELEM_AT)
+    at = aot.find(pat, body, body + n)
+    check("the .aot has one element segment, in table 0 at %d" % ELEM_AT,
+          at != -1 and aot.count(pat) == 1, aot.count(pat))
+    if at != -1:
+        why = b"invalid table index in a table segment"
+        refused("the segment's table index at the table count (one past)",
+                put(at, "<I", TABLES), why)
+        refused("the segment's table index at 2^32 - 1", put(at, "<I", 0xFFFFFFFF), why)
+        passive = bytearray(put(at, "<I", 0xFFFFFFFF))
+        struct.pack_into("<I", passive, at - 8, 1)  # the segment's mode: bit 0, not active
+        runs("a passive segment, its table index at 2^32 - 1", bytes(passive))
+
+    # 6. The table's sizes: element type, flags (1: it has a maximum), growable, a pad byte,
+    # then the initial and maximum sizes.
+    pat = struct.pack("<BBBBII", FUNCREF, 1, 0, 0, TABLE_SIZE, TABLE_SIZE)
+    at = aot.find(pat, body, body + n)
+    check("the .aot has one table of %d, not growable" % TABLE_SIZE,
+          at != -1 and aot.count(pat) == 1, aot.count(pat))
+    if at != -1:
+        why = b"size minimum must not be greater than maximum"
+        grow = bytearray(put(at + 8, "<I", ELEM_AT))  # storage: ELEM_AT slots; the segment's
+        grow[at + 2] = 1                               # one value lands just past them
+        runs("the table's maximum over its initial size", put(at + 8, "<I", TABLE_SIZE + 1))
+        refused("a growable table whose maximum is under its initial size", bytes(grow), why)
+        refused("a table's maximum one under its initial size",
+                put(at + 8, "<I", TABLE_SIZE - 1), why)
+        # The same table as the module's one imported table: the two counts before it (0
+        # imported, 1 defined) become 1 imported, the table, 0 defined.
+        check("the table follows the two table counts",
+              struct.unpack_from("<II", aot, at - 8) == (0, TABLES))
+
+        def imported(table):
+            return (aot[:at - 8] + struct.pack("<I", 1) + table + struct.pack("<I", 0)
+                    + aot[at + 12:])
+        refused("an imported table gets past the loader, to the import policy",
+                imported(aot[at:at + 12]), b"import not allowed")
+        refused("an imported table whose maximum is under its initial size",
+                imported(aot[at:at + 8] + struct.pack("<I", TABLE_SIZE - 1)), why)
+
+    # 5. The imported-memory count: the first u32 of the init data section.
+    check("the .aot has no imported memory", struct.unpack_from("<I", aot, body)[0] == 0)
+    why = b"imported memories are not supported"
+    refused("an imported-memory count of 1", put(body, "<I", 1), why)
+    refused("an imported-memory count of 2^32 - 1", put(body, "<I", 0xFFFFFFFF), why)
+
+    # 7. The symbol table's length, in the relocation section: after the symbol count and
+    # one offset per symbol.
+    body, n = secs[SECTION_RELOCATION]
+    symbols = struct.unpack_from("<I", aot, body)[0]
+    at = body + 4 + 4 * symbols
+    room = n - (at + 4 - body)  # what the section holds after the length
+    length = struct.unpack_from("<I", aot, at)[0]
+    check("the relocation section holds its %d symbols' strings (%d bytes of %d)"
+          % (symbols, length, room), symbols >= 1 and 0 < length <= room)
+    why = b"unexpected end"
+    refused("a symbol table one byte longer than the section", put(at, "<I", room + 1), why)
+    refused("a symbol table of 2^32 - 1 bytes", put(at, "<I", 0xFFFFFFFF), why)
     print("test_aot_loader: %d/%d passed" % (count - len(failures), count))
     return 1 if failures else 0
 

@@ -1,8 +1,72 @@
 diff --git a/core/iwasm/aot/aot_loader.c b/core/iwasm/aot/aot_loader.c
-index 771ef87f..e5632027 100644
+index 771ef87f..619cb0e5 100644
 --- a/core/iwasm/aot/aot_loader.c
 +++ b/core/iwasm/aot/aot_loader.c
-@@ -2608,6 +2608,25 @@ load_init_data_section(const uint8 *buf, const uint8 *buf_end,
+@@ -1145,6 +1145,14 @@ load_memory_info(const uint8 **p_buf, const uint8 *buf_end, AOTModule *module,
+     const uint8 *buf = *p_buf;
+ 
+     read_uint32(buf, buf_end, module->import_memory_count);
++    /* WasmBox: the loader never fills module->import_memories (imported
++       memories aren't supported, and wamrc emits none), but the count is used
++       to index it (wasm_runtime_get_import_type, has_module_memory64). */
++    if (module->import_memory_count > 0) {
++        set_error_buf(error_buf, error_buf_size,
++                      "imported memories are not supported");
++        return false;
++    }
+ 
+     read_uint32(buf, buf_end, module->memory_count);
+     total_size = sizeof(AOTMemory) * (uint64)module->memory_count;
+@@ -1468,6 +1476,15 @@ load_import_table_list(const uint8 **p_buf, const uint8 *buf_end,
+         }
+         read_uint32(buf, buf_end, import_table->table_type.init_size);
+         read_uint32(buf, buf_end, import_table->table_type.max_size);
++        /* WasmBox: as the wasm loader requires. A growable table's storage is
++           max_size slots, and instantiation bounds its element segments by
++           init_size. */
++        if (import_table->table_type.init_size
++            > import_table->table_type.max_size) {
++            set_error_buf(error_buf, error_buf_size,
++                          "size minimum must not be greater than maximum");
++            return false;
++        }
+ #if WASM_ENABLE_GC != 0
+         if (wasm_is_type_multi_byte_type(import_table->table_type.elem_type)) {
+             read_uint32(buf, buf_end, ref_type.ref_ht_common.heap_type);
+@@ -1533,6 +1550,14 @@ load_table_list(const uint8 **p_buf, const uint8 *buf_end, AOTModule *module,
+         }
+         read_uint32(buf, buf_end, table->table_type.init_size);
+         read_uint32(buf, buf_end, table->table_type.max_size);
++        /* WasmBox: as the wasm loader requires. A growable table's storage is
++           max_size slots, and instantiation bounds its element segments by
++           init_size. */
++        if (table->table_type.init_size > table->table_type.max_size) {
++            set_error_buf(error_buf, error_buf_size,
++                          "size minimum must not be greater than maximum");
++            return false;
++        }
+ #if WASM_ENABLE_GC != 0
+         if (wasm_is_type_multi_byte_type(table->table_type.elem_type)) {
+             read_uint32(buf, buf_end, ref_type.ref_ht_common.heap_type);
+@@ -1596,6 +1621,17 @@ load_table_init_data_list(const uint8 **p_buf, const uint8 *buf_end,
+         read_uint32(buf, buf_end, mode);
+         read_uint32(buf, buf_end, elem_type);
+         read_uint32(buf, buf_end, table_index);
++        /* WasmBox: an active segment's table must exist; instantiation indexes
++           the instance's tables with it (only an assertion checks it there). */
++        if (
++#if WASM_ENABLE_REF_TYPES != 0 || WASM_ENABLE_GC != 0
++            wasm_elem_is_active(mode) &&
++#endif
++            table_index >= module->import_table_count + module->table_count) {
++            set_error_buf(error_buf, error_buf_size,
++                          "invalid table index in a table segment");
++            return false;
++        }
+         if (!load_init_expr(&buf, buf_end, module, &offset_expr, error_buf,
+                             error_buf_size))
+             return false;
+@@ -2608,6 +2644,25 @@ load_init_data_section(const uint8 *buf, const uint8 *buf_end,
      read_uint64(p, p_end, module->aux_stack_bottom);
      read_uint32(p, p_end, module->aux_stack_size);
  
@@ -28,7 +92,7 @@ index 771ef87f..e5632027 100644
      if (module->aux_data_end >= MAX_LINEAR_MEMORY_SIZE
          || module->aux_heap_base >= MAX_LINEAR_MEMORY_SIZE
          || module->aux_stack_bottom >= MAX_LINEAR_MEMORY_SIZE) {
-@@ -2731,6 +2750,19 @@ load_text_section(const uint8 *buf, const uint8 *buf_end, AOTModule *module,
+@@ -2731,6 +2786,19 @@ load_text_section(const uint8 *buf, const uint8 *buf_end, AOTModule *module,
  
      /* The layout is: literal size + literal + code (with plt table) */
      read_uint32(buf, buf_end, module->literal_size);
@@ -48,7 +112,7 @@ index 771ef87f..e5632027 100644
  
      /* literal data is at beginning of the text section */
      module->literal = (uint8 *)buf;
-@@ -3216,7 +3248,7 @@ do_text_relocation(AOTModule *module, AOTRelocationGroup *group,
+@@ -3216,7 +3284,7 @@ do_text_relocation(AOTModule *module, AOTRelocationGroup *group,
          if (!strncmp(symbol, AOT_FUNC_PREFIX, strlen(AOT_FUNC_PREFIX))) {
              p = symbol + strlen(AOT_FUNC_PREFIX);
              if (*p == '\0'
@@ -57,7 +121,7 @@ index 771ef87f..e5632027 100644
                  set_error_buf_v(error_buf, error_buf_size,
                                  "invalid import symbol %s", symbol);
                  goto check_symbol_fail;
-@@ -3248,7 +3280,7 @@ do_text_relocation(AOTModule *module, AOTRelocationGroup *group,
+@@ -3248,7 +3316,7 @@ do_text_relocation(AOTModule *module, AOTRelocationGroup *group,
                            strlen("_" AOT_FUNC_PREFIX))) {
              p = symbol + strlen("_" AOT_FUNC_PREFIX);
              if (*p == '\0'
@@ -66,7 +130,7 @@ index 771ef87f..e5632027 100644
                  set_error_buf_v(error_buf, error_buf_size, "invalid symbol %s",
                                  symbol);
                  goto check_symbol_fail;
-@@ -3259,7 +3291,7 @@ do_text_relocation(AOTModule *module, AOTRelocationGroup *group,
+@@ -3259,7 +3327,7 @@ do_text_relocation(AOTModule *module, AOTRelocationGroup *group,
                            strlen("_" AOT_FUNC_INTERNAL_PREFIX))) {
              p = symbol + strlen("_" AOT_FUNC_INTERNAL_PREFIX);
              if (*p == '\0'
@@ -75,7 +139,7 @@ index 771ef87f..e5632027 100644
                  set_error_buf_v(error_buf, error_buf_size, "invalid symbol %s",
                                  symbol);
                  goto check_symbol_fail;
-@@ -3449,7 +3481,7 @@ do_data_relocation(AOTModule *module, AOTRelocationGroup *group,
+@@ -3449,7 +3517,7 @@ do_data_relocation(AOTModule *module, AOTRelocationGroup *group,
              char *p = symbol + strlen(AOT_FUNC_PREFIX);
              uint32 func_index;
              if (*p == '\0'
@@ -84,3 +148,13 @@ index 771ef87f..e5632027 100644
                  set_error_buf_v(error_buf, error_buf_size,
                                  "invalid relocation symbol %s", symbol);
                  return false;
+@@ -3551,6 +3619,9 @@ load_relocation_section(const uint8 *buf, const uint8 *buf_end,
+     }
+ 
+     read_uint32(buf, buf_end, total_string_len);
++    /* WasmBox: the symbol strings lie within the section; the validation
++       below reads all of them. */
++    CHECK_BUF(buf, buf_end, total_string_len);
+     symbol_buf = (uint8 *)buf;
+     symbol_buf_end = symbol_buf + total_string_len;
+ 
