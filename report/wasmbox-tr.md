@@ -299,12 +299,42 @@ WasmBox's rows, from the code and one run on the Pi under KVM
 and Podman's default profile, which wasn't read. A filter's length is not its strength, and
 this comparison is of policies as written.
 
-**G2, tier 2** (a separate uid or namespaces per slot): decided out of this milestone unless
-the table shows it matters. What is known so far adds two open surfaces beside QEMU's uid:
-its unfiltered system calls and its unused devices. The comparison
-suggests an order: an allowlist for QEMU once the guest runs looks cheap (24 calls seen) and
-closes the widest gap; a uid and namespaces per slot, which Firecracker's jailer has, is the
-larger change. Neither is built; the assessment proper is #188.
+### G2 tier 2: does the table say it matters?
+
+Tier 2 is a uid per slot, or user and network namespaces: what Firecracker's jailer gives.
+It was left out of this milestone unless the table showed it mattered (#188).
+
+**What it would close.** Today an escaped QEMU runs as the user inside the tier 1 jail. It
+can still signal the user's processes, send a datagram to a Unix socket it can name, `stat`
+any path, read `/etc` and `/sys`, and leave its cgroup. A uid of its own closes the first
+two and makes the rest less useful. These are real, and each is a nuisance or a leak, not a
+way out.
+
+**What it would not close.** The way out of a jail of this kind is the host kernel. An
+escaped QEMU can make every system call the two denylists don't name, with any `ioctl`
+request, and may map memory executable. A uid per slot and namespaces change nothing there:
+a kernel bug reached from an unprivileged uid is as reachable from another one. The table
+puts the widest gap in this place, not in the uid, and the two baselines read from source
+close it first (an allowlist, `ioctl` by request, no executable mappings) and add the uid
+second.
+
+**Assessment.** The table doesn't show that tier 2 matters more than was thought. It shows
+that something else matters more. In order of what each buys for its cost:
+
+1. **An allowlist for QEMU from the first `KVM_RUN`**, with `ioctl` limited to the requests
+   seen. 24 calls were seen with the guest running, 27 in a pooled slot. It needs no root.
+   Its risk is killing honest runs on a path the six workloads didn't take, so it wants its
+   own corpus of rare paths (errors, a full disk, a limit kill, the pool's handoff) first.
+2. **A smaller machine.** 46 devices where the product uses a handful; 410 to 610 exits a
+   run reach QEMU's emulation. Fewer devices is less QEMU code in a hostile guest's reach,
+   which is where an escape would start. Not tried; Unikraft's probing of the board isn't
+   mapped.
+3. **Tier 2 itself.** Worth having after the two above, and it needs root to set up, which
+   changes how WasmBox is installed.
+
+**Recommendation to the owner:** keep tier 2 out of this milestone, as decided; open the
+next one with items 1 and 2, and take tier 2 after them. None of the three is built or
+measured: this is an order of work argued from counts, not a result.
 
 ## 8. Answer to the question, so far
 
