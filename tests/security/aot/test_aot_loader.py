@@ -22,6 +22,10 @@ nothing run:
 - an active element segment's table index, at the table count (one past) and at 2^32 - 1:
   without the check, instantiation indexes the instance's tables with it (an assertion is the
   only check there) and writes the segment's values through what it finds;
+- a table's initial size over its maximum, by one, with the table marked growable and not:
+  without the check a growable table's storage is the maximum's slots while its element
+  segments are bounded by the initial size, so instantiation writes the segment's values past
+  the storage (a heap write whose offset and values come from the file);
 - the imported-memory count, 1 and 2^32 - 1 (wamrc always writes 0: it turns an imported
   memory into a defined one): without the check the count stands with no array behind it,
   and walking the module's imports reads through a null pointer.
@@ -262,6 +266,21 @@ def run_cases(scratch):
         refused("the segment's table index at the table count (one past)",
                 put(at, "<I", TABLES), why)
         refused("the segment's table index at 2^32 - 1", put(at, "<I", 0xFFFFFFFF), why)
+
+    # 6. The table's sizes: element type, flags (1: it has a maximum), growable, a pad byte,
+    # then the initial and maximum sizes.
+    pat = struct.pack("<BBBBII", FUNCREF, 1, 0, 0, TABLE_SIZE, TABLE_SIZE)
+    at = aot.find(pat, body, body + n)
+    check("the .aot has one table of %d, not growable" % TABLE_SIZE,
+          at != -1 and aot.count(pat) == 1, aot.count(pat))
+    if at != -1:
+        why = b"size minimum must not be greater than maximum"
+        grow = bytearray(put(at + 8, "<I", ELEM_AT))  # storage: ELEM_AT slots; the segment's
+        grow[at + 2] = 1                               # one value lands just past them
+        runs("the table's maximum over its initial size", put(at + 8, "<I", TABLE_SIZE + 1))
+        refused("a growable table whose maximum is under its initial size", bytes(grow), why)
+        refused("a table's maximum one under its initial size",
+                put(at + 8, "<I", TABLE_SIZE - 1), why)
 
     # 5. The imported-memory count: the first u32 of the init data section.
     check("the .aot has no imported memory", struct.unpack_from("<I", aot, body)[0] == 0)
