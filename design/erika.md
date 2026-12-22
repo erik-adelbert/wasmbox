@@ -346,7 +346,7 @@ vulnerability in WAMR or Unikraft, whose disclosure is yours. It uploads the inp
 only if it can encrypt them to a public key of yours (an `age1...` key, or an `ssh-ed25519`
 one); without one it uploads nothing and you rerun the target locally.
 
-- [ ] Optional, once, on your Mac. The private key stays with you, outside the repo:
+- [x] Optional, once, on your Mac. The private key stays with you, outside the repo:
   ```bash
   brew install age
   age-keygen -o ~/.config/wasmbox-fuzz.agekey     # prints "Public key: age1..."
