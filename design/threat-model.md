@@ -337,3 +337,68 @@ contained only by the checks compiled into that fixed code. The other points app
   Alternatives).
 - **Snapshots** (ADR 0006 option A): a restored guest would share state between runs.
 - **Any new device** in the guest: more L3 surface.
+
+## 9. Attack surface: how it is measured (M3, #186)
+
+The layers above say what stands between a module and the host. This section says how much
+of the host each sandbox leaves in reach, in terms that can be measured the same way for
+WasmBox and for the baselines (#187). It counts interfaces; it doesn't weigh them. A
+sandbox with fewer reachable system calls isn't thereby safer than one with more: the table
+is a description to read beside the layers, not a score.
+
+**The subject's boundary process** is the host process that hostile code talks to once it
+has left its own address space: QEMU for WasmBox, the runtime itself for iwasm and wasmtime
+run natively, the container's processes for Podman, the Sentry and Gofer for gVisor, the
+VMM for Firecracker.
+
+For each subject, three things:
+
+1. **The host system calls in reach.**
+   - *By policy:* the filter in force on the boundary process, and whether it is an
+     allowlist (what it names is all there is) or a denylist (everything else is open).
+   - *Observed:* the system calls the boundary process makes while it serves a fixed set of
+     workloads, from `strace -f`: the set, the counts, the `ioctl` requests, and the calls
+     the filter refused. For a VM the calls are split at the first `KVM_RUN`: before it, no
+     guest code has run. What is observed is a lower bound on what hostile code can make the
+     process do, and an upper bound on what the workloads need.
+   - *Workloads:* a module that exits, a compute loop, a flood past the output cap, writes
+     into a read-write grant, a trap, a run stopped by its CPU limit; interpreted and AOT.
+2. **The devices the guest sees** (VMs): the device tree of the machine as the product
+   starts it, and the regions of guest memory the VMM emulates. Each is a way into the VMM's
+   code or the kernel's. Asked of QEMU itself over QMP (`info qtree`, `info mtree -f`), not
+   read off the command line: the machine type brings devices nobody asked for.
+3. **The VM exits a guest causes** (VMs, KVM): KVM's own counters for the VM and its vCPU
+   after a workload, by class, from QMP `query-stats`. No root, no debugfs.
+
+`bench/m3_surface.py` measures WasmBox's rows, cold and pooled, and writes
+`bench/results/m3-surface-*.json` (`bench/README.md`). It needs `strace` on the host and
+nothing else new; Erika runs it on the Pi (`design/erika.md` 6h).
+
+### WasmBox: what is already known
+
+From the code and from a run of the script under TCG in the development sandbox. The Pi's
+run under KVM replaces the observed part, and adds the `KVM_RUN` split, KVM's `ioctl`s and
+the exit classes, which TCG doesn't have.
+
+- **By policy:** two denylists. QEMU's own (`-sandbox on,obsolete=deny,
+  elevateprivileges=deny,spawn=deny,resourcecontrol=deny`) and the jail's (`wbjail.py`:
+  `connect`, `ptrace`, `process_vm_*`, the metadata calls, `io_uring_setup`; `socket` for
+  `AF_UNIX` only; a foreign ABI is killed). Every other system call the kernel has is open
+  to QEMU. Landlock, not seccomp, is what limits the files. This is the weak point of the
+  row: gVisor's Sentry and Firecracker are documented as running under allowlists (to be
+  checked against their sources for #187).
+- **Observed under TCG:** 48 distinct system calls over the six workloads, cold, the same
+  set interpreted and AOT. A pooled slot adds ten, all for its QMP socket and the slot's
+  exit (`socket`, `bind`, `listen`, `accept4`, `sendmsg`, `recvmsg`, `getsockname`,
+  `getpeername`, `unlinkat`, `exit`). The filters refused `io_uring_setup` and `clone3`
+  (ENOSYS: QEMU falls back), and Landlock refused one `openat` per run (of the current
+  directory) and, in a pooled slot that exits by itself, the `unlinkat` of its QMP socket.
+- **Devices:** the product asks for two `virtio-blk` disks and a serial port, with
+  `-nodefaults` and no NIC. The `virt` machine still gives the guest 46 devices and 47
+  emulated regions: 32 `virtio-mmio` transports (30 empty), a PCIe host bridge with its
+  configuration space and windows, two flash banks, `fw_cfg`, the PL011 UART, a PL031 clock,
+  a PL061 GPIO with its power key, and the GIC. The product needs the disks, the UART
+  and the GIC (what else Unikraft's platform code probes isn't measured here). The rest is
+  QEMU code a hostile guest can drive for nothing in return: a
+  candidate for trimming (a smaller machine type, or `virt` options), not yet tried.
+
