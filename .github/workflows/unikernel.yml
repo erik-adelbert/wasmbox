@@ -138,6 +138,8 @@ jobs:
         run: unikernel/build-wamrc.sh
       - name: AOT kernel security tests (TCG, issue 146)
         run: PYTHONDONTWRITEBYTECODE=1 tests/security/aot/test_aot_kernel.py
+      - name: AOT loader bounds checks (TCG, issue 192)
+        run: PYTHONDONTWRITEBYTECODE=1 tests/security/aot/test_aot_loader.py
       - name: wamrc jail security tests (TCG host, issue 147)
         run: PYTHONDONTWRITEBYTECODE=1 tests/security/aot/test_wamrc.py
       - name: wasmbox run --aot and its cache, security tests (TCG, issue 148)
@@ -248,6 +250,9 @@ jobs:
         run: |
           chmod 755 "$WASMBOX_WORK/out/wamrc/lib/ld-linux-aarch64.so.1"
           PYTHONDONTWRITEBYTECODE=1 tests/security/aot/test_aot_kernel.py
+      - name: AOT loader bounds checks (KVM, issue 192)
+        if: ${{ !cancelled() }}
+        run: PYTHONDONTWRITEBYTECODE=1 tests/security/aot/test_aot_loader.py
       - name: wamrc jail security tests (Pi kernel, issue 147)
         if: ${{ !cancelled() }}
         run: |
