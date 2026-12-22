@@ -15,13 +15,15 @@ nothing run:
   check (`>` for `>=`, fixed upstream in 6db91d7e) the function pointer array is read one
   element past its end;
 - the auxiliary global indexes (`__heap_base`, `__data_end`, the stack top), at the global count
-  (one past), at 2^32 - 2, and below the imports: without the check, instantiation indexes the
-  globals with the heap base's and writes the global it finds.
+  (one past) and at 2^32 - 2: without the check, WAMR's instantiation indexes the globals with
+  the heap base's and writes the global it finds, when an app heap is configured (WasmBox's
+  is 0, so the product never reached that write; the check holds whatever the heap).
+  Not covered: a module with imported globals (it couldn't be instantiated for the control).
 
 The .aot is a small module generated here (two functions, three globals, `__data_end` and
 `__heap_base` exported) and compiled by the product's wamrc in its jail, as `wasmbox run --aot`
-compiles. Controls: it runs to its exit as compiled, and with each field rewritten to its own
-value (the rewrite itself changes nothing).
+compiles. Controls: it runs to its exit as compiled, and with each auxiliary index moved to
+the last global (the largest index the check accepts).
 
 Needs: unikernel/build.sh aottest, unikernel/build-wamrc.sh.
 Usage: tests/security/aot/test_aot_loader.py
@@ -208,8 +210,9 @@ def run_cases(scratch):
     # 1. The literal size: the first u32 of the text section's body.
     body, n = secs[SECTION_TEXT]
     lit = struct.unpack_from("<I", aot, body)[0]
-    check("the text section holds its literals (%d bytes of %d)" % (lit, n - 4), lit <= n - 4)
-    runs("the literal size rewritten to itself", put(body, "<I", lit))
+    # n is 4-byte aligned, so the mapping has no padding and one byte over is out of it.
+    check("the text section holds its literals (%d bytes of %d), 4-byte aligned" % (lit, n - 4),
+          lit <= n - 4 and n % 4 == 0)
     why = b"invalid literal size"
     refused("a literal size one byte over the section", put(body, "<I", n - 4 + 1), why)
     refused("a literal size of 2^32 - 1", put(body, "<I", 0xFFFFFFFF), why)
@@ -227,12 +230,13 @@ def run_cases(scratch):
     # 3. The auxiliary globals' indexes, in the init data section.
     body, n = secs[SECTION_INIT_DATA]
     why = b"invalid auxiliary global index"
-    for label, index, value in (("__heap_base", 2, HEAP_BASE), ("__data_end", 1, DATA_END)):
+    for label, index, value in (("__heap_base", 2, HEAP_BASE), ("__data_end", 1, DATA_END),
+                                ("the stack top", 0, STACK_TOP)):
         at = aux_index_at(aot, body, n, index, value)
         check("the .aot records %s as global %d" % (label, index), at is not None)
         if at is None:
             continue
-        runs("%s's index rewritten to itself" % label, put(at, "<I", index))
+        runs("%s's index at the last global" % label, put(at, "<I", GLOBALS - 1))
         refused("%s's index at the global count (one past)" % label, put(at, "<I", GLOBALS), why)
         refused("%s's index at 2^32 - 2" % label, put(at, "<I", 0xFFFFFFFE), why)
     print("test_aot_loader: %d/%d passed" % (count - len(failures), count))

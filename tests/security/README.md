@@ -107,8 +107,9 @@ a native probe kernel:
   `unikernel/patches/wamr-aot-bounds.patch`). Fuzzing the loader found three fields of an
   `.aot` that WAMR 2.4.6 used unchecked. The `aottest` kernel must refuse, by the check's own
   message, a text section whose literal size exceeds it, a relocation against the function
-  one past the last, and auxiliary global indexes (`__heap_base`, `__data_end`) out of range.
-  Controls run the same `.aot` unchanged. WasmBox never loads an `.aot` the attacker supplies
+  one past the last, and auxiliary global indexes (`__heap_base`, `__data_end`, the stack
+  top) out of range. Controls run the `.aot` as compiled and with each index at the last
+  global. WAMR writes through the heap-base index only with an app heap, and WasmBox's is 0. WasmBox never loads an `.aot` the attacker supplies
   (ADR 0009), so this is defence in depth.
 - `aot/test_blessed_suites.py`: blessed runs through the security suites' themes, and
   adversarial scripts (#152, ADR 0009 decision 10). Blessed CPython and QuickJS, each run
