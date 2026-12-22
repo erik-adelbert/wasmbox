@@ -186,6 +186,30 @@ atheris has no fork mode, so these run in one process; after a finding the runne
 again for the time left. PyPI has no arm64 wheel of atheris: the image builds its pinned
 source release offline, against the image's clang and Debian's pybind11.
 
+## The nightly run (#185)
+
+`.github/workflows/fuzz.yml` runs every target each night on a GitHub arm64 runner, never the
+Pi: `fuzz/nightly.sh`, 57 minutes of fuzzing in all (wasm 20, aot 10, output 7, the others 5
+each), after the builds the seeds need. The corpora carry over in the Actions cache.
+
+### Findings
+
+The repository is public, and a finding may be a vulnerability in someone else's code, whose
+disclosure isn't the workflow's to make. So:
+
+- the job's log has one line per target: its time, whether it found something, and counts;
+- `fuzz/report.sh` opens one issue per target with findings (label `needs-erika`), or
+  comments on the open one. It names the target and the run, nothing else;
+- the saved inputs, the fuzzers' logs and the undefined-behavior sites are uploaded only
+  encrypted with `age` to the public key in the repository variable `FUZZ_AGE_RECIPIENT`
+  (`design/erika.md`, 6g). Without it nothing is uploaded: run the target locally;
+- the job fails on a finding, and on a target that didn't run.
+
+A crash directory doesn't carry over between nights, so a bug still there is found again
+(when the fuzzer reaches it again) and its issue gets a comment. Triage is by hand, as far
+as time allows: reproduce locally, fix or report upstream, add a regression case to
+`tests/security/`, close the issue.
+
 ## Found so far
 
 - #192: three unchecked fields in the AOT loader, fixed by
