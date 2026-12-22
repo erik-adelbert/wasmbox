@@ -2,7 +2,7 @@
   "comment": "ADR 0009 decision 11: the blessed runtimes. A wasm given to `wasmbox run` that is, byte for byte, one of these runs its pinned .aot (#151). Each .aot is built in CI by unikernel/build-blessed.sh with the wamrc bundle below and wbaot's flags, and refused unless it has exactly the sha256 pinned here and no LSE atomic. A protected path: adding or changing a runtime takes Erika's signature.",
   "version": 1,
   "wamrc": {
-    "bundle_sha256sums": "6f88279f059892fbe5e1f9645874aa9ace72db00f968666b4e5561adb6ebb277",
+    "bundle_sha256sums": "e11b9e0300e099e02118b2b7dc53613ac092c394f087d7a7e74e60ff4947f9dc",
     "flags": ["--target=aarch64v8", "--cpu=cortex-a72", "--bounds-checks=1", "--stack-bounds-checks=1", "--disable-simd"]
   },
   "runtimes": [

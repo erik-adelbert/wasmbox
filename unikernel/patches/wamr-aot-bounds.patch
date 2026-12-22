@@ -1,0 +1,86 @@
+diff --git a/core/iwasm/aot/aot_loader.c b/core/iwasm/aot/aot_loader.c
+index 771ef87f..e5632027 100644
+--- a/core/iwasm/aot/aot_loader.c
++++ b/core/iwasm/aot/aot_loader.c
+@@ -2608,6 +2608,25 @@ load_init_data_section(const uint8 *buf, const uint8 *buf_end,
+     read_uint64(p, p_end, module->aux_stack_bottom);
+     read_uint32(p, p_end, module->aux_stack_size);
+ 
++    /* WasmBox: the auxiliary globals must exist. Instantiation indexes
++       module->globals with aux_heap_base_global_index less the imports, and
++       writes the global it finds there. */
++    if ((module->aux_heap_base_global_index != (uint32)-1
++         && (module->aux_heap_base_global_index < module->import_global_count
++             || module->aux_heap_base_global_index - module->import_global_count
++                    >= module->global_count))
++        || (module->aux_data_end_global_index != (uint32)-1
++            && module->aux_data_end_global_index - module->import_global_count
++                   >= module->global_count)
++        || (module->aux_stack_top_global_index != (uint32)-1
++            && module->aux_stack_top_global_index
++                       - module->import_global_count
++                   >= module->global_count)) {
++        set_error_buf(error_buf, error_buf_size,
++                      "invalid auxiliary global index");
++        return false;
++    }
++
+     if (module->aux_data_end >= MAX_LINEAR_MEMORY_SIZE
+         || module->aux_heap_base >= MAX_LINEAR_MEMORY_SIZE
+         || module->aux_stack_bottom >= MAX_LINEAR_MEMORY_SIZE) {
+@@ -2731,6 +2750,19 @@ load_text_section(const uint8 *buf, const uint8 *buf_end, AOTModule *module,
+ 
+     /* The layout is: literal size + literal + code (with plt table) */
+     read_uint32(buf, buf_end, module->literal_size);
++    /* WasmBox: the literals must fit in the section, before the PLT table
++       that create_sections appended to it (none in indirect mode). Or code
++       would point into the table or past the section, code_size would wrap,
++       and no relocation offset would be out of bounds any more. */
++    {
++        uint32 avail = (uint32)(buf_end - buf);
++        uint32 plt_size = module->is_indirect_mode ? 0 : get_plt_table_size();
++
++        if (plt_size > avail || module->literal_size > avail - plt_size) {
++            set_error_buf(error_buf, error_buf_size, "invalid literal size");
++            return false;
++        }
++    }
+ 
+     /* literal data is at beginning of the text section */
+     module->literal = (uint8 *)buf;
+@@ -3216,7 +3248,7 @@ do_text_relocation(AOTModule *module, AOTRelocationGroup *group,
+         if (!strncmp(symbol, AOT_FUNC_PREFIX, strlen(AOT_FUNC_PREFIX))) {
+             p = symbol + strlen(AOT_FUNC_PREFIX);
+             if (*p == '\0'
+-                || (func_index = (uint32)atoi(p)) > module->func_count) {
++                || (func_index = (uint32)atoi(p)) >= module->func_count) {
+                 set_error_buf_v(error_buf, error_buf_size,
+                                 "invalid import symbol %s", symbol);
+                 goto check_symbol_fail;
+@@ -3248,7 +3280,7 @@ do_text_relocation(AOTModule *module, AOTRelocationGroup *group,
+                           strlen("_" AOT_FUNC_PREFIX))) {
+             p = symbol + strlen("_" AOT_FUNC_PREFIX);
+             if (*p == '\0'
+-                || (func_index = (uint32)atoi(p)) > module->func_count) {
++                || (func_index = (uint32)atoi(p)) >= module->func_count) {
+                 set_error_buf_v(error_buf, error_buf_size, "invalid symbol %s",
+                                 symbol);
+                 goto check_symbol_fail;
+@@ -3259,7 +3291,7 @@ do_text_relocation(AOTModule *module, AOTRelocationGroup *group,
+                           strlen("_" AOT_FUNC_INTERNAL_PREFIX))) {
+             p = symbol + strlen("_" AOT_FUNC_INTERNAL_PREFIX);
+             if (*p == '\0'
+-                || (func_index = (uint32)atoi(p)) > module->func_count) {
++                || (func_index = (uint32)atoi(p)) >= module->func_count) {
+                 set_error_buf_v(error_buf, error_buf_size, "invalid symbol %s",
+                                 symbol);
+                 goto check_symbol_fail;
+@@ -3449,7 +3481,7 @@ do_data_relocation(AOTModule *module, AOTRelocationGroup *group,
+             char *p = symbol + strlen(AOT_FUNC_PREFIX);
+             uint32 func_index;
+             if (*p == '\0'
+-                || (func_index = (uint32)atoi(p)) > module->func_count) {
++                || (func_index = (uint32)atoi(p)) >= module->func_count) {
+                 set_error_buf_v(error_buf, error_buf_size,
+                                 "invalid relocation symbol %s", symbol);
+                 return false;
