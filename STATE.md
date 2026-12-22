@@ -58,8 +58,8 @@ TCG, `-cpu cortex-a72`:
   set (`design/erika.md` 6g, optional). `bench/m3_limits.py` (#181) is a step of the Pi's
   `aot` bench job, on manual and weekly runs; first run 2026-12-22
   (`bench/results/m3-limits-20261222T224144Z-5f6617818e57.json`): at most 17 ms past
-  `--timeout`, 48 ms of CPU past `--cpu-ms`, output and memory exact. Bounds and their test
-  wait for Erika's agreement (#181).
+  `--timeout`, 48 ms of CPU past `--cpu-ms`, output and memory exact. Bounds agreed by Erika (100 ms each) and asserted under KVM in
+  `tests/security/limits/test_cpu.py` (#181).
 - The technical report (#189): a first draft is `report/wasmbox-tr.md`, for Erika's review
   (draft due 2026-12-31, the report 2027-01-03). The
   host-call corpus passed under KVM on the manual run of 2026-12-22 (840 checks). Nothing in

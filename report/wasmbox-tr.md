@@ -223,7 +223,7 @@ in the test, not an escape, and it is not settled.
 
 The two limits the host polls let a module run on for tens of milliseconds: at most 17 ms
 past the time limit and 48 ms of CPU past the CPU limit, in this one run. The output and
-memory limits are exact. AOT changes none of them. No test asserts a bound yet.
+memory limits are exact. AOT changes none of them. A security test now holds each polled limit to 100 ms under KVM.
 
 ## 6. Security evaluation: fuzzing
 
@@ -371,7 +371,7 @@ measured: this is an order of work argued from counts, not a result.
 - **Not attempted:** a VM escape, attacks on KVM or the host kernel, side channels (the
   guest's clock resolves about 18 ns), speculative execution, denial of service against the
   host beyond the stated limits.
-- **Not finished:** a test that holds limit latency to a bound; anything measured for the baselines' attack surface; the nightly fuzzing job.
+- **Not finished:** anything measured for the baselines' attack surface; the nightly fuzzing job.
 - **The threat model is a draft**, with fifteen stated gaps, most of them open.
 - **Trusted without test:** the host kernel, KVM, firmware, the host's QEMU build (not
   pinned on the Pi), the user's own account.

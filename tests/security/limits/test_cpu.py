@@ -6,6 +6,11 @@
   which spends its time in the host and barely uses fuel.
 - `--cpu-ms` also stops a `memory.fill` loop, which does 64 KiB of work per fuel unit.
 - The wall clock (`--timeout`) still stops a module when no other limit is set.
+- Under KVM, how far past a limit the loop gets is bounded (#181): at most 100 ms of wall
+  clock past `--timeout`, and at most 100 ms of QEMU's CPU time past `--cpu-ms`. The Pi's
+  first measurement was 17 ms and 48 ms at worst (bench/m3_limits.py, 20 runs each); the
+  host enforces both the same way for `--aot`, which that bench measures beside this. Under
+  TCG the times mean nothing and the two bounds are skipped, by name.
 - With `--fuel`, a module that runs code at instantiation (a start section) is refused, and a
   module can't pass for running out of fuel through an import named like the fuel exception
   (refused at load since ADR 0007).
@@ -24,6 +29,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.dirname(HERE)))
 WASMBOX = os.path.join(ROOT, "unikernel", "host", "wasmbox")
 SCRATCH = tempfile.mkdtemp(prefix="wasmbox-sec.")
 failures, count = [], 0
+PAST_MS = 100  # the most a module may run past --timeout (wall clock) or --cpu-ms (QEMU's CPU)
 
 
 def check(name, cond, detail=""):
@@ -85,6 +91,15 @@ def module(path, body, start=False, fake=False):
     return path
 
 
+def bound(what, r, past_ms):
+    """Under KVM, the run stopped within PAST_MS of its limit; past_ms None: not reported."""
+    label = "%s: the loop stops within %d ms of the limit (KVM)" % (what, PAST_MS)
+    if r.get("accel") != "kvm":
+        print("  skip  %s: accel %s" % (label, r.get("accel")))
+        return
+    check(label, past_ms is not None and past_ms <= PAST_MS, (past_ms, r))
+
+
 def run(mod, *flags):
     j = os.path.join(SCRATCH, "r.json")
     p = subprocess.run([sys.executable, WASMBOX, "run", "--json", j, *flags, mod],
@@ -111,6 +126,7 @@ check("fuel: an empty infinite loop stops with status fuel", r["status"] == "fue
 p, r = run(spin, "--cpu-ms", "1500", "--timeout", "120")
 check("cpu-ms: an empty infinite loop stops with status cpu-limit", r["status"] == "cpu-limit"
       and p.returncode == 124 and p.stdout == GO_OUT, (p.stdout, r))
+bound("cpu-ms", r, None if r.get("qemu_cpu_ms") is None else r["qemu_cpu_ms"] - 1500)
 p, r = run(rand, "--fuel", str((1 << 31) - 1), "--cpu-ms", "1500", "--timeout", "120")
 check("cpu-ms: a random_get loop (time in the host, little fuel) stops with status cpu-limit",
       r["status"] == "cpu-limit" and p.stdout == GO_OUT, (p.stdout, r))
@@ -120,6 +136,7 @@ check("cpu-ms: a memory.fill loop (64 KiB per dispatch) stops with status cpu-li
 p, r = run(spin, "--timeout", "5")
 check("timeout: with no other limit, the wall clock stops the loop", r["status"] == "timeout"
       and p.returncode == 124 and p.stdout == GO_OUT, (p.stdout, r))
+bound("timeout", r, None if r.get("seconds") is None else (r["seconds"] - 5) * 1000)
 p, r = run(early, "--fuel", "1000000", "--timeout", "120")
 check("fuel: a module with a start section (runs before fuel applies) is refused",
       r["status"] == "refused" and p.stdout == b"", (p.stdout, r))
