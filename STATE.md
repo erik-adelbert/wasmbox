@@ -56,11 +56,14 @@ TCG, `-cpu cortex-a72`:
   only and the issues name the target and the run; inputs and logs are uploaded only
   encrypted to the key in the repository variable `FUZZ_AGE_RECIPIENT`, which is Erika's to
   set (`design/erika.md` 6g, optional). `bench/m3_limits.py` (#181) is a step of the Pi's
-  `aot` bench job, on manual and weekly runs; it hasn't run there yet, and its first results
-  set the limit bounds.
+  `aot` bench job, on manual and weekly runs; first run 2026-12-22
+  (`bench/results/m3-limits-20261222T224144Z-5f6617818e57.json`): at most 17 ms past
+  `--timeout`, 48 ms of CPU past `--cpu-ms`, output and memory exact. Bounds and their test
+  wait for Erika's agreement (#181).
 - The technical report (#189): a first draft is `report/wasmbox-tr.md`, for Erika's review
-  (draft due 2026-12-31, the report 2027-01-03). Its pending parts wait for the Pi: limit
-  latency (#181), the baselines' attack-surface rows (#187), the host-call corpus under KVM.
+  (draft due 2026-12-31, the report 2027-01-03). The
+  host-call corpus passed under KVM on the manual run of 2026-12-22 (840 checks). Nothing in
+  the report is pending a measurement; what isn't finished is in its section 9.
 - Attack surface (#186): the method is `design/threat-model.md` section 9, and
   `bench/m3_surface.py` measures WasmBox's rows (QEMU's system calls under `strace`, cold and
   pooled; its devices and KVM's exit counters over QMP). Run on the Pi

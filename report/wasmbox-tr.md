@@ -1,7 +1,6 @@
 # WasmBox: a unikernel and a WebAssembly runtime as a sandbox for untrusted code
 
-Technical report, draft of 2026-12-22. Status: **draft for Erika's review**; parts marked
-*pending* wait for a measurement or a check not yet made.
+Technical report, draft of 2026-12-22. Status: **draft for Erika's review**; section 9 lists what is not finished.
 
 This is a study, not a definitive evaluation. It reports what was built, what was measured on
 one machine, what a first security evaluation found, and what it leaves open. Section 9 lists
@@ -201,9 +200,7 @@ main, the host-call corpus on manual and weekly runs.
   memory, descriptors never opened, directories used as files, paths that are long, hold a
   NUL, climb with `..` or are absolute. Each call must return an error or trap, and the next
   check in the same run must pass. **840 checks (754 hostile calls, 86 controls), all held** under
-  emulation. *Pending:* its
-  first pass under KVM (it takes about 25 minutes on the Pi and runs on manual and weekly
-  runs).
+  emulation and, on the manual run of 2026-12-22, on the Pi under KVM.
 
 Two behaviours worth knowing came out of them, neither a breach: under AOT a tail-recursive
 loop never exhausts the stack and is stopped only by the time or CPU limit; and WAMR
@@ -214,8 +211,19 @@ suites ended as a normal exit in one of three local runs under emulation (#199, 
 read it makes stays inside the module's own memory; the reading so far is a wrong assumption
 in the test, not an escape, and it is not settled.
 
-**Limit latency** (how long a module keeps running past each limit): the measurement exists
-(`bench/m3_limits.py`) and has not yet run on the Pi. *Pending.*
+**Limit latency** (how far a module gets past each limit; Pi, KVM, 20 cold runs each,
+`bench/results/m3-limits-20261222T224144Z-5f6617818e57.json`):
+
+| Limit | Interpreted | AOT |
+|---|---|---|
+| `--timeout 2`: seconds past the limit, median (range) | 0.014 (0.009–0.016) | 0.012 (0.009–0.017) |
+| `--cpu-ms 1500`: QEMU CPU ms past the limit, median (range) | 41 (22–48) | 40.5 (22–47) |
+| `--max-output 64K`: most stdout bytes received | 65,408 | 65,408 |
+| `--memory 4M`: pages reached before `memory.grow` fails | 64 of 64 | 64 of 64 |
+
+The two limits the host polls let a module run on for tens of milliseconds: at most 17 ms
+past the time limit and 48 ms of CPU past the CPU limit, in this one run. The output and
+memory limits are exact. AOT changes none of them. No test asserts a bound yet.
 
 ## 6. Security evaluation: fuzzing
 
@@ -363,7 +371,7 @@ measured: this is an order of work argued from counts, not a result.
 - **Not attempted:** a VM escape, attacks on KVM or the host kernel, side channels (the
   guest's clock resolves about 18 ns), speculative execution, denial of service against the
   host beyond the stated limits.
-- **Not finished:** limit latency on the Pi; the host-call corpus under KVM; anything measured for the baselines' attack surface; the nightly fuzzing job.
+- **Not finished:** a test that holds limit latency to a bound; anything measured for the baselines' attack surface; the nightly fuzzing job.
 - **The threat model is a draft**, with fifteen stated gaps, most of them open.
 - **Trusted without test:** the host kernel, KVM, firmware, the host's QEMU build (not
   pinned on the Pi), the user's own account.

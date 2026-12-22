@@ -407,8 +407,25 @@ own difference):
   -1. It must reach exactly 64 pages: the limit is synchronous.
 
 The bench stops if a limit doesn't hold, or if `--cpu-ms`'s RLIMIT_CPU backstop is what stopped
-QEMU. It records `disk_io` and `filesystems` like the AOT bench. Run it on the Pi by hand (CI
-wiring would be a `harness` PR); results: none yet.
+QEMU. It records `disk_io` and `filesystems` like the AOT bench. It is a step
+of the Pi's `aot` bench job, on manual and weekly runs.
+
+Results (`bench/results/m3-limits-20261222T224144Z-5f6617818e57.json`, 20 runs each, cold):
+
+| Limit | Interpreted | AOT |
+|---|---|---|
+| `--timeout 2`: seconds past the limit, median (range) | 0.014 (0.009–0.016) | 0.012 (0.009–0.017) |
+| `--cpu-ms 1500`: QEMU CPU ms past the limit, median (range) | 41 (22–48) | 40.5 (22–47) |
+| `--max-output 64K`: most stdout bytes received | 65,408 | 65,408 |
+| `--memory 4M`: pages reached before `memory.grow` fails | 64 of 64 | 64 of 64 |
+
+- The time and CPU limits are polled from the host: a module runs 9 to 17 ms past
+  `--timeout` and 22 to 48 ms of CPU past `--cpu-ms` (the poll is every 20 ms; QEMU's own
+  exit is in the figure). AOT and the interpreter don't differ.
+- The output and memory limits are exact: the cap is the output disk's size (65,408 bytes
+  of stdout fit under 64 KiB with the framing), and `memory.grow` fails at the limit's page.
+- Stopping a flooding module costs 2 to 3 ms over a module that writes one chunk and exits.
+- No bound is asserted by a test yet (#181).
 
 ## M2: AOT, the spike (#111)
 
