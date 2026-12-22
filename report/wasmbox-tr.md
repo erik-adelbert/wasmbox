@@ -267,7 +267,7 @@ loader in an attacker's reach.
 
 ## 7. Attack surface
 
-*The baselines' rows are pending.* The method (`design/threat-model.md`, section 9) counts, for each
+*The baselines are compared by policy only; nothing of theirs is measured.* The method (`design/threat-model.md`, section 9) counts, for each
 sandbox's boundary process, the host system calls in reach by policy and as observed over six
 workloads, the devices a guest sees, and the VM exits it causes. It counts interfaces; it
 does not rank sandboxes.
@@ -277,9 +277,11 @@ WasmBox's rows, from the code and one run on the Pi under KVM
 
 - **Policy:** both seccomp filters on QEMU are denylists. They refuse what an escaped QEMU
   would most want (spawning, changing privilege, connecting, tracing) and leave every other
-  system call open. Landlock, not seccomp, is what limits files. gVisor and Firecracker are
-  reported to use allowlists (not yet checked against their sources, #187); this is the weak
-  point of WasmBox's row.
+  system call open. Landlock, not seccomp, is what limits files. This is the weak
+  point of WasmBox's row. Read from their sources at the pinned versions, Firecracker and
+  gVisor's Sentry both run under allowlists (59 calls; 59 to 82 by configuration), restrict
+  `ioctl` to named requests and forbid new executable mappings. QEMU under WasmBox has none
+  of the three.
 - **System calls observed:** QEMU made 48 distinct system calls over the six workloads, the
   same set interpreted and AOT; a pooled slot adds ten for its control socket and the slot's
   exit. Most are set-up: **while the guest runs, QEMU makes 24** (27 in a pooled slot). An
@@ -293,13 +295,16 @@ WasmBox's rows, from the code and one run on the Pi under KVM
   virtio transports, a PCIe host bridge, two flash banks and a firmware-configuration
   device. That is QEMU code a hostile guest can drive for nothing in return.
 
-*Pending:* the baselines' rows (#187), without which these numbers have nothing to stand
-beside.
+*Not done:* anything measured for the baselines (their observed calls, devices and exits),
+and Podman's default profile, which wasn't read. A filter's length is not its strength, and
+this comparison is of policies as written.
 
 **G2, tier 2** (a separate uid or namespaces per slot): decided out of this milestone unless
 the table shows it matters. What is known so far adds two open surfaces beside QEMU's uid:
-its unfiltered system calls and its unused devices. Which matters more is not
-assessed (#188).
+its unfiltered system calls and its unused devices. The comparison
+suggests an order: an allowlist for QEMU once the guest runs looks cheap (24 calls seen) and
+closes the widest gap; a uid and namespaces per slot, which Firecracker's jailer has, is the
+larger change. Neither is built; the assessment proper is #188.
 
 ## 8. Answer to the question, so far
 
@@ -328,7 +333,7 @@ assessed (#188).
 - **Not attempted:** a VM escape, attacks on KVM or the host kernel, side channels (the
   guest's clock resolves about 18 ns), speculative execution, denial of service against the
   host beyond the stated limits.
-- **Not finished:** limit latency on the Pi; the host-call corpus under KVM; the attack-surface rows for the baselines; the nightly fuzzing job.
+- **Not finished:** limit latency on the Pi; the host-call corpus under KVM; anything measured for the baselines' attack surface; the nightly fuzzing job.
 - **The threat model is a draft**, with fifteen stated gaps, most of them open.
 - **Trusted without test:** the host kernel, KVM, firmware, the host's QEMU build (not
   pinned on the Pi), the user's own account.
