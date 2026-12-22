@@ -377,7 +377,7 @@ minute. As your admin user, like 6e. The only step that needs root is installing
   ```bash
   sudo apt-get update && sudo apt-get install -y strace
   ```
-- [ ] Then (the latest green run on `main`; one command per line):
+- [x] Then, on the Pi (the latest green run on `main`; one command per line):
   ```bash
   cd ~
   R=erik-adelbert/wasmbox
@@ -387,14 +387,18 @@ minute. As your admin user, like 6e. The only step that needs root is installing
   gh run download "$RUN" -R $R -n uk-aot -D ~/wb-surface-work/out
   chmod 755 ~/wb-surface-work/out/wamrc/lib/ld-linux-aarch64.so.1
   cd ~/wb-surface && git fetch -q origin main && git checkout -q origin/main -- bench/m3_surface.py
-  WASMBOX_WORK=~/wb-surface-work bench/m3_surface.py --out ~/m3-surface.json
+  sudo sysctl -w kernel.yama.ptrace_scope=1
+  WASMBOX_WORK=~/wb-surface-work bench/m3_surface.py --out ~/m3-surface.json; sudo sysctl -w kernel.yama.ptrace_scope=2
   ```
+  The Pi's hardening (`ptrace_scope = 2`) stops `strace` for an ordinary user; the two
+  `sysctl` calls lower it to Ubuntu's default for the minute the run takes and restore it,
+  whether the script succeeds or not.
   It prints a line per mode, the device count and a line per exit measurement. The `git
   checkout ... -- bench/m3_surface.py` line is only needed until a green run on `main` is
   newer than the script (the JSON records the script's own sha256 beside the commit). If
   the download fails, the artifacts have expired (14 days): start a run with
   `gh workflow run unikernel -R $R` and wait for its two build jobs.
-- [ ] Copy `~/m3-surface.json` into this repo's `bench/results/` on your Mac and tell Claude,
+- [x] Copy `~/m3-surface.json` into this repo's `bench/results/` on your Mac and tell Claude,
   who commits it and fills the table.
 
 ## 7. Your recurring role
