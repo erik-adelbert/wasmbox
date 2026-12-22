@@ -5,9 +5,12 @@ AddressSanitizer and UBSan, in a pinned image (`fuzz/Dockerfile`), with no netwo
 
 ## WAMR's loaders (#182)
 
-`targets/load.c` loads each input with `wasm_runtime_load`, instantiates it with WASI as the
-guest does, and tears it down. Nothing runs: loading and instantiation are what parse the
-module. It is built twice, so each campaign stays on one loader:
+`targets/load.c` takes each input through what the guest does to a module before running it
+(`unikernel/app/main.c`): `wasm_runtime_load`, a walk of the imports and the exports, the WASI
+arguments, instantiation with the guest's stack size and no app heap, then teardown. No module
+code runs: WAMR runs a start function and an exported `_initialize` or `__post_instantiate`
+inside instantiation, so a module that has one is loaded and inspected but not instantiated.
+It is built twice, so each campaign stays on one loader:
 
 - `fuzz-wasm`: inputs that start with the wasm magic, the interpreter's loader. This is the
   attacker's input in WasmBox.
@@ -15,8 +18,11 @@ module. It is built twice, so each campaign stays on one loader:
   `.aot` the attacker supplies (ADR 0009), so its findings are defence in depth.
 
 The build is WAMR at `unikernel/pins.sh`'s commit with `unikernel/patches/wamr-*.patch`
-applied and the product's WAMR configuration plus AOT, for Linux in place of Unikraft. The
-platform layer differs from the guest's; the loaders are the same code.
+applied and the aot kernel's WAMR configuration, for Linux in place of Unikraft.
+`fuzz/build.sh` stops if its WAMR defines differ from `unikernel/app/wamr-sources-aot.uk`'s,
+the platform's aside. The product kernel, which takes the attacker's wasm, is the same
+configuration without AOT. The platform layer differs from the guest's; the loaders are the
+same code. The build and the seeds need a Linux arm64 host (the seeds run the `wamrc` bundle).
 
 ```
 unikernel/build.sh && unikernel/build-wamrc.sh   # the seeds' modules and compiler
@@ -34,12 +40,18 @@ modules; for `fuzz-aot`, each of those compiled by the product's `wamrc` in its 
 
 **What counts as a finding.** A crash, an AddressSanitizer report, a leak in WAMR, or a load
 that takes over 10 s: the input is saved and `run.sh` exits 1. The campaign goes on past it
-(fork mode), so one input doesn't end a run. Two things are recorded without failing the run:
+(fork mode), so one input doesn't end a run. `run.sh` decides by the saved files, not by
+libFuzzer's exit code, and a saved finding fails every later run until its file is moved
+away. Two things are recorded without failing the run:
 
-- UBSan reports, one line per site in `ub-TARGET.txt`. Its alignment check is off: WAMR
-  stores unaligned on purpose, which AArch64 allows.
-- Out-of-memory inputs (`oom-*`): the loader sizes some allocations from counts in the file.
-  In the guest the allocation fails against the VM's fixed RAM and the load is refused.
+- UBSan reports, one line per site in `ub-TARGET.txt`, collected by replaying the corpus in
+  one process after the campaign. Its alignment check is off: WAMR stores unaligned on
+  purpose, which AArch64 allows.
+- Out-of-memory inputs (`oom-*`), when a worker passes its 2 GiB limit.
+
+**Large allocations.** The loaders size some allocations from counts in the file. Here an
+allocation over 256 MiB fails, so the loader's own failure path runs, as it would against a
+guest's fixed RAM. That the guest refuses such a load is not tested here.
 
 **Reproducing.** Run the target on the saved input, in the image:
 
@@ -59,3 +71,8 @@ with one is not the product's WAMR.
 - #192: three unchecked fields in the AOT loader, fixed by
   `unikernel/patches/wamr-aot-bounds.patch` and tested by
   `tests/security/aot/test_aot_loader.py`.
+- The AOT loader isn't hardened against hostile `.aot` files, and keeps yielding findings of
+  that kind (an element segment's table index, checked only by an assertion; an
+  imported-memory count with no array behind it). Further fixes are collected and land
+  together.
+- The interpreter's loader: nothing in the first five-minute runs.

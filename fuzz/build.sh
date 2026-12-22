@@ -4,8 +4,10 @@
 #   fuzz/build.sh
 #
 # In the fuzzing image (fuzz/Dockerfile, pinned): WAMR at unikernel/pins.sh's commit with
-# unikernel/patches/wamr-*.patch applied, the product's WAMR configuration plus AOT
+# unikernel/patches/wamr-*.patch applied, the aot kernel's WAMR configuration
 # (WAMR_CMAKE_FLAGS_AOT, its build type replaced: -O1 -g under the sanitizers), then the targets.
+# The build stops if its WAMR defines differ from unikernel/app/wamr-sources-aot.uk's.
+# The seeds need this host to run the wamrc bundle: Linux arm64.
 # Any $WASMBOX_WORK/fuzz/local-patches/*.patch is applied after the product's and named in
 # bin/build.txt: a build with one is not the product's WAMR.
 # Out: $WASMBOX_WORK/fuzz/bin/fuzz-{wasm,aot}, and seeds in $WASMBOX_WORK/fuzz/seeds/{wasm,aot}
@@ -62,7 +64,17 @@ b=/o/build
 rm -rf "$b"
 cmake -S /r/fuzz -B "$b" -DCMAKE_C_COMPILER=clang-19 -DCMAKE_ASM_COMPILER=clang-19 \
   -DCMAKE_BUILD_TYPE=None -DWAMR_ROOT_DIR="$d" "${flags[@]}" >/dev/null
-make -s -C "$b" -j"$(nproc)" fuzz-wasm fuzz-aot 2>&1 | grep -v '^\[' || true
+make -s -C "$b" -j"$(nproc)" fuzz-wasm fuzz-aot >"$b/make.log" 2>&1 ||
+  { tail -n 40 "$b/make.log" >&2; exit 1; }
+# The loaders must be compiled as the aot kernel's: the same defines, but the platform's.
+defs() { grep -o -- '-D[A-Za-z0-9_]*\(=[^ ]*\)\?' "$@" | sed 's/^[^:]*://' | sort -u |
+  grep -v -e '^-DBH_PLATFORM_' -e '^-D_GNU_SOURCE$' -e '^-DWASM_HAVE_MREMAP' || true; }
+if ! diff <(defs /r/unikernel/app/wamr-sources-aot.uk) \
+    <(grep '^C_DEFINES' "$b/CMakeFiles/vmlib.dir/flags.make" | defs /dev/stdin) >"$b/defs.diff"; then
+  echo "the fuzz build's WAMR defines differ from unikernel/app/wamr-sources-aot.uk:" >&2
+  cat "$b/defs.diff" >&2
+  exit 1
+fi
 cp "$b/fuzz-wasm" "$b/fuzz-aot" /o/bin/
 patches=(/r/unikernel/patches/wamr-*.patch)
 echo "wamr $WAMR_COMMIT, patches: ${patches[*]##*/}" >/o/bin/build.txt
