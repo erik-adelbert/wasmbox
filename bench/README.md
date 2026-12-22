@@ -425,7 +425,9 @@ Results (`bench/results/m3-limits-20261222T224144Z-5f6617818e57.json`, 20 runs e
 - The output and memory limits are exact: the cap is the output disk's size (65,408 bytes
   of stdout fit under 64 KiB with the framing), and `memory.grow` fails at the limit's page.
 - Stopping a flooding module costs 2 to 3 ms over a module that writes one chunk and exits.
-- No bound is asserted by a test yet (#181).
+- Bounds (#181, agreed by Erika): 100 ms for each of the two polled limits, asserted under
+  KVM by `tests/security/limits/test_cpu.py`, interpreted; the other two are exact and
+  already tested (`runio/`, `traps/`).
 
 ## M2: AOT, the spike (#111)
 
