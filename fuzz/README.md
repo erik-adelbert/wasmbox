@@ -1,6 +1,6 @@
 # Fuzzing (M3)
 
-libFuzzer targets for the code that parses hostile bytes. Plain libFuzzer under
+libFuzzer targets for the code that parses bytes it didn't write. Plain libFuzzer under
 AddressSanitizer and UBSan, in a pinned image (`fuzz/Dockerfile`), with no network at run time.
 
 ## WAMR's loaders (#182)
@@ -29,6 +29,7 @@ unikernel/build.sh && unikernel/build-wamrc.sh   # the seeds' modules and compil
 fuzz/build.sh                                    # the targets and the seed corpora
 fuzz/run.sh wasm 3600                            # one hour; exits 1 on a finding
 fuzz/run.sh aot 3600
+fuzz/run.sh input 3600                           # also input-aot, tree
 ```
 
 Everything lands in `$WASMBOX_WORK/fuzz/`: `bin/` (with `build.txt`: commit, patches,
@@ -66,6 +67,50 @@ docker run --rm --network none -v "$WASMBOX_WORK/fuzz":/f \
 to try a fix before it is in `unikernel/patches/`, and names them in `bin/build.txt`. A build
 with one is not the product's WAMR.
 
+## The guest's parsers (#183)
+
+The guest parses two things the host wrote: the input disk and, inside it, the tree region of
+directory grants (`unikernel/io-format.md`). The host builds both, so these parsers are the
+guest's defence against a wrong or compromised host tool, not the attacker's first target.
+The targets run the guest's own files, unchanged: `unikernel/app/uk_runio.c` and
+`uk_grants.c`, and Unikraft's `lib/ukcpio/cpio.c` at the pinned commit. `fuzz/shim/` stands
+for the Unikraft interfaces they use: block devices in memory, the descriptor table, the
+allocators, and the guest's root as a directory in `/tmp`. `targets/runio_unit.c` and
+`grants_unit.c` include the guest's files to reach their file-scope state and to send their
+paths to the shim.
+
+- `fuzz-input` (`targets/input.c`): one input is an input disk. `runio_init` reads the
+  header, argv, env, the module and the tree region. A refused disk gets its refused status.
+  An accepted one has its tree region checked, its stdin read to the end, and output written
+  on both streams past the output disk's cap. Header versions 1 and 2, as the product kernel.
+- `fuzz-input-aot`: the same built with `WASMBOX_AOT`, header version 3, as the aot kernel.
+- `fuzz-tree` (`targets/tree.c`): one input is a tree region. `grants_check`, then
+  `grants_mount` (lib/ukcpio extracts each archive), then `grants_copy_out` as after a
+  module's exit.
+
+What they check beyond the sanitizers; each failure is a finding:
+
+- **Devices:** no request outside a device or over its request size, no write to the input
+  disk.
+- **The output log:** records as `io-format.md` has them, stream output within the cap, one
+  status record last. Each stream's bytes are a prefix of what the target wrote, and all of
+  it unless the status says truncated. stdin gives exactly its region.
+- **Paths:** everything the extractor and the copy-out walk touch is under `/grants`, with
+  no `..` component.
+- **Links:** a tree region the check accepts never asks the extractor for a symbolic or hard
+  link.
+- **Round trip:** each archive written back passes the guest's own archive check, and only
+  read-write grants are written back.
+- A failed `UK_ASSERT`.
+
+Not covered: the kernel command line's parsing in `main.c`, Unikraft's block and filesystem
+layers (the shim replaces them; the filesystem under the extractor is Linux's, with the
+owner's access bits kept so the run goes on), and `make_readonly`'s effect (the shim's
+mount has no read-only state).
+
+**Seeds:** input disks and tree regions from the host's own builders (`wbio.build_input`,
+`wbio.build_tree`).
+
 ## Found so far
 
 - #192: three unchecked fields in the AOT loader, fixed by
@@ -76,3 +121,5 @@ with one is not the product's WAMR.
   imported-memory count with no array behind it). Further fixes are collected and land
   together.
 - The interpreter's loader: nothing in the first five-minute runs.
+- The guest's parsers: nothing in the first one-minute runs. With the guest's archive name
+  check disabled, `fuzz-tree` reports a `..` path within seconds.
