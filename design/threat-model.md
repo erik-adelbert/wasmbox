@@ -313,14 +313,16 @@ contained only by the checks compiled into that fixed code. The other points app
 - **G9. The parsers of attacker bytes are fuzzed only briefly** (M3, `fuzz/README.md`).
   Targets exist for WAMR's two loaders, the guest's input-disk parser and grant unpacker, and
   the host's output parser and copy-back extractor. Budgets so far are five to thirty
-  minutes a target; the nightly job (#185) is what turns that into continuous running.
-  Found: seven unchecked fields in WAMR's AOT loader, the worst a write past a table's
-  storage at instantiation. No attacker reaches that loader (the host compiles, or the file
-  is pinned: ADR 0009), so the seven checks WasmBox now carries
+  minutes a target; the nightly job (#185, not yet running) is what turns that into continuous
+  running.
+  Found: seven unchecked fields in WAMR's AOT loader, one of them a write past a table's
+  storage at instantiation. No attacker reaches that loader (the host compiles, the file is pinned, or it comes from the
+  per-user cache, re-hashed on read: ADR 0009), so the seven checks WasmBox now carries
   (`unikernel/patches/wamr-aot-bounds.patch`, `tests/security/aot/test_aot_loader.py`) are
   defence in depth; the loader is not hardened against hostile files, and the rule that
   keeps attackers from it is load-bearing. Nothing found in the interpreter's loader, the
-  guest's parsers or the host's. Not fuzzed: WAMR's WASI layer (the host-call corpus covers
+  guest's parsers or the host's. Not fuzzed: `wamrc`, which parses the module on the host
+  inside its jail; WAMR's WASI layer (the host-call corpus covers
   it case by case), the interpreter itself, the kernel command line's parser.
 - **G10. The Docker fallback** (§2 L4): the container has network and no memory limit; on a
   timeout kill the CLI reads the output disk without waiting for the container to exit; the
