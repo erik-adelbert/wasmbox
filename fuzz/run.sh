@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
-# Run one fuzz target for a fixed time (M3, #182, #185).
+# Run one fuzz target for a fixed time (M3, #182, #183, #185).
 #
 #   fuzz/run.sh TARGET SECONDS
 #
-# TARGET: wasm or aot (fuzz/build.sh first). In the fuzzing image, as the calling user, with no
+# TARGET: wasm, aot, input, input-aot or tree (fuzz/build.sh first). In the fuzzing image, as the calling user, with no
 # network. The corpus grows in $WASMBOX_WORK/fuzz/corpus/TARGET, from the seeds in
 # $WASMBOX_WORK/fuzz/seeds/TARGET. Crashes, leaks and timeouts land in
 # $WASMBOX_WORK/fuzz/crashes/TARGET. The log is $WASMBOX_WORK/fuzz/TARGET.log. UBSan's reports
@@ -15,9 +15,9 @@
 set -euo pipefail
 
 here="$(cd "$(dirname "$0")" && pwd)"
-[[ $# -eq 2 ]] || { echo "usage: fuzz/run.sh wasm|aot SECONDS" >&2; exit 2; }
+[[ $# -eq 2 ]] || { echo "usage: fuzz/run.sh wasm|aot|input|input-aot|tree SECONDS" >&2; exit 2; }
 t="$1" secs="$2"
-[[ "$t" == wasm || "$t" == aot ]] || { echo "TARGET: wasm or aot" >&2; exit 2; }
+case "$t" in wasm | aot | input | input-aot | tree) ;; *) echo "TARGET: wasm, aot, input, input-aot or tree" >&2; exit 2 ;; esac
 [[ "$secs" =~ ^[0-9]+$ ]] || { echo "SECONDS: a number" >&2; exit 2; }
 work="${WASMBOX_WORK:-${XDG_CACHE_HOME:-$HOME/.cache}/wasmbox/unikernel}"
 f="$work/fuzz"
@@ -37,7 +37,8 @@ san=(-e ASAN_SYMBOLIZER_PATH=/usr/lib/llvm-19/bin/llvm-symbolizer
   -e ASAN_OPTIONS=allocator_may_return_null=1:max_allocation_size_mb=256
   -e LSAN_OPTIONS=suppressions=/s/lsan.supp:print_suppressions=0
   -e UBSAN_OPTIONS=print_stacktrace=1:report_error_type=1)
-run=(docker run --rm --network none --user "$(id -u):$(id -g)" -e HOME=/tmp "${san[@]}"
+# /tmp in memory: fuzz-tree extracts each input's archives there.
+run=(docker run --rm --network none --tmpfs /tmp --user "$(id -u):$(id -g)" -e HOME=/tmp "${san[@]}"
   -v "$f":/f -v "$here":/s:ro "$image" "/f/bin/fuzz-$t")
 rc=0
 "${run[@]}" -max_total_time="$secs" -max_len=1048576 -timeout=10 -rss_limit_mb=2048 \
