@@ -191,6 +191,7 @@ source release offline, against the image's clang and Debian's pybind11.
 `.github/workflows/fuzz.yml` runs every target each night on a GitHub arm64 runner, never the
 Pi: `fuzz/nightly.sh`, 57 minutes of fuzzing in all (wasm 20, aot 10, output 7, the others 5
 each), after the builds the seeds need. The corpora carry over in the Actions cache.
+`gh workflow run fuzz -f scale=10` runs a tenth of that.
 
 ### Findings
 
@@ -200,10 +201,16 @@ disclosure isn't the workflow's to make. So:
 - the job's log has one line per target: its time, whether it found something, and counts;
 - `fuzz/report.sh` opens one issue per target with findings (label `needs-erika`), or
   comments on the open one. It names the target and the run, nothing else;
-- the saved inputs, the fuzzers' logs and the undefined-behavior sites are uploaded only
+- every night's saved inputs, fuzzers' logs and undefined-behavior sites are uploaded only
   encrypted with `age` to the public key in the repository variable `FUZZ_AGE_RECIPIENT`
-  (`design/erika.md`, 6g). Without it nothing is uploaded: run the target locally;
-- the job fails on a finding, and on a target that didn't run.
+  (`design/erika.md`, 6g). Without a usable key nothing is uploaded: run the target locally;
+- the cache is public as well, and UBSan's reports don't stop a campaign, so a corpus can
+  hold an input that reaches an undefined-behavior site. `fuzz/clean.sh` replays each corpus
+  file alone, UBSan halting, and holds back (out of the cache, into the encrypted upload)
+  every one that doesn't exit 0. The AOT loader has known sites in its relocation code, so
+  much of its corpus is held each night and it gains less from the cache than the others;
+- the job fails on a finding, and on a target that didn't run. Undefined-behavior sites
+  alone don't fail it: the log gives their count.
 
 A crash directory doesn't carry over between nights, so a bug still there is found again
 (when the fuzzer reaches it again) and its issue gets a comment. Triage is by hand, as far

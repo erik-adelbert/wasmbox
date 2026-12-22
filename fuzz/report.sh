@@ -19,14 +19,16 @@ for t in $FOUND; do
   if [[ "${ENCRYPTED:-false}" == true ]]; then
     where="The inputs and logs are in that run's \`fuzz-findings\` artifact, encrypted to the key in the repository variable \`FUZZ_AGE_RECIPIENT\` (kept 30 days)."
   else
-    where="Nothing was uploaded (no \`FUZZ_AGE_RECIPIENT\`). To get the inputs: \`fuzz/build.sh && fuzz/run.sh $t SECONDS\` locally."
+    where="Nothing was uploaded: the repository variable \`FUZZ_AGE_RECIPIENT\` is unset or isn't a usable public key (the run's log says which). To get the inputs, run the target locally (\`fuzz/README.md\`)."
   fi
   body="The nightly fuzz run saved inputs for \`$t\`: $RUN_URL
 
 $where
 
 Details stay out of this public issue until they are triaged (\`fuzz/README.md\`, Findings)."
-  n="$(gh issue list --state open --search "in:title \"$title\"" --json number,title \
+  # The workflow's own issue only: anyone can open one with this title.
+  n="$(gh issue list --state open --author "app/github-actions" \
+    --search "in:title \"$title\"" --json number,title \
     --jq "map(select(.title == \"$title\")) | .[0].number // empty")"
   if [[ -n "$n" ]]; then
     gh issue comment "$n" --body "$body" >/dev/null

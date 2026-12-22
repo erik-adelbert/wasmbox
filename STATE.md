@@ -52,10 +52,12 @@ TCG, `-cpu cortex-a72`:
   watched after merge and fixed forward.
 - Nightly fuzzing (#185): `.github/workflows/fuzz.yml` runs every target each night on a
   GitHub arm64 runner (`fuzz/nightly.sh`, 57 minutes of fuzzing, corpora in the Actions
-  cache). The log and the issues it opens carry counts only; inputs and logs are uploaded
-  only encrypted to the key in the repository variable `FUZZ_AGE_RECIPIENT`, which is
-  Erika's to set (`design/erika.md` 6g, optional). `bench/m3_limits.py` (#181) now runs in the
-  Pi's `aot` bench job, on manual and weekly runs: its first results set the limit bounds.
+  cache, each cleaned of inputs that reach an undefined-behavior site). The log has counts
+  only and the issues name the target and the run; inputs and logs are uploaded only
+  encrypted to the key in the repository variable `FUZZ_AGE_RECIPIENT`, which is Erika's to
+  set (`design/erika.md` 6g, optional). `bench/m3_limits.py` (#181) is a step of the Pi's
+  `aot` bench job, on manual and weekly runs; it hasn't run there yet, and its first results
+  set the limit bounds.
 
 ## Next (agent)
 
