@@ -22,18 +22,24 @@ nothing run:
 - an active element segment's table index, at the table count (one past) and at 2^32 - 1:
   without the check, instantiation indexes the instance's tables with it (an assertion is the
   only check there) and writes the segment's values through what it finds;
-- a table's initial size over its maximum, by one, with the table marked growable and not:
-  without the check a growable table's storage is the maximum's slots while its element
-  segments are bounded by the initial size, so instantiation writes the segment's values past
-  the storage (a heap write whose offset and values come from the file);
+- a table's initial size over its maximum, with the table marked growable and not, and as
+  an imported table: without the check a growable table's storage is the maximum's slots
+  while its element segments are bounded by the initial size, so instantiation writes the
+  segment's values past the storage (a heap write whose offset and values come from the file);
+- the symbol table's length in the relocation section, one byte over what the section holds
+  and 2^32 - 1: without the check the loader validates the symbol strings past the section's
+  end, and past the file's when the section is the last;
 - the imported-memory count, 1 and 2^32 - 1 (wamrc always writes 0: it turns an imported
   memory into a defined one): without the check the count stands with no array behind it,
   and walking the module's imports reads through a null pointer.
 
 The .aot is a small module generated here (two functions, three globals, `__data_end` and
 `__heap_base` exported, one table with one element segment) and compiled by the product's wamrc in its jail, as `wasmbox run --aot`
-compiles. Controls: it runs to its exit as compiled, and with each auxiliary index moved to
-the last global (the largest index the check accepts).
+compiles. Controls: it runs to its exit as compiled, with each auxiliary index moved to
+the last global (the largest index the check accepts), with the element segment made passive
+and its table index out of range (only an active segment's is used), and with the table's
+maximum over its initial size; with the table moved to the imported list it gets past the
+loader, to the guest's import policy.
 
 Needs: unikernel/build.sh aottest, unikernel/build-wamrc.sh.
 Usage: tests/security/aot/test_aot_loader.py
@@ -62,7 +68,7 @@ KERNEL = os.path.join(OUT, "aottest", "wasmbox_qemu-arm64")
 BUNDLE = wbaot.bundle_dir(wbcli.work_dir())
 MiB = 1 << 20
 PARAMS = dict(tag="a08", memory=64 * MiB, out_cap=MiB, tree_cap=0, fuel=0)
-SECTION_INIT_DATA, SECTION_TEXT = 1, 2
+SECTION_INIT_DATA, SECTION_TEXT, SECTION_RELOCATION = 1, 2, 5
 STACK_TOP, DATA_END, HEAP_BASE = 0x8000, 0x9000, 0xA5C0  # the globals' values, each distinct
 FUNCS, GLOBALS, TABLES = 2, 3, 1
 TABLE_SIZE, ELEM_AT = 8, 5  # the table's size, and where its one segment (function f) goes
@@ -266,6 +272,9 @@ def run_cases(scratch):
         refused("the segment's table index at the table count (one past)",
                 put(at, "<I", TABLES), why)
         refused("the segment's table index at 2^32 - 1", put(at, "<I", 0xFFFFFFFF), why)
+        passive = bytearray(put(at, "<I", 0xFFFFFFFF))
+        struct.pack_into("<I", passive, at - 8, 1)  # the segment's mode: bit 0, not active
+        runs("a passive segment, its table index at 2^32 - 1", bytes(passive))
 
     # 6. The table's sizes: element type, flags (1: it has a maximum), growable, a pad byte,
     # then the initial and maximum sizes.
@@ -281,12 +290,37 @@ def run_cases(scratch):
         refused("a growable table whose maximum is under its initial size", bytes(grow), why)
         refused("a table's maximum one under its initial size",
                 put(at + 8, "<I", TABLE_SIZE - 1), why)
+        # The same table as the module's one imported table: the two counts before it (0
+        # imported, 1 defined) become 1 imported, the table, 0 defined.
+        check("the table follows the two table counts",
+              struct.unpack_from("<II", aot, at - 8) == (0, TABLES))
+
+        def imported(table):
+            return (aot[:at - 8] + struct.pack("<I", 1) + table + struct.pack("<I", 0)
+                    + aot[at + 12:])
+        refused("an imported table gets past the loader, to the import policy",
+                imported(aot[at:at + 12]), b"import not allowed")
+        refused("an imported table whose maximum is under its initial size",
+                imported(aot[at:at + 8] + struct.pack("<I", TABLE_SIZE - 1)), why)
 
     # 5. The imported-memory count: the first u32 of the init data section.
     check("the .aot has no imported memory", struct.unpack_from("<I", aot, body)[0] == 0)
     why = b"imported memories are not supported"
     refused("an imported-memory count of 1", put(body, "<I", 1), why)
     refused("an imported-memory count of 2^32 - 1", put(body, "<I", 0xFFFFFFFF), why)
+
+    # 7. The symbol table's length, in the relocation section: after the symbol count and
+    # one offset per symbol.
+    body, n = secs[SECTION_RELOCATION]
+    symbols = struct.unpack_from("<I", aot, body)[0]
+    at = body + 4 + 4 * symbols
+    room = n - (at + 4 - body)  # what the section holds after the length
+    length = struct.unpack_from("<I", aot, at)[0]
+    check("the relocation section holds its %d symbols' strings (%d bytes of %d)"
+          % (symbols, length, room), symbols >= 1 and 0 < length <= room)
+    why = b"unexpected end"
+    refused("a symbol table one byte longer than the section", put(at, "<I", room + 1), why)
+    refused("a symbol table of 2^32 - 1 bytes", put(at, "<I", 0xFFFFFFFF), why)
     print("test_aot_loader: %d/%d passed" % (count - len(failures), count))
     return 1 if failures else 0
 
