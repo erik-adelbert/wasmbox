@@ -58,6 +58,12 @@ TCG, `-cpu cortex-a72`:
   set (`design/erika.md` 6g, optional). `bench/m3_limits.py` (#181) is a step of the Pi's
   `aot` bench job, on manual and weekly runs; it hasn't run there yet, and its first results
   set the limit bounds.
+- Attack surface (#186): the method is `design/threat-model.md` section 9, and
+  `bench/m3_surface.py` measures WasmBox's rows (QEMU's system calls under `strace`, cold and
+  pooled; its devices and KVM's exit counters over QMP). Tried under TCG only: Erika runs it
+  on the Pi (`design/erika.md` 6h; `strace` needs installing). Already seen: both seccomp
+  filters are denylists, and the `virt` machine gives the guest 46 devices where the
+  product needs a handful. The baselines' rows are #187.
 
 ## Next (agent)
 
