@@ -82,6 +82,27 @@ a native probe kernel:
   nothing and removing a stale file: an `.aot` other than the pinned one, one with an LSE
   atomic, a wasm other than the pinned one, another bundle, other flags. Where the build ran
   (CI), each `out/blessed/*.aot` has exactly its pinned sha256 and size.
+- `traps/test_traps.py`: the WASM trap corpus (#179, M3). Every check that keeps a module in
+  its sandbox, crossed one at a time, interpreted and `--aot` (73 cases each):
+  - loads and stores at every width just past memory, at 2^32 - 1, through offsets;
+  - `memory.grow` under `--memory` and the module's own maximum;
+  - `memory.fill`, `memory.copy` and `memory.init` across the end of memory or the segment;
+  - `call_indirect` past the table, into an empty slot and with the wrong type;
+    `table.get` and `table.set` past the table;
+  - non-tail recursion; `unreachable`; division by zero; `INT_MIN / -1`; NaN and out-of-range
+    float conversions.
+
+  Each case must trap with WAMR's exception named, print only what came before, and leave a
+  `:rw` grant as it was. A control one step inside each bound must exit 0 and write back.
+- `traps/test_hostcalls.py`: the WASI host-call abuse corpus (#180, M3). Each allowlisted
+  import is called with hostile arguments: pointers at and across the end of memory and at
+  2^32 - 1, lengths and counts of 2^32 - 1, iovecs past memory or overlapping, fds never
+  opened at every fd argument, a directory used as a file, and paths that are long, contain a
+  NUL, use `..` or are absolute; every other path argument is a real name. That's 377 cases and
+  43 controls in each mode. Each call must return an errno (the guest then keeps working; EBADF
+  for a bad fd, EILSEQ for a NUL), or WAMR's -1 on an iovec count overflow, or trap on WAMR's
+  bounds check. Each control must get past the argument checks. A file outside the grant,
+  one case's `..` target, must stay unchanged.
 - `aot/test_blessed_suites.py`: blessed runs through the security suites' themes, and
   adversarial scripts (#152, ADR 0009 decision 10). Blessed CPython and QuickJS, each run
   checked to be `aot-blessed`: the environment is what was given, nothing outside the grants
