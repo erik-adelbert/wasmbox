@@ -363,7 +363,9 @@ minute. As your admin user, like 6e. The only step that needs root is installing
   ```
   It prints a line per mode, the device count and a line per exit measurement. The `git
   checkout ... -- bench/m3_surface.py` line is only needed until a green run on `main` is
-  newer than the script.
+  newer than the script (the JSON records the script's own sha256 beside the commit). If
+  the download fails, the artifacts have expired (14 days): start a run with
+  `gh workflow run unikernel -R $R` and wait for its two build jobs.
 - [ ] Copy `~/m3-surface.json` into this repo's `bench/results/` on your Mac and tell Claude,
   who commits it and fills the table.
 

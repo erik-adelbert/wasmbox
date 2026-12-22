@@ -17,7 +17,8 @@ through QEMU the host kernel's system calls and KVM. Three measurements, none ne
    before any guest code (-S), asked over QMP for its device tree (info qtree) and its flat
    memory map (info mtree -f): the devices on the machine and the regions QEMU emulates
    (i/o), which are the guest's ways into QEMU's code.
-3. kvm_exits (KVM only): the same QEMU with a workload, run to the guest's shutdown
+3. kvm_exits (KVM; under --allow-tcg the flow runs and finds no counters): the same QEMU
+   with a workload, run to the guest's shutdown
    (-no-shutdown keeps QEMU for the question), then QMP query-stats: KVM's own counters for
    the VM and its vCPU, the exits by class among them. QEMU 7.1 and Linux 5.14 at least;
    whatever fails here is recorded as an error, not fatal.
@@ -75,6 +76,16 @@ def parse_trace(path):
     """QEMU's system calls in an `strace -f` log: per phase, {name: count}; the ioctl
     requests; the refused calls. QEMU's processes are those that exec it, and their threads."""
     root, cut = {}, set()  # tid -> its QEMU's pid; the QEMUs past their first KVM_RUN
+    # strace often prints a new thread's first calls before its parent's clone returns: the
+    # parents are read first.
+    parent = {}
+    with open(path, errors="replace") as f:
+        for line in f:
+            m = LINE.match(line)
+            if m and (m.group(2) or m.group(3)) in ("clone", "clone3", "fork", "vfork"):
+                r = re.search(r"= (\d+)$", line.strip())
+                if r:
+                    parent.setdefault(int(r.group(1)), int(m.group(1)))
     phases = {"before_guest": {}, "guest_running": {}}
     ioctls, refused, qemus = {}, {}, 0
     with open(path, errors="replace") as f:
@@ -92,13 +103,13 @@ def parse_trace(path):
                     qemus += 1
                 continue
             if tid not in root:
-                continue
+                up = parent.get(tid)
+                while up is not None and up not in root:
+                    up = parent.get(up)
+                if up is None:
+                    continue
+                root[tid] = root[up]
             q = root[tid]
-            call = name or resumed
-            if call in ("clone", "clone3", "fork", "vfork"):
-                r = re.search(r"= (\d+)$", line.strip())
-                if r:
-                    root[int(r.group(1))] = q
             if name is None:  # the call was counted where it began
                 e = REFUSED.search(rest)
                 if e:
@@ -106,7 +117,7 @@ def parse_trace(path):
                     refused[resumed][e.group(1)] += 1
                 continue
             if name == "ioctl":
-                req = re.match(r"\d+, ([A-Za-z0-9_]+(?: or [A-Za-z0-9_]+)*)", rest)
+                req = re.match(r"\d+, (_IOC\([^)]*\)|[A-Za-z0-9_]+(?: or [A-Za-z0-9_]+)*)", rest)
                 req = req.group(1) if req else "?"
                 ioctls[req] = ioctls.get(req, 0) + 1
                 if req == "KVM_RUN":
@@ -229,8 +240,8 @@ def pooled(scratch, mods, mode, env, accel):
                     pool.stderr.read().decode(errors="replace")[-400:]))
             time.sleep(0.1)
         for name in WORKLOADS:
-            cmd, j = run_args(scratch, name, mods, mode, ["--pool", sock])
             for _ in range(600):  # until the slot is paused and ready again
+                cmd, j = run_args(scratch, name, mods, mode, ["--pool", sock])  # a fresh grant
                 p = subprocess.run(cmd, capture_output=True, timeout=1200, env=env)
                 try:
                     with open(j) as f:
@@ -245,9 +256,11 @@ def pooled(scratch, mods, mode, env, accel):
                 m1.die("%s %s: not a pooled run: %s" % (name, mode, r))
             per[name] = {"accel": r.get("accel")}
     finally:
-        os.killpg(pool.pid, signal.SIGTERM)
         try:
+            os.killpg(pool.pid, signal.SIGTERM)
             pool.wait(timeout=60)
+        except ProcessLookupError:
+            pool.wait()
         except subprocess.TimeoutExpired:
             os.killpg(pool.pid, signal.SIGKILL)
             pool.wait()
@@ -303,7 +316,7 @@ class Qmp:
                 self.events.append(r["event"])
 
 
-def boot(scratch, accel, kernel, module, aot, extra):
+def boot(scratch, accel, kernel, module, aot, extra, argv=(), cap=1 << 20):
     """QEMU as the cold path starts it (wbcli.qemu_command, the jail), plus `extra` and a QMP
     socket in its run directory. Returns (process, Qmp, the run directory, the output disk's
     size)."""
@@ -312,11 +325,11 @@ def boot(scratch, accel, kernel, module, aot, extra):
     tag = os.urandom(8).hex()
     rootfs = os.path.join(d, "rootfs.cpio")
     wbio.write_rootfs(rootfs)
-    wbio.build_input(os.path.join(d, "in.img"), module, ["m.wasm"],
-                     params=wbio.pack_params(tag, 64 << 20, 1 << 20, 0, 0, aot=aot))
-    size = wbio.make_output(os.path.join(d, "out.img"), 1 << 20)
+    wbio.build_input(os.path.join(d, "in.img"), module, ["m.wasm"] + list(argv),
+                     params=wbio.pack_params(tag, 64 << 20, cap, 0, 0, aot=aot))
+    size = wbio.make_output(os.path.join(d, "out.img"), cap)
     cmd, container = wbcli.qemu_command(accel, kernel, rootfs, d, 0, tag, 256, 64 << 20,
-                                        max_output=1 << 20)
+                                        max_output=cap)
     if container:
         m1.die("needs qemu-system-aarch64 on the host")
     qmp = os.path.join(d, "qmp.sock")
@@ -327,7 +340,13 @@ def boot(scratch, accel, kernel, module, aot, extra):
     finally:
         if jail:
             jail.close()
-    return proc, Qmp(qmp, proc), d, size
+    try:
+        return proc, Qmp(qmp, proc), d, size
+    except BaseException:
+        proc.kill()
+        proc.wait()
+        proc.stdout.close()
+        raise
 
 
 def stop(proc, q):
@@ -357,8 +376,9 @@ def devices(scratch, accel, kernel, module):
     view = mtree.split('FlatView #')
     system = next((v for v in view if 'AS "memory"' in v), mtree)
     io = {}
-    for m in re.finditer(r"^\s*([0-9a-f]{16})-([0-9a-f]{16}) \(prio -?\d+, i/o\): (\S+)",
-                         system, re.M):
+    # romd too (the flash banks): reads are memory, writes go to the device's code.
+    for m in re.finditer(r"^\s*([0-9a-f]{16})-([0-9a-f]{16}) \(prio -?\d+, (?:i/o|romd)\): "
+                         r"(\S+)", system, re.M):
         n = int(m.group(2), 16) - int(m.group(1), 16) + 1
         e = io.setdefault(m.group(3), {"regions": 0, "bytes": 0})
         e["regions"] += 1
@@ -368,8 +388,12 @@ def devices(scratch, accel, kernel, module):
             "io_region_count": sum(e["regions"] for e in io.values())}
 
 
-def kvm_exits(scratch, kernel, module, aot):
-    proc, q, d, size = boot(scratch, "kvm", kernel, module, aot, ["-no-shutdown"])
+def kvm_exits(scratch, accel, kernel, module, aot, name):
+    """KVM's counters after workload `name` ran to the guest's shutdown. Under TCG (for
+    trying the flow) the counters are none."""
+    _, flags, argv, want, _ = WORKLOADS[name]
+    cap = int(flags[flags.index("--max-output") + 1]) if "--max-output" in flags else 1 << 20
+    proc, q, d, size = boot(scratch, accel, kernel, module, aot, ["-no-shutdown"], argv, cap)
     try:
         q.cmd("cont")
         q.wait_event("SHUTDOWN")
@@ -380,13 +404,15 @@ def kvm_exits(scratch, kernel, module, aot):
                 if entry.get("provider") != "kvm":
                     continue
                 for s in entry.get("stats", []):
-                    if isinstance(s.get("value"), int):
+                    if isinstance(s.get("value"), int) and not isinstance(s["value"], bool):
                         k = "%s.%s" % (target, s["name"])
                         out[k] = out.get(k, 0) + s["value"]
     finally:
         stop(proc, q)
     res = wbio.parse_output(os.path.join(d, "out.img"), size)
-    return {"status": res.status, "stats": dict(sorted(out.items()))}
+    if not res.status or res.status[0] != want:
+        raise RuntimeError("the guest ended as %r, not %s" % (res.status or res.error, want))
+    return {"status": res.status[0], "stats": dict(sorted(out.items()))}
 
 
 def main():
@@ -439,10 +465,14 @@ def main():
                             len(res["pooled"][mode]["guest_running"]),
                             len(res["pooled"][mode]["before_guest"])), file=sys.stderr)
         hello = os.path.join(scratch, "hello.wasm")
-        res["devices"] = devices(scratch, accel, kernels["interp"], hello)
-        print("bench: %d devices, %d emulated i/o regions" % (
-            res["devices"]["device_count"], res["devices"]["io_region_count"]), file=sys.stderr)
-        if kvm:
+        try:
+            res["devices"] = devices(scratch, accel, kernels["interp"], hello)
+        except (RuntimeError, OSError, ValueError) as e:
+            res["devices"] = {"error": m1.public(str(e))}
+        print("bench: %s devices, %s emulated regions" % (
+            res["devices"].get("device_count", "no"),
+            res["devices"].get("io_region_count", "no")), file=sys.stderr)
+        if kvm or a.allow_tcg:
             for mode in ("interp", "aot"):
                 res["kvm_exits"][mode] = {}
                 for name in EXIT_WORKLOADS:
@@ -454,13 +484,14 @@ def main():
                             path = os.path.join(scratch, "m.aot")
                             with open(path, "wb") as f:
                                 f.write(code)
-                        res["kvm_exits"][mode][name] = kvm_exits(scratch, kernels[mode], path,
-                                                                 mode == "aot")
+                        res["kvm_exits"][mode][name] = kvm_exits(
+                            scratch, accel, kernels[mode], path, mode == "aot", name)
                     except (RuntimeError, OSError, ValueError, wbaot.CompileError) as e:
                         res["kvm_exits"][mode][name] = {"error": m1.public(str(e))}
                     print("bench: kvm exits %s %s: %s" % (mode, name, m1.public(str(
                         res["kvm_exits"][mode][name].get("stats", {}).get(
-                            "vcpu.exits", res["kvm_exits"][mode][name].get("error"))))),
+                            "vcpu.exits", res["kvm_exits"][mode][name].get(
+                                "error", "no counters (TCG)"))))),
                           file=sys.stderr)
     finally:
         shutil.rmtree(scratch, ignore_errors=True)
@@ -471,6 +502,7 @@ def main():
         "benchmark": "m3-surface",
         "date": now.isoformat(timespec="seconds"),
         "commit": commit,
+        "script_sha256": m1.sha256(os.path.abspath(__file__)),
         "kvm": kvm,
         "machine": m1.machine(),
         "kernel": platform.release(),
@@ -487,7 +519,8 @@ def main():
         "policy": {
             "qemu_sandbox": wbcli.SANDBOX[1],
             "jail_seccomp": {"EACCES": list(wbjail.EACCES_CALLS),
-                             "EPERM": list(wbjail.EPERM_CALLS),
+                             "EPERM": [c for c in wbjail.EPERM_CALLS if c in wbjail.ARCHES.get(
+                                 platform.machine(), (None, {}))[1]],
                              "ENOSYS": list(wbjail.ENOSYS_CALLS),
                              "socket": "AF_UNIX only", "foreign_abi": "killed"},
             "note": "Both filters are denylists: every other system call the kernel has is "

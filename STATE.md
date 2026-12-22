@@ -55,7 +55,7 @@ TCG, `-cpu cortex-a72`:
   pooled; its devices and KVM's exit counters over QMP). Tried under TCG only: Erika runs it
   on the Pi (`design/erika.md` 6h; `strace` needs installing). Already seen: both seccomp
   filters are denylists, and the `virt` machine gives the guest 46 devices where the
-  product uses a handful. The baselines' rows are #187.
+  product needs a handful. The baselines' rows are #187.
 
 ## Next (agent)
 

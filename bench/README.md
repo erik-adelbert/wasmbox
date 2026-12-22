@@ -559,10 +559,12 @@ bench/m3_surface.py [--allow-tcg] [--out FILE]
   first `KVM_RUN`; under TCG everything is in `before_guest`), `ioctl_requests`, `refused`
   (EPERM, EACCES, ENOSYS: the filters), and the number of QEMU processes seen. The pooled
   runs go through a pool of one slot started with `--cgroup none`.
-- **`results.devices`:** the machine's devices and the emulated regions of guest memory,
-  from QEMU over QMP, before any guest code.
-- **`results.kvm_exits`** (KVM only): per workload, KVM's counters for the VM and its vCPU
-  after the guest shut down. An error here is recorded, not fatal.
+- **`results.devices`:** the machine's devices and the emulated regions of guest memory
+  (`i/o` and `romd` in QEMU's flat view), from QEMU over QMP, before any guest code.
+- **`results.kvm_exits`** (KVM): per workload (three that end by themselves), KVM's
+  counters for the VM and its vCPU after the guest shut down, the guest's status checked.
+  An error in this part or in `devices` is recorded, not fatal. Under TCG the flow runs and
+  the counters are empty.
 - **`policy`:** the two seccomp denylists as the code has them.
 
 It takes about a minute. Under TCG the sets are TCG's (no `KVM_RUN`, no KVM `ioctl`s, more

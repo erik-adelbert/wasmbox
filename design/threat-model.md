@@ -385,18 +385,20 @@ the exit classes, which TCG doesn't have.
   `connect`, `ptrace`, `process_vm_*`, the metadata calls, `io_uring_setup`; `socket` for
   `AF_UNIX` only; a foreign ABI is killed). Every other system call the kernel has is open
   to QEMU. Landlock, not seccomp, is what limits the files. This is the weak point of the
-  row: gVisor's Sentry and Firecracker run under allowlists.
+  row: gVisor's Sentry and Firecracker are documented as running under allowlists (to be
+  checked against their sources for #187).
 - **Observed under TCG:** 48 distinct system calls over the six workloads, cold, the same
   set interpreted and AOT. A pooled slot adds ten, all for its QMP socket and the slot's
   exit (`socket`, `bind`, `listen`, `accept4`, `sendmsg`, `recvmsg`, `getsockname`,
   `getpeername`, `unlinkat`, `exit`). The filters refused `io_uring_setup` and `clone3`
   (ENOSYS: QEMU falls back), and Landlock refused one `openat` per run (of the current
-  directory).
+  directory) and, in a pooled slot that exits by itself, the `unlinkat` of its QMP socket.
 - **Devices:** the product asks for two `virtio-blk` disks and a serial port, with
-  `-nodefaults` and no NIC. The `virt` machine still gives the guest 46 devices and 45
+  `-nodefaults` and no NIC. The `virt` machine still gives the guest 46 devices and 47
   emulated regions: 32 `virtio-mmio` transports (30 empty), a PCIe host bridge with its
   configuration space and windows, two flash banks, `fw_cfg`, the PL011 UART, a PL031 clock,
-  a PL061 GPIO with its power key, and the GIC. The guest's kernel uses the disks, the UART
-  and the GIC. The rest is QEMU code a hostile guest can drive for nothing in return: a
+  a PL061 GPIO with its power key, and the GIC. The product needs the disks, the UART
+  and the GIC (what else Unikraft's platform code probes isn't measured here). The rest is
+  QEMU code a hostile guest can drive for nothing in return: a
   candidate for trimming (a smaller machine type, or `virt` options), not yet tried.
 
