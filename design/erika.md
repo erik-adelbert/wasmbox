@@ -339,6 +339,34 @@ at the version `bench/build-wamrc.sh` pins (about 130 MB with its dependencies).
   Expected: `1:19.1.1-1ubuntu1~24.04.2`. If apt says that version isn't available, paste its
   output here: Ubuntu has moved on, and the pin in `bench/build-wamrc.sh` must follow.
 
+## 6h. Pi: WasmBox's attack-surface rows (#186)
+
+`bench/m3_surface.py` traces QEMU with `strace` over six workloads, cold and pooled, and asks
+QEMU for its devices and KVM's exit counters (`design/threat-model.md` section 9). About a
+minute. As your admin user, like 6e. The only step that needs root is installing `strace`.
+
+- [ ] On the Pi, once:
+  ```bash
+  sudo apt-get update && sudo apt-get install -y strace
+  ```
+- [ ] Then (the latest green run on `main`; one command per line):
+  ```bash
+  cd ~
+  R=erik-adelbert/wasmbox
+  read -r RUN SHA < <(gh run list -R $R -w unikernel -b main -s success -L 1 --json databaseId,headSha -q '.[0]|"\(.databaseId) \(.headSha)"')
+  rm -rf ~/wb-surface ~/wb-surface-work && git clone -q https://github.com/$R ~/wb-surface && git -C ~/wb-surface checkout -q "$SHA"
+  gh run download "$RUN" -R $R -n uk-m1 -D ~/wb-surface-work/out
+  gh run download "$RUN" -R $R -n uk-aot -D ~/wb-surface-work/out
+  chmod 755 ~/wb-surface-work/out/wamrc/lib/ld-linux-aarch64.so.1
+  cd ~/wb-surface && git fetch -q origin main && git checkout -q origin/main -- bench/m3_surface.py
+  WASMBOX_WORK=~/wb-surface-work bench/m3_surface.py --out ~/m3-surface.json
+  ```
+  It prints a line per mode, the device count and a line per exit measurement. The `git
+  checkout ... -- bench/m3_surface.py` line is only needed until a green run on `main` is
+  newer than the script.
+- [ ] Copy `~/m3-surface.json` into this repo's `bench/results/` on your Mac and tell Claude,
+  who commits it and fills the table.
+
 ## 7. Your recurring role
 
 - Sign PRs labeled `harness`. Claude pushes them with a stale `harness.lock` (the hooks only warn),

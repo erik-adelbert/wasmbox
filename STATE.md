@@ -50,6 +50,12 @@ TCG, `-cpu cortex-a72`:
 - CI's `unikernel` workflow (Erika, 2026-12-21): two TCG build jobs in parallel, `build` (M1/M2, artifact `uk-m1`) and `build-aot` (the aot kernels, `wamrc`, the blessed files and every `tests/security/aot/` test, artifact `uk-aot`); benchmark-only inputs (the quiet kernel, the spike's `wamrc` and `cpu_work.aot`, iwasm, the bench modules, wasmtime) only on manual and weekly runs; `kvm` on pushes to main, manual and weekly runs, not on pull requests. `test_aot_kernel` compiles its `.aot` with the product bundle.
 - `unikernel / kvm` stays an optional check (Erika, 2026-12-19; M1 review §6.3): Pi jobs are
   watched after merge and fixed forward.
+- Attack surface (#186): the method is `design/threat-model.md` section 9, and
+  `bench/m3_surface.py` measures WasmBox's rows (QEMU's system calls under `strace`, cold and
+  pooled; its devices and KVM's exit counters over QMP). Tried under TCG only: Erika runs it
+  on the Pi (`design/erika.md` 6h; `strace` needs installing). Already seen: both seccomp
+  filters are denylists, and the `virt` machine gives the guest 46 devices where the
+  product uses a handful. The baselines' rows are #187.
 
 ## Next (agent)
 

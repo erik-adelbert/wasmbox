@@ -543,3 +543,28 @@ allowing `runsc` user namespaces). Times are from the spawn; memory is the run's
 - The JSON's METHOD says Firecracker's `t_done` is fc-init's exit line: that sentence was
   already wrong when #88 merged. The code that ran times every subject's own result line and requires fc-init's
   `exit 0` besides; the script's METHOD now says so.
+
+## Attack surface (M3, #186)
+
+`bench/m3_surface.py` measures what WasmBox leaves of the host in reach of a guest; the
+method is `design/threat-model.md` section 9. It is not a benchmark of speed and it runs
+only by hand, on the Pi.
+
+```
+bench/m3_surface.py [--allow-tcg] [--out FILE]
+```
+
+- **`results.cold`, `results.pooled`** (each `interp` and `aot`): QEMU's system calls over
+  six workloads under `strace -f`: `before_guest` and `guest_running` (split at each QEMU's
+  first `KVM_RUN`; under TCG everything is in `before_guest`), `ioctl_requests`, `refused`
+  (EPERM, EACCES, ENOSYS: the filters), and the number of QEMU processes seen. The pooled
+  runs go through a pool of one slot started with `--cgroup none`.
+- **`results.devices`:** the machine's devices and the emulated regions of guest memory,
+  from QEMU over QMP, before any guest code.
+- **`results.kvm_exits`** (KVM only): per workload, KVM's counters for the VM and its vCPU
+  after the guest shut down. An error here is recorded, not fatal.
+- **`policy`:** the two seccomp denylists as the code has them.
+
+It takes about a minute. Under TCG the sets are TCG's (no `KVM_RUN`, no KVM `ioctl`s, more
+threads' worth of `futex`): for trying the script, not for the table.
+
