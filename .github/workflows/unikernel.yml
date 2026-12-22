@@ -368,10 +368,19 @@ jobs:
         run: |
           # shellcheck disable=SC2086 # empty, or one flag
           PYTHONDONTWRITEBYTECODE=1 bench/aot.py $CPYTHON --out "$RUNNER_TEMP/aot.json"
+      # How long a module runs past each limit, interpreted and --aot (issue 181).
+      - name: Limit latency (KVM, issue 181)
+        if: ${{ !cancelled() }}
+        run: |
+          chmod 755 "$WASMBOX_WORK/out/wamrc/lib/ld-linux-aarch64.so.1"  # artifacts drop modes
+          PYTHONDONTWRITEBYTECODE=1 bench/m3_limits.py --out "$RUNNER_TEMP/m3-limits.json"
       - name: Upload the results
+        if: ${{ !cancelled() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: aot-bench
           retention-days: 90
           if-no-files-found: error
-          path: ${{ runner.temp }}/aot.json
+          path: |
+            ${{ runner.temp }}/aot.json
+            ${{ runner.temp }}/m3-limits.json

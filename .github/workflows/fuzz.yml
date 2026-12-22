@@ -1,0 +1,110 @@
+name: fuzz
+
+# The fuzz targets (fuzz/README.md; M3, #185), an hour a night on a GitHub arm64 runner, never
+# the Pi. The corpora carry over from night to night in the Actions cache.
+#
+# This repository is public and a finding may be a vulnerability in someone else's code (WAMR,
+# Unikraft), whose disclosure is not this workflow's to make. So nothing a finding holds is
+# published here: the job's log has counts only, the issue it opens names the target and the
+# run, and the inputs and the fuzzers' logs are uploaded only encrypted (age) to the public
+# key in the repository variable FUZZ_AGE_RECIPIENT. Without that variable nothing is
+# uploaded: rerun the target locally (fuzz/README.md). The cache is public too: a corpus is
+# saved only after fuzz/clean.sh took out every input that doesn't run clean alone.
+on:
+  schedule:
+    - cron: "41 1 * * *"  # nightly, 01:41 UTC
+  workflow_dispatch:
+    inputs:
+      scale:
+        description: "Percent of the nightly time per target, 1 to 200 (100: about an hour in all)"
+        type: string
+        default: "100"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: fuzz
+  cancel-in-progress: false
+
+jobs:
+  fuzz:
+    if: github.repository == 'erik-adelbert/wasmbox'  # not a fork's schedule
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 210  # the builds, then at most two hours of fuzzing (scale 200)
+    outputs:
+      found: ${{ steps.fuzz.outputs.found }}
+      encrypted: ${{ steps.fuzz.outputs.encrypted }}
+    env:
+      SCALE: ${{ github.event_name == 'workflow_dispatch' && inputs.scale || '100' }}
+      AGE_RECIPIENT: ${{ vars.FUZZ_AGE_RECIPIENT }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Work dir
+        run: echo "WASMBOX_WORK=$RUNNER_TEMP/uk" >> "$GITHUB_ENV"
+      # Restored from the latest night's, saved under this run's key: a cache entry is never
+      # rewritten, so each night adds one and GitHub evicts the old ones. Saved only when the
+      # fuzz step ran to its end: fuzz/nightly.sh cleans each corpus as it goes.
+      - name: Restore the corpora
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/uk/fuzz/corpus
+          key: fuzz-corpus-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: fuzz-corpus-
+      # What the seeds are made from: the test modules, and wamrc for their .aot files.
+      - name: Build the product kernel's tree and the test modules
+        run: |
+          unikernel/build.sh product
+          MODULES_ONLY=1 unikernel/tests/run-tests.sh
+      - name: Build the wamrc bundle
+        run: unikernel/build-wamrc.sh
+      - name: Build the targets and the seeds
+        run: fuzz/build.sh
+      - name: Fuzz
+        id: fuzz
+        run: fuzz/nightly.sh "$SCALE"
+      - name: Save the corpora
+        if: ${{ steps.fuzz.outcome == 'success' }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/uk/fuzz/corpus
+          key: fuzz-corpus-${{ github.run_id }}-${{ github.run_attempt }}
+      - name: Upload the night's inputs and logs, encrypted
+        if: ${{ !cancelled() && steps.fuzz.outputs.encrypted == 'true' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: fuzz-findings
+          retention-days: 30
+          if-no-files-found: error
+          path: ${{ runner.temp }}/uk/fuzz/findings.tar.age
+      - name: Fail on findings
+        if: ${{ !cancelled() && steps.fuzz.outputs.found != '' }}
+        env:
+          FOUND: ${{ steps.fuzz.outputs.found }}
+        run: |
+          echo "findings in: $FOUND"
+          exit 1
+
+  # Its own job, so the token that can write issues is never in the job that builds and runs
+  # third-party code.
+  report:
+    needs: fuzz
+    if: ${{ !cancelled() && needs.fuzz.outputs.found != '' }}
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      issues: write  # one open issue per target with findings
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: One issue per target with findings
+        env:
+          GH_TOKEN: ${{ github.token }}
+          FOUND: ${{ needs.fuzz.outputs.found }}
+          ENCRYPTED: ${{ needs.fuzz.outputs.encrypted }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: fuzz/report.sh
