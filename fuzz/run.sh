@@ -1,27 +1,34 @@
 #!/usr/bin/env bash
-# Run one fuzz target for a fixed time (M3, #182, #183, #185).
+# Run one fuzz target for a fixed time (M3, #182, #183, #184, #185).
 #
 #   fuzz/run.sh TARGET SECONDS
 #
-# TARGET: wasm, aot, input, input-aot or tree (fuzz/build.sh first). In the fuzzing image, as the calling user, with no
-# network. The corpus grows in $WASMBOX_WORK/fuzz/corpus/TARGET, from the seeds in
+# TARGET: wasm, aot, input, input-aot or tree (fuzz/build.sh first), or output or archive (the
+# host's Python, under atheris: fuzz/seeds.py first). In the fuzzing image, as the calling
+# user, with no network. The corpus grows in $WASMBOX_WORK/fuzz/corpus/TARGET, from the seeds in
 # $WASMBOX_WORK/fuzz/seeds/TARGET. Crashes, leaks and timeouts land in
 # $WASMBOX_WORK/fuzz/crashes/TARGET. The log is $WASMBOX_WORK/fuzz/TARGET.log. UBSan's reports
 # don't stop the run: each site, once, goes to $WASMBOX_WORK/fuzz/ub-TARGET.txt. Exits 1 if
 # a crash (an AddressSanitizer report included), a leak or a timeout is saved there, 0
 # otherwise. Out-of-memory inputs (oom-*: a worker over its memory limit) are kept and
 # counted, not failed on. crashes/ and ub-TARGET.txt persist across runs and rebuilds: a saved
-# finding fails every later run until its file is moved away.
+# finding fails every later run until its file is moved away. The Python targets run in one
+# process (atheris has no fork mode): after a finding the run starts again, for the time left.
 set -euo pipefail
 
 here="$(cd "$(dirname "$0")" && pwd)"
-[[ $# -eq 2 ]] || { echo "usage: fuzz/run.sh wasm|aot|input|input-aot|tree SECONDS" >&2; exit 2; }
+[[ $# -eq 2 ]] || { echo "usage: fuzz/run.sh wasm|aot|input|input-aot|tree|output|archive SECONDS" >&2; exit 2; }
 t="$1" secs="$2"
-case "$t" in wasm | aot | input | input-aot | tree) ;; *) echo "TARGET: wasm, aot, input, input-aot or tree" >&2; exit 2 ;; esac
+py=0
+case "$t" in
+  wasm | aot | input | input-aot | tree) ;;
+  output | archive) py=1 ;;
+  *) echo "TARGET: wasm, aot, input, input-aot, tree, output or archive" >&2; exit 2 ;;
+esac
 [[ "$secs" =~ ^[0-9]+$ ]] || { echo "SECONDS: a number" >&2; exit 2; }
 work="${WASMBOX_WORK:-${XDG_CACHE_HOME:-$HOME/.cache}/wasmbox/unikernel}"
 f="$work/fuzz"
-[[ -x "$f/bin/fuzz-$t" ]] || { echo "missing $f/bin/fuzz-$t (fuzz/build.sh)" >&2; exit 2; }
+[[ "$py" -eq 1 || -x "$f/bin/fuzz-$t" ]] || { echo "missing $f/bin/fuzz-$t (fuzz/build.sh)" >&2; exit 2; }
 mkdir -p "$f/corpus/$t" "$f/crashes/$t" "$f/seeds/$t"
 image="wasmbox-fuzz:$(git -C "$here" hash-object Dockerfile | cut -c1-12)"
 docker image inspect "$image" >/dev/null 2>&1 || docker build -q -t "$image" "$here" >/dev/null
@@ -39,7 +46,29 @@ san=(-e ASAN_SYMBOLIZER_PATH=/usr/lib/llvm-19/bin/llvm-symbolizer
   -e UBSAN_OPTIONS=print_stacktrace=1:report_error_type=1)
 # /tmp in memory: fuzz-tree extracts each input's archives there.
 run=(docker run --rm --network none --tmpfs /tmp --user "$(id -u):$(id -g)" -e HOME=/tmp "${san[@]}"
-  -v "$f":/f -v "$here":/s:ro "$image" "/f/bin/fuzz-$t")
+  -v "$f":/f -v "$here":/s:ro)
+if [[ "$py" -eq 1 ]]; then
+  # The host's module as the repo has it, beside the targets (targets/hostfuzz.py). Inputs
+  # stay under 64 KiB: the targets' copy-out budget.
+  run+=(-v "$here/../unikernel/host":/unikernel/host:ro "$image" /opt/atheris/bin/python "/s/targets/$t.py")
+  : >"$f/$t.log"
+  end=$((SECONDS + secs)) tries=0
+  while [[ $SECONDS -lt $end && $tries -lt 100 ]]; do
+    tries=$((tries + 1))
+    "${run[@]}" -max_total_time=$((end - SECONDS)) -max_len=65536 -timeout=10 -rss_limit_mb=2048 \
+      -artifact_prefix="/f/crashes/$t/" "/f/corpus/$t" "/f/seeds/$t" >>"$f/$t.log" 2>&1 || true
+  done
+  tail -n 20 "$f/$t.log"
+  if find "$f/crashes/$t" -type f | grep -q .; then
+    echo "fuzz $t: findings in $f/crashes/$t" >&2
+    exit 1
+  fi
+  grep -q '^Done [0-9]* runs' "$f/$t.log" ||
+    { echo "fuzz $t: libFuzzer did not finish (see $f/$t.log)" >&2; exit 1; }
+  echo "fuzz $t: nothing found in ${secs}s"
+  exit 0
+fi
+run+=("$image" "/f/bin/fuzz-$t")
 rc=0
 "${run[@]}" -max_total_time="$secs" -max_len=1048576 -timeout=10 -rss_limit_mb=2048 \
   -fork="$jobs" -ignore_crashes=1 -ignore_ooms=1 -ignore_timeouts=1 \

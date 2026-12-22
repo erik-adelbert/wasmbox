@@ -1,7 +1,8 @@
 # Fuzzing (M3)
 
 libFuzzer targets for the code that parses bytes it didn't write. Plain libFuzzer under
-AddressSanitizer and UBSan, in a pinned image (`fuzz/Dockerfile`), with no network at run time.
+AddressSanitizer and UBSan for the C, atheris (libFuzzer driving Python) for the host's
+parsers, in a pinned image (`fuzz/Dockerfile`), with no network at run time.
 
 ## WAMR's loaders (#182)
 
@@ -128,6 +129,55 @@ Not covered:
 **Seeds:** input disks and tree regions from the host's own builders (`wbio.build_input`,
 `wbio.build_tree`).
 
+## The host's parsers (#184)
+
+The host treats the output disk a guest leaves as hostile (`unikernel/io-format.md`, Trust):
+a module that broke out of WAMR writes it as it likes. Two atheris targets run the host's own
+module, `unikernel/host/wbio.py`, as the repo has it:
+
+- `targets/output.py`: one input is an output disk, through `parse_output` (with and without
+  a small `--max-output`), then `copy_back` for each grant the disk has tree records for.
+- `targets/archive.py`: one input is the archive a guest wrote back for a read-write grant,
+  through `copy_back` alone. The input's first two bytes cut it into spans, so the reader's
+  crossing from one tree record to the next runs without 256 KiB chunks.
+
+There are no sanitizers for Python, so the checks are the targets' own
+(`targets/hostfuzz.py`):
+
+- **No exception** from `parse_output`, and none but a refusal from `copy_back`.
+- **The parse** is what a second reading of the format gives for the same bytes: the
+  streams' bytes, each grant's spans and skip record, the status. That reading is written in
+  the target from `io-format.md`, apart from `wbio`'s code.
+- **Copy-back** refuses exactly the archives a second reading of ADR 0007's rules refuses. A
+  refusal leaves the grant as it was. A success leaves exactly the archive's tree: its
+  directories, its files with their bytes and modes (0644 or 0755, one link), nothing else,
+  and the counts returned are the tree's. Nothing is left beside the grant either way.
+
+The second readings follow the same documents as `wbio` and were written by the same author:
+they catch a slip in either, not a rule both got wrong.
+
+Not covered:
+
+- the CLI around them (`wbcli.py`): which grants are copied back and when, the messages;
+- a grant with more than 4 KiB of data (the targets' `--dir-out-max`, small so the budget
+  check is in reach) or an archive over 64 KiB, so not the 16384-entry limit;
+- the swap's failure paths (a rename that fails, a grant that isn't a directory any more);
+- races with another process in the grant's parent directory.
+
+**Seeds** (`fuzz/seeds.py`): output disks laid out with the host's own structs, a status of
+each kind, stream and tree records, records at the caps' edges; archives the extractor takes
+and a few it must refuse.
+
+```
+python3 -I fuzz/seeds.py "$WASMBOX_WORK"   # with fuzz/build.sh, or alone after the builds above
+fuzz/run.sh output 3600
+fuzz/run.sh archive 3600
+```
+
+atheris has no fork mode, so these run in one process; after a finding the runner starts
+again for the time left. PyPI has no arm64 wheel of atheris: the image builds its pinned
+source release offline, against the image's clang and Debian's pybind11.
+
 ## Found so far
 
 - #192: three unchecked fields in the AOT loader, fixed by
@@ -142,3 +192,7 @@ Not covered:
   executions each). With the guest's archive name check disabled, `fuzz-tree` reports a `..`
   path within seconds; six bugs planted in copies of the guest's files are each reported
   within 30 seconds.
+- The host's parsers: nothing in five-minute runs of each target (about 2 million executions
+  each). Of seven bugs planted in copies of `wbio.py`, six are reported within 45 seconds;
+  the seventh (`..` allowed as a name component) changes nothing, since such a name's
+  parent is never an earlier directory.
