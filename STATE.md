@@ -70,7 +70,9 @@ TCG, `-cpu cortex-a72`:
   seccomp filters are denylists. The Pi's `ptrace_scope = 2` has to be lowered for the run
   (`design/erika.md` 6h). The baselines' rows by
   policy, read from Firecracker's and gVisor's sources, are in the threat model's section 9;
-  measuring them is #187, undecided.
+  they are not measured (#187 closed on Erika's decision, 2026-12-22). The G2 tier 2
+  assessment (#188) is in the report's section 7: tier 2 stays out; an allowlist for QEMU
+  and a smaller machine are recommended ahead of it, for Erika to accept or not.
 
 ## Next (agent)
 
