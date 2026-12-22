@@ -181,7 +181,8 @@ jobs:
     needs: [build, build-aot]
     if: vars.KVM_RUNNER == 'true' && github.event_name != 'pull_request'
     runs-on: [self-hosted, linux, arm64, kvm]
-    timeout-minutes: 30
+    # A push to main takes about 30 minutes; manual and weekly runs add the host-call corpus.
+    timeout-minutes: 75
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -279,8 +280,10 @@ jobs:
       - name: WASM trap corpus, interpreted and --aot (KVM, issue 179)
         if: ${{ !cancelled() }}
         run: PYTHONDONTWRITEBYTECODE=1 tests/security/traps/test_traps.py
+      # 1,680 boots, about 25 minutes on the Pi: not per merge (the TCG job runs it on every
+      # pull request and push), on manual and weekly runs.
       - name: WASI host-call abuse corpus, interpreted and --aot (KVM, issue 180)
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && github.event_name != 'push' }}
         run: PYTHONDONTWRITEBYTECODE=1 tests/security/traps/test_hostcalls.py
       - name: Upload KVM logs
         if: always()
