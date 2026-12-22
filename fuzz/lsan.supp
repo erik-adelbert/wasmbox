@@ -1,0 +1,3 @@
+# libFuzzer's own fork-mode driver leaks 32 bytes at exit (clang 19). Nothing of WAMR's is
+# suppressed: a leak in the loader is a finding.
+leak:fuzzer::FuzzWithFork
