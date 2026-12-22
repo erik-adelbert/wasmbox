@@ -397,8 +397,8 @@ From the code and from the script's run on the Pi under KVM, 2026-12-22 (QEMU 8.
   `connect`, `ptrace`, `process_vm_*`, the metadata calls, `io_uring_setup`; `socket` for
   `AF_UNIX` only; a foreign ABI is killed). Every other system call the kernel has is open
   to QEMU. Landlock, not seccomp, is what limits the files. This is the weak point of the
-  row: gVisor's Sentry and Firecracker are documented as running under allowlists (to be
-  checked against their sources for #187).
+  row: gVisor's Sentry and Firecracker run under allowlists (read from their
+  sources: "The baselines, by policy" below).
 - **Observed, system calls:** 48 distinct over the six workloads, cold, the same set
   interpreted and AOT. Split at the first `KVM_RUN`: 43 while QEMU sets up (42 with AOT),
   and **24 while the guest runs**: `ioctl`, `ppoll`, `futex`, `read`, `write`, `readv`,
@@ -427,3 +427,39 @@ From the code and from the script's run on the Pi under KVM, 2026-12-22 (QEMU 8.
   QEMU code a hostile guest can drive for nothing in return: a
   candidate for trimming (a smaller machine type, or `virt` options), not yet tried.
 
+### The baselines, by policy (#187)
+
+Read from each project's source at the version `unikernel/pins.sh` pins, for aarch64. Policy
+only: none of these rows is measured yet, and a filter's length is not its strength.
+
+| Subject | Filter on the boundary process | Calls in reach | `ioctl` | Executable mappings |
+|---|---|---|---|---|
+| WasmBox (QEMU) | two denylists, and Landlock for files | everything not named; 48 seen, 24 with the guest running | any request | allowed |
+| Firecracker v1.19.0 | allowlist per thread kind, default: the process exits | 59 in all (VMM thread 59, vCPU threads 29, API thread 33) | named requests only: 11 on a vCPU thread, 41 on the VMM thread | every `mmap` and `mprotect` rule excludes `PROT_EXEC` |
+| gVisor 20261214.0, Sentry | allowlist, default: the process is killed | 59 at the least; 66 as the bench runs it (systrap, no host network); 82 with a writable host filesystem | 11 terminal requests, 3 more with systrap | a deny rule ahead of the allowlist kills `PROT_EXEC` |
+| gVisor, its Gofer | allowlist, as above | 42 to 66 with the host filesystem access given | none at all | as the Sentry |
+| iwasm, wasmtime | none | everything | any | allowed |
+| wasmtime in Podman | the runtime's default seccomp profile | not read | not read | not read |
+
+- **Firecracker** (commit `2877ca69`, `resources/seccomp/aarch64-unknown-linux-musl.json`):
+  the filter is compiled into the binary and installed by Firecracker itself, with or
+  without the jailer; the bench runs it without. `socket` is `AF_UNIX` stream only; `clone`
+  is limited to thread flags. The jailer adds a mount namespace with `pivot_root`, a uid and
+  gid, cgroups, resource limits and optionally PID and network namespaces
+  (`src/jailer/src/`): the equivalent of G2 tier 2, which WasmBox doesn't have.
+- **gVisor** (commit `f1cf95c5`, `runsc/boot/filter/config/`, `runsc/gofer/fs/filter/config/`):
+  the count depends on the platform (systrap adds 5 calls, among them `ptrace` of its own
+  children), on host networking (9 more, `socket` among them; none without it) and on host
+  filesystem access (up to 16 more). Which filesystem level `runsc do` ends up with wasn't
+  traced. GPU and other proxies add rules that weren't read.
+- **Reading it.** On filter policy WasmBox is the weakest of the three isolated subjects
+  read: the other two name what their boundary process may call, restrict `ioctl` to named
+  requests and forbid new executable memory; WasmBox does none of the three. The Pi's run
+  shows the gap isn't one of need: QEMU makes 24 distinct calls while the guest runs, fewer
+  than either allowlist holds. An allowlist for QEMU installed at the first `KVM_RUN`, with
+  `ioctl` limited to the requests seen, is the follow-up this table argues for. It isn't
+  built or tried, and QEMU's rarer paths (errors, a full disk, a pool's handoff) would have
+  to be exercised before one could be trusted not to kill honest runs.
+- **Not compared:** the devices and exits the baselines give their guests, and anything
+  observed. gVisor has no VM devices at all; Firecracker's device set is small by design;
+  neither was counted here.

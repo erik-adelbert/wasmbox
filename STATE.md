@@ -68,7 +68,9 @@ TCG, `-cpu cortex-a72`:
   distinct system calls cold, 24 of them while the guest runs (27 pooled); 720 to 950 VM
   exits a run, 410 to 610 reaching QEMU; 46 devices where the product needs a handful; both
   seccomp filters are denylists. The Pi's `ptrace_scope = 2` has to be lowered for the run
-  (`design/erika.md` 6h). The baselines' rows are #187.
+  (`design/erika.md` 6h). The baselines' rows by
+  policy, read from Firecracker's and gVisor's sources, are in the threat model's section 9;
+  measuring them is #187, undecided.
 
 ## Next (agent)
 
