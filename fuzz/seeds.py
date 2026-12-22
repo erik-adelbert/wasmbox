@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Seed corpora for the fuzz targets (M3, #182, #183).
+"""Seed corpora for the fuzz targets (M3, #182, #183, #184).
 
   python3 -I fuzz/seeds.py WORK
 
@@ -15,10 +15,18 @@ seeds/input-aot: input disks from wbio.build_input around the smallest module (i
 input-aot): header versions 1 and 2 (3 for input-aot), with and without env, stdin, a tree
 region, and output caps from 0 to 1 MiB (the target writes a few kilobytes or past its disk,
 by the input).
+
+Into WORK/fuzz/seeds/archive: newc archives as the guest writes a read-write grant back
+(files, executables, nested and empty directories, and a few the extractor must refuse), each
+after the target's two-byte span length. Into
+seeds/output: output disks holding stream records, those archives as tree records (in the
+target's 64-byte chunks, several grants, a skip record) and a status of each kind, laid out with the
+host's own structs (wbio.OUT_RECORD, STATUS, COPY_SKIP).
 """
 import hashlib
 import io
 import os
+import struct
 import sys
 import tempfile
 
@@ -90,6 +98,7 @@ def main():
             continue
     with tempfile.TemporaryDirectory(prefix="wasmbox-seeds.") as tmp:
         disks(work, tmp, small, aot)
+    outputs(work)
 
 
 def trees(tmp):
@@ -168,6 +177,71 @@ def disks(work, tmp, wasm, aot):
              params=params(0, tree_cap=mib))
     print("seeds: %d tree, %d input, %d input-aot" % tuple(len(os.listdir(d))
                                                           for d in (td, di, da)))
+
+
+def archives():
+    e, F, X, D = wbio._cpio_entry, 0o100644, 0o100755, 0o40755
+    end = e("TRAILER!!!", 0)
+    return [
+        end,
+        e("a.txt", F, b"alpha\n") + e("b", F) + e("run.sh", X, b"#!/bin/sh\n") + end,
+        e("d", D) + e("d/e", D) + e("d/e/f.bin", F, bytes(range(256)) * 5) + e("d/x", D)
+        + e("top", F, b"t" * 4097) + end,
+        e("big", F, b"b" * 40000) + end,
+        # Refused: a parent that isn't there, a symlink, "..", a repeat, data after the end.
+        e("no/parent", F, b"x") + end,
+        e("link", 0o120777, b"/etc/passwd") + end,
+        e("../out", F, b"x") + end,
+        e("a", F, b"1") + e("a", F, b"2") + end,
+        e("a", F, b"1") + end + b"more",
+        # Taken: names of the longest component, nested. (Sixteen levels, a path past PATH_MAX
+        # once the grant's is in front, pass too, but as a seed they slow the target 30 times.)
+        b"".join(e("/".join(["d" * 255] * k), D) for k in range(1, 5)) + end,
+    ]
+
+
+def outputs(work):
+    ad, od = (os.path.join(work, "fuzz", "seeds", k) for k in ("archive", "output"))
+    for d in (ad, od):
+        os.makedirs(d, exist_ok=True)
+    arcs = archives()
+    for i, a in enumerate(arcs):  # the target's two-byte prefix: the span length, 0 for one
+        put(ad, struct.pack("<H", 0) + a)
+        put(ad, struct.pack("<H", (1, 110, 512)[i % 3]) + a)
+
+    def rec(typ, payload, flags=0):
+        return wbio.OUT_RECORD.pack(typ, flags, 0, len(payload)) + payload
+
+    def status(kind, code=0, flags=0):
+        return rec(wbio.OUT_STATUS, wbio.STATUS.pack(code, kind), flags)
+
+    def tree(g, archive, chunk=64):  # the output target's chunk (targets/output.py)
+        return b"".join(rec(wbio.OUT_TREE, archive[i:i + chunk], g)
+                        for i in range(0, len(archive), chunk))
+
+    def disk(records):  # the target pads its input to whole sectors, as the host's disk is
+        return records
+
+    out, err = rec(wbio.OUT_STDOUT, b"hello\n"), rec(wbio.OUT_STDERR, b"warning\n")
+    skip = rec(wbio.OUT_TREE, wbio.COPY_SKIP.pack(1, 0, 1 << 20), 1 | wbio.TREE_SKIP)
+    for d in (
+            status(wbio.KIND_EXIT), out + status(wbio.KIND_EXIT, 3), out + err + out
+            + status(wbio.KIND_TRAP), rec(wbio.OUT_STDOUT, b"o" * 3000)
+            + status(wbio.KIND_OUTPUT, 0, wbio.STATUS_TRUNCATED), status(wbio.KIND_REFUSED),
+            status(wbio.KIND_FUEL), out,  # no status: the guest was killed
+            out + tree(0, arcs[1]) + status(wbio.KIND_EXIT),
+            tree(0, arcs[2]) + tree(1, arcs[0]) + tree(7, arcs[1]) + status(wbio.KIND_EXIT),
+            out + tree(0, arcs[1]) + skip + status(wbio.KIND_EXIT, 1),
+            tree(0, arcs[5]) + tree(1, arcs[6]) + status(wbio.KIND_EXIT)):
+        put(od, disk(d))
+    # At the edges: a stream record ending at the target's small cap (256), and a tree record
+    # ending where the status reserve starts, with no status.
+    put(od, disk(rec(wbio.OUT_STDOUT, b"e" * (256 - wbio.OUT_RECORD.size))
+                 + status(wbio.KIND_EXIT)))
+    edge = wbio._cpio_entry("f", 0o100644, b"x" * 764) + wbio._cpio_entry("TRAILER!!!", 0)
+    assert wbio.OUT_RECORD.size + len(edge) + wbio.STATUS_RESERVE == 2 * wbio.SECTOR
+    put(od, disk(tree(0, edge, len(edge)) + bytes(wbio.STATUS_RESERVE)))
+    print("seeds: %d archive, %d output" % (len(os.listdir(ad)), len(os.listdir(od))))
 
 
 if __name__ == "__main__":

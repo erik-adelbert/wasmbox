@@ -16,6 +16,25 @@ RUN apt-get update \
       lld-19=1:19.1.7-3+b1 \
       llvm-19=1:19.1.7-3+b1 \
       make=4.4.1-2 \
+      pybind11-dev=2.13.6-2 \
       python3=3.13.5-1 \
+      python3-dev=3.13.5-1 \
+      python3-pybind11=2.13.6-2 \
+      python3-setuptools=78.1.1-0.1 \
       python3-venv=3.13.5-1 \
+      wget=1.25.0-2 \
  && rm -rf /var/lib/apt/lists/*
+
+# atheris, the fuzzer for the host's Python parsers (#184). PyPI has no arm64 wheel, so this is
+# its source release, checked, built offline against this image's clang 19 (its libFuzzer),
+# and Debian's pybind11 and setuptools: nothing else is downloaded.
+ARG ATHERIS_VERSION=3.0.0
+ARG ATHERIS_URL=https://files.pythonhosted.org/packages/f8/58/5965955898e16bee17c8379eae12194993bf641c4629016991248b862069/atheris-3.0.0.tar.gz
+ARG ATHERIS_SHA256=1f0929c7bc3040f3fe4102e557718734190cf2d7718bbb8e3ce6d3eb56ef5bb3
+RUN wget -q -O /tmp/atheris.tar.gz "${ATHERIS_URL}" \
+ && echo "${ATHERIS_SHA256}  /tmp/atheris.tar.gz" | sha256sum -c - \
+ && python3 -m venv --system-site-packages /opt/atheris \
+ && CLANG_BIN=/usr/bin/clang-19 CC=clang-19 CXX=clang++-19 \
+      /opt/atheris/bin/pip install --no-index --no-build-isolation --no-deps /tmp/atheris.tar.gz \
+ && /opt/atheris/bin/python -c "import atheris" \
+ && rm -rf /tmp/atheris.tar.gz /tmp/tmp.* /root/.cache
