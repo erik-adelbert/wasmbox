@@ -58,6 +58,9 @@ TCG, `-cpu cortex-a72`:
   set (`design/erika.md` 6g, optional). `bench/m3_limits.py` (#181) is a step of the Pi's
   `aot` bench job, on manual and weekly runs; it hasn't run there yet, and its first results
   set the limit bounds.
+- The technical report (#189): a first draft is `report/wasmbox-tr.md`, for Erika's review
+  (draft due 2026-12-31, the report 2027-01-03). Its pending parts wait for the Pi: limit
+  latency (#181), the attack-surface rows (#186, #187), the host-call corpus under KVM.
 - Attack surface (#186): the method is `design/threat-model.md` section 9, and
   `bench/m3_surface.py` measures WasmBox's rows (QEMU's system calls under `strace`, cold and
   pooled; its devices and KVM's exit counters over QMP). Tried under TCG only: Erika runs it

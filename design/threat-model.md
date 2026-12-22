@@ -62,7 +62,8 @@ fall. Its parsers face hostile bytes whenever L1 has fallen.
 The module's code is data WAMR's C code interprets. No JIT runs in the guest (ADR 0003 decision
 2). WAMR's assertions stay on (M2 review, gap 7). The parsers that face attacker bytes are WAMR's
 loader (the module), the guest's grant unpacker (`unikernel/app/uk_grants.c`, after the host's
-`archive_check`), and WAMR's WASI layer. **None of them is fuzzed** (G9).
+`archive_check`), and WAMR's WASI layer. The loader and the unpacker have fuzz targets, run
+for minutes so far; the WASI layer has the host-call corpus, not a fuzzer (G9).
 
 ### L2: the guest
 
@@ -309,8 +310,20 @@ contained only by the checks compiled into that fixed code. The other points app
 - **G8. A broken L1 forges the result.** Any WAMR memory-safety bug, even data-only, can write
   the status record and make copy-back follow. With AOT, every module has that power. The
   caller must treat status, output and copied-back files as the module's claim.
-- **G9. Nothing that parses attacker bytes is fuzzed:** WAMR's loader and WASI layer, the guest's
-  grant unpacker, the host's output parser and copy-back extractor.
+- **G9. The parsers of attacker bytes are fuzzed only briefly** (M3, `fuzz/README.md`).
+  Targets exist for WAMR's two loaders, the guest's input-disk parser and grant unpacker, and
+  the host's output parser and copy-back extractor. Budgets so far are five to thirty
+  minutes a target; the nightly job (#185, not yet running) is what turns that into continuous
+  running.
+  Found: seven unchecked fields in WAMR's AOT loader, one of them a write past a table's
+  storage at instantiation. No attacker reaches that loader (the host compiles, the file is pinned, or it comes from the
+  per-user cache, re-hashed on read: ADR 0009), so the seven checks WasmBox now carries
+  (`unikernel/patches/wamr-aot-bounds.patch`, `tests/security/aot/test_aot_loader.py`) are
+  defence in depth; the loader is not hardened against hostile files, and the rule that
+  keeps attackers from it is load-bearing. Nothing found in the interpreter's loader, the
+  guest's parsers or the host's. Not fuzzed: `wamrc`, which parses the module on the host
+  inside its jail; WAMR's WASI layer (the host-call corpus covers
+  it case by case), the interpreter itself, the kernel command line's parser.
 - **G10. The Docker fallback** (§2 L4): the container has network and no memory limit; on a
   timeout kill the CLI reads the output disk without waiting for the container to exit; the
   image is trusted by tag.
