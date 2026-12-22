@@ -37,4 +37,4 @@ RUN wget -q -O /tmp/atheris.tar.gz "${ATHERIS_URL}" \
  && CLANG_BIN=/usr/bin/clang-19 CC=clang-19 CXX=clang++-19 \
       /opt/atheris/bin/pip install --no-index --no-build-isolation --no-deps /tmp/atheris.tar.gz \
  && /opt/atheris/bin/python -c "import atheris" \
- && rm -rf /tmp/atheris.tar.gz /root/.cache
+ && rm -rf /tmp/atheris.tar.gz /tmp/tmp.* /root/.cache

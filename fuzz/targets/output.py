@@ -14,6 +14,9 @@ import hostfuzz
 from hostfuzz import Finding, wbio
 
 CAP = 256  # --max-output for the second parse
+# The guest's tree records are 256 KiB chunks but a grant's last, more than an input holds:
+# here a chunk is 64 bytes, so a grant's second and later records are in reach.
+wbio.COPY_OUT_CHUNK = CHUNK = 64
 KINDS = {1: "exit", 2: "trap", 3: "refused", 4: "fuel", 5: "output-limit"}
 
 
@@ -45,7 +48,7 @@ def model(d, cap, scap):
             if flags & 0x80:
                 spans.setdefault(g, [])
                 skips[g] = struct.unpack_from("<IIQ", d, pos)
-            elif spans.get(g) and spans[g][-1][1] != 256 << 10:
+            elif spans.get(g) and spans[g][-1][1] != CHUNK:
                 break  # only a grant's last record is shorter than a chunk
             else:
                 spans.setdefault(g, []).append((pos, n))

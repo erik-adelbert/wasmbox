@@ -13,7 +13,8 @@
 # otherwise. Out-of-memory inputs (oom-*: a worker over its memory limit) are kept and
 # counted, not failed on. crashes/ and ub-TARGET.txt persist across runs and rebuilds: a saved
 # finding fails every later run until its file is moved away. The Python targets run in one
-# process (atheris has no fork mode): after a finding the run starts again, for the time left.
+# process (atheris has no fork mode): after a finding the run starts again, for the time left,
+# and any saved file fails the run.
 set -euo pipefail
 
 here="$(cd "$(dirname "$0")" && pwd)"
@@ -26,6 +27,8 @@ case "$t" in
   *) echo "TARGET: wasm, aot, input, input-aot, tree, output or archive" >&2; exit 2 ;;
 esac
 [[ "$secs" =~ ^[0-9]+$ ]] || { echo "SECONDS: a number" >&2; exit 2; }
+secs=$((10#$secs)) # decimal, whatever zeros lead it
+[[ "$secs" -ge 1 ]] || { echo "SECONDS: at least 1 (libFuzzer takes 0 as no limit)" >&2; exit 2; }
 work="${WASMBOX_WORK:-${XDG_CACHE_HOME:-$HOME/.cache}/wasmbox/unikernel}"
 f="$work/fuzz"
 [[ "$py" -eq 1 || -x "$f/bin/fuzz-$t" ]] || { echo "missing $f/bin/fuzz-$t (fuzz/build.sh)" >&2; exit 2; }
@@ -49,21 +52,31 @@ run=(docker run --rm --network none --tmpfs /tmp --user "$(id -u):$(id -g)" -e H
   -v "$f":/f -v "$here":/s:ro)
 if [[ "$py" -eq 1 ]]; then
   # The host's module as the repo has it, beside the targets (targets/hostfuzz.py). Inputs
-  # stay under 64 KiB: the targets' copy-out budget.
+  # stay under 64 KiB: Python runs a tenth as many a second, and the targets' limits are small.
+  # Every saved file is a finding here, an out-of-memory or slow input included.
   run+=(-v "$here/../unikernel/host":/unikernel/host:ro "$image" /opt/atheris/bin/python "/s/targets/$t.py")
   : >"$f/$t.log"
-  end=$((SECONDS + secs)) tries=0
-  while [[ $SECONDS -lt $end && $tries -lt 100 ]]; do
-    tries=$((tries + 1))
-    "${run[@]}" -max_total_time=$((end - SECONDS)) -max_len=65536 -timeout=10 -rss_limit_mb=2048 \
-      -artifact_prefix="/f/crashes/$t/" "/f/corpus/$t" "/f/seeds/$t" >>"$f/$t.log" 2>&1 || true
+  saved() { find "$f/crashes/$t" -type f | wc -l; }
+  end=$((SECONDS + secs)) tries=0 done_ok=0
+  while [[ $tries -lt 100 ]]; do
+    left=$((end - SECONDS)) # once: 0 would mean no limit
+    [[ $left -ge 1 ]] || break
+    tries=$((tries + 1)) had="$(saved)"
+    if "${run[@]}" -max_total_time="$left" -max_len=65536 -timeout=10 -rss_limit_mb=2048 \
+      -artifact_prefix="/f/crashes/$t/" "/f/corpus/$t" "/f/seeds/$t" >>"$f/$t.log" 2>&1; then
+      done_ok=1
+    elif [[ "$(saved)" -eq "$had" ]]; then # it stopped, and not on a finding
+      tail -n 20 "$f/$t.log"
+      echo "fuzz $t: libFuzzer did not finish (see $f/$t.log)" >&2
+      exit 1
+    fi
   done
   tail -n 20 "$f/$t.log"
-  if find "$f/crashes/$t" -type f | grep -q .; then
+  if [[ "$(saved)" -gt 0 ]]; then
     echo "fuzz $t: findings in $f/crashes/$t" >&2
     exit 1
   fi
-  grep -q '^Done [0-9]* runs' "$f/$t.log" ||
+  [[ "$done_ok" -eq 1 ]] ||
     { echo "fuzz $t: libFuzzer did not finish (see $f/$t.log)" >&2; exit 1; }
   echo "fuzz $t: nothing found in ${secs}s"
   exit 0
@@ -92,9 +105,9 @@ mv "$f/ub-$t.txt.new" "$f/ub-$t.txt"
 echo "fuzz $t: $(grep -c . "$f/ub-$t.txt" || true) undefined-behavior sites so far ($f/ub-$t.txt)"
 # The fork driver's own exit can leave an empty crash file: not an input, not a finding.
 find "$f/crashes/$t" -type f -size 0 -delete
-ooms="$(find "$f/crashes/$t" -type f -name 'oom-*' | grep -c . || true)"
+ooms="$(find "$f/crashes/$t" -type f -name 'oom-*' | wc -l)"
 echo "fuzz $t: $ooms out-of-memory inputs kept in $f/crashes/$t"
-if find "$f/crashes/$t" -type f ! -name 'oom-*' | grep -q .; then
+if [[ -n "$(find "$f/crashes/$t" -type f ! -name 'oom-*' -print -quit)" ]]; then
   echo "fuzz $t: findings in $f/crashes/$t" >&2
   exit 1
 fi

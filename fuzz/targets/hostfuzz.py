@@ -45,13 +45,16 @@ def grant(parent):
     os.mkdir(d, 0o750)
     with open(os.path.join(d, "keep"), "wb") as f:
         f.write(KEEP)
+    os.chmod(os.path.join(d, "keep"), 0o640)
     return d
 
 
 def untouched(d):
     try:
         with open(os.path.join(d, "keep"), "rb") as f:
-            return os.listdir(d) == ["keep"] and f.read() == KEEP
+            return (os.listdir(d) == ["keep"] and f.read() == KEEP
+                    and stat.S_IMODE(os.lstat(d).st_mode) == 0o750
+                    and stat.S_IMODE(os.fstat(f.fileno()).st_mode) == 0o640)
     except OSError:
         return False
 
@@ -113,14 +116,14 @@ def copy_back(disk, spans, parent):
     hold after it. It refuses exactly the archives model() refuses, and a refusal leaves the
     grant as it was. A success leaves exactly model()'s tree: its directories (0755), its
     files (0644 or 0755, one link) with their bytes, the old tree gone, the counts returned
-    being the tree's. Either way nothing else appears beside the grant."""
+    being the tree's. Either way nothing else appears in the grant's parent directory."""
     with open(disk, "rb") as f:
         whole = f.read()
     want = model(b"".join(whole[at:at + n] for at, n in spans))
     d = grant(parent)
     try:
         entries, total = wbio.copy_back(disk, spans, d, LIMIT)
-    except (wbio.GrantError, OSError) as e:
+    except wbio.GrantError as e:  # anything else is a finding, an OSError included
         if not untouched(d):
             raise Finding("copy-back refused the archive but changed the grant")
         if want is not None:
@@ -133,11 +136,12 @@ def copy_back(disk, spans, parent):
         if stat.S_IMODE(os.lstat(d).st_mode) != 0o750:
             raise Finding("the grant's own mode changed")
         seen = size = 0
-        root = os.fsencode(d)
-        for dirpath, dirnames, filenames in os.walk(root):
+        # By directory descriptor, as the extractor works: a legal archive's paths can be
+        # longer than PATH_MAX once the grant's own path is in front.
+        for dirpath, dirnames, filenames, dirfd in os.fwalk(os.fsencode(d)):
             for n in dirnames + filenames:
-                p = os.path.join(dirpath, n)
-                st, name = os.lstat(p), os.path.relpath(p, root)
+                st = os.lstat(n, dir_fd=dirfd)
+                name = os.path.relpath(os.path.join(dirpath, n), os.fsencode(d))
                 seen += 1
                 if name not in want:
                     raise Finding("copy-back left %r, which the archive doesn't hold" % name)
@@ -145,9 +149,12 @@ def copy_back(disk, spans, parent):
                     ok = want[name] is None and stat.S_IMODE(st.st_mode) == 0o755
                 elif stat.S_ISREG(st.st_mode) and want[name] is not None:
                     data, executable = want[name]
-                    with open(p, "rb") as f:
-                        ok = (f.read() == data and st.st_nlink == 1
-                              and stat.S_IMODE(st.st_mode) == (0o755 if executable else 0o644))
+                    ok = (st.st_nlink == 1
+                          and stat.S_IMODE(st.st_mode) == (0o755 if executable else 0o644))
+                    if ok:
+                        with open(os.open(n, os.O_RDONLY | os.O_NOFOLLOW, dir_fd=dirfd),
+                                  "rb") as f:
+                            ok = f.read() == data
                     size += st.st_size
                 else:
                     ok = False

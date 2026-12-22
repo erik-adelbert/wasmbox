@@ -144,17 +144,24 @@ module, `unikernel/host/wbio.py`, as the repo has it:
 There are no sanitizers for Python, so the checks are the targets' own
 (`targets/hostfuzz.py`):
 
-- **No exception** from `parse_output`, and none but a refusal from `copy_back`.
+- **No exception** from `parse_output`, and none but a refusal (`GrantError`) from
+  `copy_back`.
 - **The parse** is what a second reading of the format gives for the same bytes: the
   streams' bytes, each grant's spans and skip record, the status. That reading is written in
   the target from `io-format.md`, apart from `wbio`'s code.
 - **Copy-back** refuses exactly the archives a second reading of ADR 0007's rules refuses. A
   refusal leaves the grant as it was. A success leaves exactly the archive's tree: its
   directories, its files with their bytes and modes (0644 or 0755, one link), nothing else,
-  and the counts returned are the tree's. Nothing is left beside the grant either way.
+  and the counts returned are the tree's. Nothing else is left in the grant's parent
+  directory either way.
 
 The second readings follow the same documents as `wbio` and were written by the same author:
-they catch a slip in either, not a rule both got wrong.
+they catch a slip in either, not a rule both got wrong or left out. Both accept a stream
+record after a tree record and a status record at any offset, and neither lets a skip record
+void its grant's earlier records (the CLI does that, `wbcli.py`).
+
+In `output.py` a tree chunk is 64 bytes, not the guest's 256 KiB (`wbio.COPY_OUT_CHUNK`, set
+by the target), so a grant's second and later records fit in an input.
 
 Not covered:
 
@@ -162,6 +169,7 @@ Not covered:
 - a grant with more than 4 KiB of data (the targets' `--dir-out-max`, small so the budget
   check is in reach) or an archive over 64 KiB, so not the 16384-entry limit;
 - the swap's failure paths (a rename that fails, a grant that isn't a directory any more);
+- writes outside the grant's parent directory, unless they also change what the grant holds;
 - races with another process in the grant's parent directory.
 
 **Seeds** (`fuzz/seeds.py`): output disks laid out with the host's own structs, a status of
@@ -192,7 +200,7 @@ source release offline, against the image's clang and Debian's pybind11.
   executions each). With the guest's archive name check disabled, `fuzz-tree` reports a `..`
   path within seconds; six bugs planted in copies of the guest's files are each reported
   within 30 seconds.
-- The host's parsers: nothing in five-minute runs of each target (about 2 million executions
-  each). Of seven bugs planted in copies of `wbio.py`, six are reported within 45 seconds;
-  the seventh (`..` allowed as a name component) changes nothing, since such a name's
-  parent is never an earlier directory.
+- The host's parsers: nothing in five-minute runs of each target (1.4 million and 0.6
+  million executions). Of nine bugs planted in copies of `wbio.py`, eight are reported within 45 seconds.
+  The ninth (`..` allowed as a name component) has no effect: such a name's parent isn't an
+  earlier directory, or the name itself already exists (`mkdir` and `O_EXCL` fail).

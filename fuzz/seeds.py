@@ -19,8 +19,8 @@ by the input).
 Into WORK/fuzz/seeds/archive: newc archives as the guest writes a read-write grant back
 (files, executables, nested and empty directories, and a few the extractor must refuse), each
 after the target's two-byte span length. Into
-seeds/output: output disks holding stream records, those archives as tree records (one record,
-several chunks, several grants, a skip record) and a status of each kind, laid out with the
+seeds/output: output disks holding stream records, those archives as tree records (in the
+target's 64-byte chunks, several grants, a skip record) and a status of each kind, laid out with the
 host's own structs (wbio.OUT_RECORD, STATUS, COPY_SKIP).
 """
 import hashlib
@@ -194,6 +194,9 @@ def archives():
         e("../out", F, b"x") + end,
         e("a", F, b"1") + e("a", F, b"2") + end,
         e("a", F, b"1") + end + b"more",
+        # Taken: names of the longest component, nested. (Sixteen levels, a path past PATH_MAX
+        # once the grant's is in front, pass too, but as a seed they slow the target 30 times.)
+        b"".join(e("/".join(["d" * 255] * k), D) for k in range(1, 5)) + end,
     ]
 
 
@@ -212,7 +215,7 @@ def outputs(work):
     def status(kind, code=0, flags=0):
         return rec(wbio.OUT_STATUS, wbio.STATUS.pack(code, kind), flags)
 
-    def tree(g, archive, chunk=wbio.COPY_OUT_CHUNK):
+    def tree(g, archive, chunk=64):  # the output target's chunk (targets/output.py)
         return b"".join(rec(wbio.OUT_TREE, archive[i:i + chunk], g)
                         for i in range(0, len(archive), chunk))
 
@@ -237,7 +240,7 @@ def outputs(work):
                  + status(wbio.KIND_EXIT)))
     edge = wbio._cpio_entry("f", 0o100644, b"x" * 764) + wbio._cpio_entry("TRAILER!!!", 0)
     assert wbio.OUT_RECORD.size + len(edge) + wbio.STATUS_RESERVE == 2 * wbio.SECTOR
-    put(od, disk(tree(0, edge) + bytes(wbio.STATUS_RESERVE)))
+    put(od, disk(tree(0, edge, len(edge)) + bytes(wbio.STATUS_RESERVE)))
     print("seeds: %d archive, %d output" % (len(os.listdir(ad)), len(os.listdir(od))))
 
 
