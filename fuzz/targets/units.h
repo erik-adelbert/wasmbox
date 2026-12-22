@@ -7,6 +7,8 @@
 #include <stdint.h>
 
 void fz_runio_reset(void);
+/* The stdin region on the input disk. */
+uint64_t fz_stdin_off(void);
 uint64_t fz_stdin_len(void);
 int fz_out_found(void);
 int fz_archive_check(const uint8_t *a, uint64_t len, char *err, size_t errlen);

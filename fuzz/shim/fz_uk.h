@@ -43,8 +43,8 @@
 	} while (0)
 void fz_die(const char *why) __attribute__((noreturn));
 
-/* The messages' arguments are evaluated, nothing is printed. */
-static inline void fz_pr(const char *fmt, ...) { (void)fmt; }
+/* The messages are formatted, so that a bad argument is seen, and dropped. */
+void fz_pr(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
 #define uk_pr_info(...) fz_pr(__VA_ARGS__)
 #define uk_pr_warn(...) fz_pr(__VA_ARGS__)
 #define uk_pr_err(...) fz_pr(__VA_ARGS__)
@@ -203,7 +203,7 @@ int fz_mount(const char *src, const char *path, const char *fs,
 int fz_open(const char *path, int flags, ...);
 DIR *fz_opendir(const char *path);
 int fz_lstat(const char *path, struct stat *st);
-/* Empty the root (make it first if needed). */
+/* Empty the root (make it first if needed; it is removed at exit). */
 void fz_root_reset(void);
 /* How many links (symbolic or hard) the extractor was asked for. */
 unsigned int fz_links(void);

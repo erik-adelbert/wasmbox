@@ -25,6 +25,8 @@ void fz_runio_reset(void)
 	rec_hs = 0;
 }
 
+uint64_t fz_stdin_off(void) { return stdin_off; }
+
 uint64_t fz_stdin_len(void) { return stdin_len; }
 
 int fz_out_found(void) { return out_found; }

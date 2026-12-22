@@ -85,9 +85,11 @@ if ! diff <(defs /r/unikernel/app/wamr-sources-aot.uk) \
   exit 1
 fi
 cp "$b"/fuzz-wasm "$b"/fuzz-aot "$b"/fuzz-input "$b"/fuzz-input-aot "$b"/fuzz-tree /o/bin/
-patches=(/r/unikernel/patches/wamr-*.patch)
-echo "wamr $WAMR_COMMIT, patches: ${patches[*]##*/}" >/o/bin/build.txt
-patches=(/r/unikernel/patches/unikraft-*.patch)
-echo "unikraft $UK_COMMIT, patches: ${patches[*]##*/}" >>/o/bin/build.txt
-echo "local patches: ${local_patches[*]:-none}" >>/o/bin/build.txt
-clang-19 --version | head -1 >>/o/bin/build.txt
+{
+  patches=(/r/unikernel/patches/wamr-*.patch)
+  echo "wamr $WAMR_COMMIT, patches: ${patches[*]##*/}"
+  patches=(/r/unikernel/patches/unikraft-*.patch)
+  echo "unikraft $UK_COMMIT, patches: ${patches[*]##*/}"
+  echo "local patches: ${local_patches[*]:-none}"
+  clang-19 --version | head -1
+} >/o/bin/build.txt

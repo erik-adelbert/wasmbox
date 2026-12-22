@@ -81,32 +81,49 @@ paths to the shim.
 
 - `fuzz-input` (`targets/input.c`): one input is an input disk. `runio_init` reads the
   header, argv, env, the module and the tree region. A refused disk gets its refused status.
-  An accepted one has its tree region checked, its stdin read to the end, and output written
-  on both streams past the output disk's cap. Header versions 1 and 2, as the product kernel.
+  An accepted one has its tree region checked, its stdin read to the end, then output:
+  stream writes, tree records as a copy-out writes them, and the status. By the input, the
+  writes stay within the output disk or go past its cap. Header versions 1 and 2, as the
+  product kernel.
 - `fuzz-input-aot`: the same built with `WASMBOX_AOT`, header version 3, as the aot kernel.
 - `fuzz-tree` (`targets/tree.c`): one input is a tree region. `grants_check`, then
-  `grants_mount` (lib/ukcpio extracts each archive), then `grants_copy_out` as after a
-  module's exit.
+  `grants_mount` (lib/ukcpio extracts each archive, handed over in a buffer of exactly its
+  size), then `grants_copy_out` as after a module's exit, three times: with a large budget,
+  with a 600-byte one, and onto an output disk that fails.
 
 What they check beyond the sanitizers; each failure is a finding:
 
 - **Devices:** no request outside a device or over its request size, no write to the input
   disk.
-- **The output log:** records as `io-format.md` has them, stream output within the cap, one
-  status record last. Each stream's bytes are a prefix of what the target wrote, and all of
-  it unless the status says truncated. stdin gives exactly its region.
+- **The output log:** the disk holds exactly what the calls should leave. A record per
+  write, in order, with the bytes written. Past the cap, the write that crossed it is cut
+  short and nothing follows. A tree record is refused only when it doesn't fit the disk.
+  One status record with the kind and code given, truncated if and only if output was
+  dropped, and zero after it.
+- **stdin** gives its region's bytes, compared with the disk.
 - **Paths:** everything the extractor and the copy-out walk touch is under `/grants`, with
   no `..` component.
 - **Links:** a tree region the check accepts never asks the extractor for a symbolic or hard
   link.
-- **Round trip:** each archive written back passes the guest's own archive check, and only
-  read-write grants are written back.
+- **Round trip:** only read-write grants are written back, each as an archive or a skip
+  record, within the budget, and with a skip record when the output disk fails. An archive
+  written back passes the guest's own archive check and holds the entries that went in,
+  with their bytes. The entries are compared when no name comes twice in the archive that
+  went in (lib/ukcpio then renames a directory aside).
 - A failed `UK_ASSERT`.
 
-Not covered: the kernel command line's parsing in `main.c`, Unikraft's block and filesystem
-layers (the shim replaces them; the filesystem under the extractor is Linux's, with the
-owner's access bits kept so the run goes on), and `make_readonly`'s effect (the shim's
-mount has no read-only state).
+Not covered:
+
+- the kernel command line's parsing in `main.c`;
+- Unikraft's block and filesystem layers: the shim replaces them. The filesystem under the
+  extractor is Linux's, with the owner's access bits kept so the run goes on. A name over 255
+  bytes or a path near `PATH_MAX` fails there, so the extractor's longest-path branches run
+  differently than on ramfs;
+- `make_readonly`'s effect: the shim's mount has no read-only state;
+- the copy-out's limit of 16384 entries (a 1 MiB input holds fewer) and an output disk that
+  fails after its first record;
+- the copy-out through the real `runio_tree` and the output disk together: `fuzz-tree` has
+  its own `runio_tree`, and `fuzz-input` calls the real one with records of its own.
 
 **Seeds:** input disks and tree regions from the host's own builders (`wbio.build_input`,
 `wbio.build_tree`).

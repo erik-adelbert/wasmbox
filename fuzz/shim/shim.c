@@ -15,6 +15,16 @@ void fz_die(const char *why)
 	abort();
 }
 
+void fz_pr(const char *fmt, ...)
+{
+	char buf[256];
+	va_list ap;
+
+	va_start(ap, fmt);
+	vsnprintf(buf, sizeof(buf), fmt, ap);
+	va_end(ap);
+}
+
 /* ---- allocators ------------------------------------------------------- */
 
 struct uk_alloc {
@@ -229,32 +239,39 @@ static const char *host(const char *path)
 	return buf;
 }
 
-static void rm_under(const char *dir)
+/* Empty the directory behind fd (which this closes). By descriptor: the
+ * extractor's renames can leave paths longer than PATH_MAX. */
+static void rm_under(int fd)
 {
-	char p[PATH_MAX + sizeof(root) + 258];
 	struct dirent *de;
 	DIR *d;
 
-	chmod(dir, 0700);
-	if (!(d = opendir(dir)))
+	if (fd < 0 || fchmod(fd, 0700) || !(d = fdopendir(fd)))
 		fz_die("cannot empty the root");
 	while ((de = readdir(d))) {
 		struct stat st;
 
 		if (!strcmp(de->d_name, ".") || !strcmp(de->d_name, ".."))
 			continue;
-		snprintf(p, sizeof(p), "%s/%s", dir, de->d_name);
-		if (lstat(p, &st))
+		if (fstatat(fd, de->d_name, &st, AT_SYMLINK_NOFOLLOW))
 			fz_die("cannot empty the root");
 		if (S_ISDIR(st.st_mode)) {
-			rm_under(p);
-			if (rmdir(p))
+			fchmodat(fd, de->d_name, 0700, 0);
+			rm_under(openat(fd, de->d_name,
+					O_RDONLY | O_DIRECTORY | O_NOFOLLOW));
+			if (unlinkat(fd, de->d_name, AT_REMOVEDIR))
 				fz_die("cannot empty the root");
-		} else if (unlink(p)) {
+		} else if (unlinkat(fd, de->d_name, 0)) {
 			fz_die("cannot empty the root");
 		}
 	}
 	closedir(d);
+}
+
+static void root_remove(void)
+{
+	rm_under(open(root, O_RDONLY | O_DIRECTORY));
+	rmdir(root);
 }
 
 void fz_root_reset(void)
@@ -266,8 +283,9 @@ void fz_root_reset(void)
 			 tmp ? tmp : "/tmp");
 		if (!mkdtemp(root))
 			fz_die("cannot make the root");
+		atexit(root_remove);
 	}
-	rm_under(root);
+	rm_under(open(root, O_RDONLY | O_DIRECTORY));
 	links = 0;
 }
 

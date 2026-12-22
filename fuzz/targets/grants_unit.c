@@ -6,12 +6,7 @@
  */
 #include "fz_uk.h"
 
-static inline void fz_fprintf(FILE *f, const char *fmt, ...)
-{
-	(void)f;
-	(void)fmt;
-}
-#define fprintf(...) fz_fprintf(__VA_ARGS__)
+#define fprintf(f, ...) fz_pr(__VA_ARGS__)
 #define mkdir(path, mode) fz_mkdir(path, mode)
 #define mount(src, path, fs, flags, data) fz_mount(src, path, fs, flags, data)
 #define open(...) fz_open(__VA_ARGS__)

@@ -13,7 +13,8 @@ Into WORK/fuzz/seeds/tree: tree regions from the host's own builder (wbio.build_
 few small directories, one to three grants, read-only and read-write. Into seeds/input and
 seeds/input-aot: input disks from wbio.build_input around the smallest module (its .aot for
 input-aot): header versions 1 and 2 (3 for input-aot), with and without env, stdin, a tree
-region, and output caps on both sides of what the target writes.
+region, and output caps from 0 to 1 MiB (the target writes a few kilobytes or past its disk,
+by the input).
 """
 import hashlib
 import io
@@ -80,9 +81,15 @@ def main():
             put(ad, aot)
             n += 1
     print("seeds: %d wasm, %d aot" % (len(os.listdir(wd)), len(os.listdir(ad))))
-    small = min(mods, key=len)
+    small, aot = min(mods, key=len), None
+    for m in sorted(mods, key=len):  # the smallest module wamrc takes
+        try:
+            small, aot = m, wbaot.compile_to(m, bundle)
+            break
+        except wbaot.CompileError:
+            continue
     with tempfile.TemporaryDirectory(prefix="wasmbox-seeds.") as tmp:
-        disks(work, tmp, small, wbaot.compile_to(small, bundle))
+        disks(work, tmp, small, aot)
 
 
 def trees(tmp):
@@ -106,10 +113,11 @@ def trees(tmp):
     flat = make("flat", {"a.txt": b"alpha\n", "b": b"", "run.sh": b"#!/bin/sh\n"})
     deep = make("deep", {"d/e/f/g.bin": bytes(range(256)) * 5, "d/e/h": b"h", "d/x": None,
                          "top": b"t" * 4097})
+    mid = make("mid", {"m.bin": b"m" * 1500})
     lim = 1 << 20
     return [wbio.build_tree(g, lim) for g in (
         [(empty, "/data", False)], [(empty, "/data", True)], [(flat, "/in", False)],
-        [(flat, "/work", True)], [(deep, "/a/b", True)],
+        [(flat, "/work", True)], [(deep, "/a/b", True)], [(mid, "/mid", True)],
         [(flat, "/in", False), (deep, "/out", True)],
         [(deep, "/x", True), (empty, "/y", True), (flat, "/z/w", False)])]
 
@@ -122,7 +130,11 @@ def disks(work, tmp, wasm, aot):
     for t in tr:
         put(td, t)
     mods = {}
+    if aot is None:
+        print("seeds: no module compiled, no input-aot seeds", file=sys.stderr)
     for k, data in (("wasm", wasm), ("aot", aot)):
+        if data is None:
+            continue
         mods[k] = os.path.join(tmp, "m." + k)
         with open(mods[k], "wb") as f:
             f.write(data)
@@ -138,19 +150,21 @@ def disks(work, tmp, wasm, aot):
         with open(p, "rb") as f:
             put(d, f.read())
 
-    for d, mod, aot_mark in ((di, mods["wasm"], False), (da, mods["aot"], True)):
+    for d, mod, aot_mark in ((di, mods["wasm"], False), (da, mods.get("aot"), True)):
+        if mod is None:
+            continue
         def params(out_cap, tree_cap=0, fuel=0):
             return wbio.pack_params("a1", 64 * mib, out_cap, tree_cap, fuel, aot=aot_mark)
         fuel = 0 if aot_mark else 1000
         if not aot_mark:  # version 1: the kernel command line gives the parameters
             disk(d, mod, argv=["m.wasm"])
             disk(d, mod, argv=["m.wasm", "x", ""], env=["A=1", "B="], stdin=b"in\n" * 2000,
-                 tree=tr[5])
+                 tree=tr[6])
         disk(d, mod, argv=["m"], params=params(mib))
         disk(d, mod, argv=["m", "-v"], env=["HOME=/"], stdin=b"", params=params(100))
         disk(d, mod, argv=["m"], stdin=b"x" * 5000, params=params(50000, fuel=fuel))
         disk(d, mod, argv=["m", "arg"], tree=tr[3], params=params(8, tree_cap=mib))
-        disk(d, mod, argv=["m"], env=["K=v"] * 3, stdin=b"s", tree=tr[6],
+        disk(d, mod, argv=["m"], env=["K=v"] * 3, stdin=b"s", tree=tr[7],
              params=params(0, tree_cap=mib))
     print("seeds: %d tree, %d input, %d input-aot" % tuple(len(os.listdir(d))
                                                           for d in (td, di, da)))
