@@ -138,5 +138,7 @@ Not covered:
   imported-memory count with no array behind it). Further fixes are collected and land
   together.
 - The interpreter's loader: nothing in the first five-minute runs.
-- The guest's parsers: nothing in the first one-minute runs. With the guest's archive name
-  check disabled, `fuzz-tree` reports a `..` path within seconds.
+- The guest's parsers: nothing in five-minute runs of each target (20 to 29 million
+  executions each). With the guest's archive name check disabled, `fuzz-tree` reports a `..`
+  path within seconds; six bugs planted in copies of the guest's files are each reported
+  within 30 seconds.
