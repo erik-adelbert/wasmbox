@@ -50,6 +50,14 @@ TCG, `-cpu cortex-a72`:
 - CI's `unikernel` workflow (Erika, 2026-12-21): two TCG build jobs in parallel, `build` (M1/M2, artifact `uk-m1`) and `build-aot` (the aot kernels, `wamrc`, the blessed files and every `tests/security/aot/` test, artifact `uk-aot`); benchmark-only inputs (the quiet kernel, the spike's `wamrc` and `cpu_work.aot`, iwasm, the bench modules, wasmtime) only on manual and weekly runs; `kvm` on pushes to main, manual and weekly runs, not on pull requests. `test_aot_kernel` compiles its `.aot` with the product bundle.
 - `unikernel / kvm` stays an optional check (Erika, 2026-12-19; M1 review §6.3): Pi jobs are
   watched after merge and fixed forward.
+- Nightly fuzzing (#185): `.github/workflows/fuzz.yml` runs every target each night on a
+  GitHub arm64 runner (`fuzz/nightly.sh`, 57 minutes of fuzzing, corpora in the Actions
+  cache, each cleaned of inputs that reach an undefined-behavior site). The log has counts
+  only and the issues name the target and the run; inputs and logs are uploaded only
+  encrypted to the key in the repository variable `FUZZ_AGE_RECIPIENT`, which is Erika's to
+  set (`design/erika.md` 6g, optional). `bench/m3_limits.py` (#181) is a step of the Pi's
+  `aot` bench job, on manual and weekly runs; it hasn't run there yet, and its first results
+  set the limit bounds.
 - Attack surface (#186): the method is `design/threat-model.md` section 9, and
   `bench/m3_surface.py` measures WasmBox's rows (QEMU's system calls under `strace`, cold and
   pooled; its devices and KVM's exit counters over QMP). Tried under TCG only: Erika runs it

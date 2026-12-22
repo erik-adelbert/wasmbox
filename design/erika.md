@@ -339,6 +339,30 @@ at the version `bench/build-wamrc.sh` pins (about 130 MB with its dependencies).
   Expected: `1:19.1.1-1ubuntu1~24.04.2`. If apt says that version isn't available, paste its
   output here: Ubuntu has moved on, and the pin in `bench/build-wamrc.sh` must follow.
 
+## 6g. The nightly fuzz run's findings (#185)
+
+The nightly `fuzz` workflow prints counts only: the repo is public and a finding may be a
+vulnerability in WAMR or Unikraft, whose disclosure is yours. It uploads the inputs and logs
+only if it can encrypt them to a public key of yours (an `age1...` key, or an `ssh-ed25519`
+one); without one it uploads nothing and you rerun the target locally.
+
+- [ ] Optional, once, on your Mac. The private key stays with you, outside the repo:
+  ```bash
+  brew install age
+  age-keygen -o ~/.config/wasmbox-fuzz.agekey     # prints "Public key: age1..."
+  gh variable set FUZZ_AGE_RECIPIENT --repo erik-adelbert/wasmbox --body "age1..."
+  ```
+  To read a night's inputs and logs (the run's `fuzz-findings` artifact, uploaded every
+  night once the key is set):
+  ```bash
+  gh run download RUN_ID --repo erik-adelbert/wasmbox -n fuzz-findings
+  age -d -i ~/.config/wasmbox-fuzz.agekey findings.tar.age | tar -xf -
+  ```
+- [ ] Optional, once the workflow is on main: start one by hand, at a tenth of the time:
+  ```bash
+  gh workflow run fuzz --repo erik-adelbert/wasmbox -f scale=10
+  ```
+
 ## 6h. Pi: WasmBox's attack-surface rows (#186)
 
 `bench/m3_surface.py` traces QEMU with `strace` over six workloads, cold and pooled, and asks

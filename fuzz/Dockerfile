@@ -8,6 +8,7 @@ SHELL ["/bin/bash", "-o", "pipefail", "-c"]
 
 RUN apt-get update \
  && apt-get install -y --no-install-recommends \
+      age=1.2.1-1+b5 \
       ca-certificates=20250419+deb13u1 \
       clang-19=1:19.1.7-3+b1 \
       cmake=3.31.6-2 \
