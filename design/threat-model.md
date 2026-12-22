@@ -390,7 +390,8 @@ the exit classes, which TCG doesn't have.
   set interpreted and AOT. A pooled slot adds ten, all for its QMP socket and the slot's
   exit (`socket`, `bind`, `listen`, `accept4`, `sendmsg`, `recvmsg`, `getsockname`,
   `getpeername`, `unlinkat`, `exit`). The filters refused `io_uring_setup` and `clone3`
-  (ENOSYS: QEMU falls back), and Landlock refused one `openat` per run.
+  (ENOSYS: QEMU falls back), and Landlock refused one `openat` per run (of the current
+  directory).
 - **Devices:** the product asks for two `virtio-blk` disks and a serial port, with
   `-nodefaults` and no NIC. The `virt` machine still gives the guest 46 devices and 45
   emulated regions: 32 `virtio-mmio` transports (30 empty), a PCIe host bridge with its
