@@ -570,3 +570,8 @@ bench/m3_surface.py [--allow-tcg] [--out FILE]
 It takes about a minute. Under TCG the sets are TCG's (no `KVM_RUN`, no KVM `ioctl`s, more
 threads' worth of `futex`): for trying the script, not for the table.
 
+Results: `bench/results/m3-surface-20261222T201138Z-c74f70a12a62.json` (Pi, KVM). On a host hardened like
+the Pi (`kernel.yama.ptrace_scope = 2`) `strace` can't trace as an ordinary user: the scope
+is lowered to 1 for the run and restored (`design/erika.md` 6h). Running the script as root
+instead would measure a QEMU that isn't the product's.
+

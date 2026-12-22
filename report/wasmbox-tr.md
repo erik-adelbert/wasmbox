@@ -267,33 +267,39 @@ loader in an attacker's reach.
 
 ## 7. Attack surface
 
-*Partly pending.* The method (`design/threat-model.md`, section 9) counts, for each
+*The baselines' rows are pending.* The method (`design/threat-model.md`, section 9) counts, for each
 sandbox's boundary process, the host system calls in reach by policy and as observed over six
 workloads, the devices a guest sees, and the VM exits it causes. It counts interfaces; it
 does not rank sandboxes.
 
-Known for WasmBox, from the code and a run under emulation in the development sandbox:
+WasmBox's rows, from the code and one run on the Pi under KVM
+(`bench/results/m3-surface-20261222T201138Z-c74f70a12a62.json`):
 
 - **Policy:** both seccomp filters on QEMU are denylists. They refuse what an escaped QEMU
   would most want (spawning, changing privilege, connecting, tracing) and leave every other
   system call open. Landlock, not seccomp, is what limits files. gVisor and Firecracker are
   reported to use allowlists (not yet checked against their sources, #187); this is the weak
   point of WasmBox's row.
-- **Observed:** QEMU made 48 distinct system calls over the six workloads, the same set
-  interpreted and AOT; a pooled slot adds ten for its control socket and the slot's exit.
+- **System calls observed:** QEMU made 48 distinct system calls over the six workloads, the
+  same set interpreted and AOT; a pooled slot adds ten for its control socket and the slot's
+  exit. Most are set-up: **while the guest runs, QEMU makes 24** (27 in a pooled slot). An
+  allowlist for the guest's lifetime would be about that long; none has been written.
+- **VM exits observed:** a run that ends by itself causes 720 to 950 exits, of which 410 to
+  610 are MMIO exits that reach QEMU's device emulation; the rest stay in the kernel (the
+  interrupt controller), plus one hypercall to power off.
 - **Devices:** the product needs two disks, a serial port, the interrupt controller, the
-  timer and PSCI (what else Unikraft's platform code probes isn't measured). Counted on the
-  sandbox's QEMU 10.0, not the Pi's 8.2: The
+  timer and PSCI (what else Unikraft's platform code probes isn't measured). The
   `virt` board gives the guest 46 devices and 47 emulated regions, among them 30 empty
   virtio transports, a PCIe host bridge, two flash banks and a firmware-configuration
   device. That is QEMU code a hostile guest can drive for nothing in return.
 
-*Pending:* the same measurement on the Pi under KVM (which adds KVM's own calls and the
-exit counters), and the baselines' rows.
+*Pending:* the baselines' rows (#187), without which these numbers have nothing to stand
+beside.
 
 **G2, tier 2** (a separate uid or namespaces per slot): decided out of this milestone unless
 the table shows it matters. What is known so far adds two open surfaces beside QEMU's uid:
-its unfiltered system calls and its unused devices. Which matters more is not assessed. A recommendation follows the Pi's numbers.
+its unfiltered system calls and its unused devices. Which matters more is not
+assessed (#188).
 
 ## 8. Answer to the question, so far
 
@@ -315,15 +321,14 @@ its unfiltered system calls and its unused devices. Which matters more is not as
 ## 9. Limits of this study
 
 - **One machine.** Every performance number is from one Raspberry Pi 4, mostly one run per
-  result; the attack-surface counts and the fuzzing figures are from the development sandbox. No
+  result; the fuzzing figures are from the development sandbox. No
   x86, no server-class ARM, no GICv3.
 - **Fuzzing time** is minutes per target. The week of nightly runs the plan set has
   not started.
 - **Not attempted:** a VM escape, attacks on KVM or the host kernel, side channels (the
   guest's clock resolves about 18 ns), speculative execution, denial of service against the
   host beyond the stated limits.
-- **Not finished:** limit latency on the Pi; the host-call corpus under KVM; the
-  attack-surface rows under KVM and for the baselines; the nightly fuzzing job.
+- **Not finished:** limit latency on the Pi; the host-call corpus under KVM; the attack-surface rows for the baselines; the nightly fuzzing job.
 - **The threat model is a draft**, with fifteen stated gaps, most of them open.
 - **Trusted without test:** the host kernel, KVM, firmware, the host's QEMU build (not
   pinned on the Pi), the user's own account.

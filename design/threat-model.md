@@ -387,11 +387,10 @@ For each subject, three things:
 `bench/results/m3-surface-*.json` (`bench/README.md`). It needs `strace` on the host and
 nothing else new; Erika runs it on the Pi (`design/erika.md` 6h).
 
-### WasmBox: what is already known
+### WasmBox's rows
 
-From the code and from a run of the script under TCG in the development sandbox. The Pi's
-run under KVM replaces the observed part, and adds the `KVM_RUN` split, KVM's `ioctl`s and
-the exit classes, which TCG doesn't have.
+From the code and from the script's run on the Pi under KVM, 2026-12-22 (QEMU 8.2.2,
+`bench/results/m3-surface-20261222T201138Z-c74f70a12a62.json`).
 
 - **By policy:** two denylists. QEMU's own (`-sandbox on,obsolete=deny,
   elevateprivileges=deny,spawn=deny,resourcecontrol=deny`) and the jail's (`wbjail.py`:
@@ -400,15 +399,28 @@ the exit classes, which TCG doesn't have.
   to QEMU. Landlock, not seccomp, is what limits the files. This is the weak point of the
   row: gVisor's Sentry and Firecracker are documented as running under allowlists (to be
   checked against their sources for #187).
-- **Observed under TCG:** 48 distinct system calls over the six workloads, cold, the same
-  set interpreted and AOT. A pooled slot adds ten, all for its QMP socket and the slot's
-  exit (`socket`, `bind`, `listen`, `accept4`, `sendmsg`, `recvmsg`, `getsockname`,
-  `getpeername`, `unlinkat`, `exit`). The filters refused `io_uring_setup` and `clone3`
-  (ENOSYS: QEMU falls back), and Landlock refused one `openat` per run (of the current
-  directory) and, in a pooled slot that exits by itself, the `unlinkat` of its QMP socket.
+- **Observed, system calls:** 48 distinct over the six workloads, cold, the same set
+  interpreted and AOT. Split at the first `KVM_RUN`: 43 while QEMU sets up (42 with AOT),
+  and **24 while the guest runs**: `ioctl`, `ppoll`, `futex`, `read`, `write`, `readv`,
+  `writev`, `pread64`, `preadv`, `pwrite64`, `fdatasync`, `openat`, `close`, `fcntl`,
+  `eventfd2`, `mmap`, `mprotect`, `madvise`, `getpid`, `tgkill`, `rt_sigprocmask`,
+  `rt_sigreturn`, `clock_nanosleep`, `exit_group`. An allowlist for the guest's lifetime
+  would be about that long; nobody has written or tried one. A pooled slot adds ten over
+  its whole life, all for its QMP socket and the slot's exit (`socket`, `bind`, `listen`,
+  `accept4`, `sendmsg`, `recvmsg`, `getsockname`, `getpeername`, `unlinkat`, `exit`), and
+  has 27 while the guest runs. The filters refused `io_uring_setup` and `clone3` (ENOSYS:
+  QEMU falls back), and Landlock refused, in a pooled slot that exits by itself, the
+  `unlinkat` of its QMP socket.
+- **Observed, KVM:** 27 distinct `ioctl` requests over a run, all but the terminal's
+  two on KVM's descriptors; `KVM_RUN`, `KVM_IRQ_LINE` and register accesses make up the
+  count. The script doesn't split them at the first `KVM_RUN`. strace 6.8 leaves two requests undecoded and can't tell two apart; the
+  JSON has them as printed.
+- **Observed, exits:** a run that ends by itself causes 720 to 950 VM exits. 410 to 610 of
+  them are MMIO exits to QEMU, the ones that reach its device emulation; 250 to 320 are
+  MMIO handled in the kernel (the GIC); one is the hypercall that powers the guest off. AOT lowers the totals by 1 to 2%.
 - **Devices:** the product asks for two `virtio-blk` disks and a serial port, with
   `-nodefaults` and no NIC. The `virt` machine still gives the guest 46 devices and 47
-  emulated regions: 32 `virtio-mmio` transports (30 empty), a PCIe host bridge with its
+  emulated regions (the same counts on the Pi's QEMU 8.2 and the build image's 10.0): 32 `virtio-mmio` transports (30 empty), a PCIe host bridge with its
   configuration space and windows, two flash banks, `fw_cfg`, the PL011 UART, a PL031 clock,
   a PL061 GPIO with its power key, and the GIC. The product needs the disks, the UART
   and the GIC (what else Unikraft's platform code probes isn't measured here). The rest is

@@ -60,13 +60,15 @@ TCG, `-cpu cortex-a72`:
   set the limit bounds.
 - The technical report (#189): a first draft is `report/wasmbox-tr.md`, for Erika's review
   (draft due 2026-12-31, the report 2027-01-03). Its pending parts wait for the Pi: limit
-  latency (#181), the attack-surface rows (#186, #187), the host-call corpus under KVM.
+  latency (#181), the baselines' attack-surface rows (#187), the host-call corpus under KVM.
 - Attack surface (#186): the method is `design/threat-model.md` section 9, and
   `bench/m3_surface.py` measures WasmBox's rows (QEMU's system calls under `strace`, cold and
-  pooled; its devices and KVM's exit counters over QMP). Tried under TCG only: Erika runs it
-  on the Pi (`design/erika.md` 6h; `strace` needs installing). Already seen: both seccomp
-  filters are denylists, and the `virt` machine gives the guest 46 devices where the
-  product needs a handful. The baselines' rows are #187.
+  pooled; its devices and KVM's exit counters over QMP). Run on the Pi
+  under KVM 2026-12-22 (`bench/results/m3-surface-20261222T201138Z-c74f70a12a62.json`): 48
+  distinct system calls cold, 24 of them while the guest runs (27 pooled); 720 to 950 VM
+  exits a run, 410 to 610 reaching QEMU; 46 devices where the product needs a handful; both
+  seccomp filters are denylists. The Pi's `ptrace_scope = 2` has to be lowered for the run
+  (`design/erika.md` 6h). The baselines' rows are #187.
 
 ## Next (agent)
 
