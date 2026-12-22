@@ -103,14 +103,24 @@ a native probe kernel:
   for a bad fd, EILSEQ for a NUL), or WAMR's -1 on an iovec count overflow, or trap on WAMR's
   bounds check. Each control must get past the argument checks. A file outside the grant,
   one case's `..` target, must stay unchanged.
-- `aot/test_aot_loader.py`: the AOT loader's bounds checks (#192,
-  `unikernel/patches/wamr-aot-bounds.patch`). Fuzzing the loader found three fields of an
+- `aot/test_aot_loader.py`: the AOT loader's bounds checks (#192, #197,
+  `unikernel/patches/wamr-aot-bounds.patch`). Fuzzing the loader found seven fields of an
   `.aot` that WAMR 2.4.6 used unchecked. The `aottest` kernel must refuse, by the check's own
-  message, a text section whose literal size exceeds it, a relocation against the function
-  one past the last, and auxiliary global indexes (`__heap_base`, `__data_end`, the stack
-  top) out of range. Controls run the `.aot` as compiled and with each index at the last
-  global. WAMR writes through the heap-base index only with an app heap, and WasmBox's is 0. WasmBox never loads an `.aot` the attacker supplies
-  (ADR 0009), so this is defence in depth.
+  message:
+  - a text section whose literal size exceeds it;
+  - a relocation against the function one past the last;
+  - auxiliary global indexes (`__heap_base`, `__data_end`, the stack top) out of range.
+    WAMR writes through the heap-base index only with an app heap, and WasmBox's is 0;
+  - an element segment for a table that doesn't exist;
+  - a table whose initial size exceeds its maximum, defined or imported. When the table is
+    growable, instantiation writes the segment's values past the table's storage;
+  - a non-zero imported-memory count;
+  - a symbol table longer than the relocation section that holds it.
+
+  Controls run the `.aot` as compiled, with each index at the last global, with a passive
+  segment whose table index is out of range, and with the table's maximum over its initial
+  size. WasmBox never loads an `.aot` the attacker supplies (ADR 0009), so this is defence
+  in depth.
 - `aot/test_blessed_suites.py`: blessed runs through the security suites' themes, and
   adversarial scripts (#152, ADR 0009 decision 10). Blessed CPython and QuickJS, each run
   checked to be `aot-blessed`: the environment is what was given, nothing outside the grants
