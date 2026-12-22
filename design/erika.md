@@ -349,16 +349,20 @@ one); without one it uploads nothing and you rerun the target locally.
 - [x] Optional, once, on your Mac. The private key stays with you, outside the repo:
   ```bash
   brew install age
-  age-keygen -o ~/.config/wasmbox-fuzz.agekey     # prints "Public key: age1..."
-  gh variable set FUZZ_AGE_RECIPIENT --repo erik-adelbert/wasmbox --body "age1..."
+  ssh-keygen -t ed25519 -N "" -C "" -f ~/.config/wasmbox-fuzz-ssh
+  gh variable set FUZZ_AGE_RECIPIENT --repo erik-adelbert/wasmbox --body "$(cut -d' ' -f1,2 ~/.config/wasmbox-fuzz-ssh.pub)"
   ```
+  An SSH key, not `age-keygen`'s: a current `age-keygen` can print a post-quantum key
+  (`age1pq1...`), which the image's pinned `age` 1.2 can't encrypt to and the nightly script
+  refuses. `age` on the Mac is only for reading the findings.
   To read a night's inputs and logs (the run's `fuzz-findings` artifact, uploaded every
   night once the key is set):
   ```bash
   gh run download RUN_ID --repo erik-adelbert/wasmbox -n fuzz-findings
-  age -d -i ~/.config/wasmbox-fuzz.agekey findings.tar.age | tar -xf -
+  age -d -i ~/.config/wasmbox-fuzz-ssh findings.tar.age | tar -xf -
   ```
-- [ ] Optional, once the workflow is on main: start one by hand, at a tenth of the time:
+- [ ] Once (the workflow is on main, and Claude's token can't start workflows): start one by
+  hand, at a tenth of the time:
   ```bash
   gh workflow run fuzz --repo erik-adelbert/wasmbox -f scale=10
   ```
@@ -369,7 +373,7 @@ one); without one it uploads nothing and you rerun the target locally.
 QEMU for its devices and KVM's exit counters (`design/threat-model.md` section 9). About a
 minute. As your admin user, like 6e. The only step that needs root is installing `strace`.
 
-- [ ] On the Pi, once:
+- [x] On the Pi, once:
   ```bash
   sudo apt-get update && sudo apt-get install -y strace
   ```
