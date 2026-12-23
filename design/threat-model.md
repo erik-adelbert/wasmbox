@@ -428,14 +428,14 @@ From the code and from the script's run on the Pi under KVM, 2026-12-22 (QEMU 8.
   QEMU code a hostile guest can drive for nothing in return.
 - **What was trimmed, and what stays (ADR 0011, #213):** `virt`'s options remove one region
   and no device: the product now runs with `highmem=off` (no PCIe window above 4 GiB) for
-  guests up to 3 GiB of RAM, one region fewer under emulation on QEMU 10.0; the Pi's count
+  guests up to 3 GiB of RAM (about `--memory` 1.5 GiB), one region fewer under emulation on QEMU 10.0; the Pi's count
   awaits its next surface run. Stock QEMU builds the rest into the board whatever the
-  command line says. The residue, by name, none of it used by a boot and a run (traced
+  command line says. The residue, by name, none of it needed by a boot and a run (traced
   under emulation): the 30 empty `virtio-mmio` transports (each answers the kernel's probe
   with zeros), the PCIe host bridge (configuration space, a 32-bit window and an I/O
   window, no device behind it, and no PCI in the kernel), `fw_cfg`, the two flash banks (never written),
-  the PL061 GPIO and its power key, and the GIC's v2m frame. The PL031 clock is read three
-  times at boot. Removing these takes another machine model, not an option: ADR 0011's
+  the PL061 GPIO and its power key, and the GIC's v2m frame. The PL031 clock is accessed
+  three times at boot (two reads, one write). Removing these takes another machine model, not an option: ADR 0011's
   Firecracker spike is the next step.
 
 ### The baselines, by policy (#187)

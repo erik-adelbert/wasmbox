@@ -78,7 +78,8 @@ Option A now, and a spike of option C before anything is built for it.
 
 1. `highmem=off` on the product's command line, after the suites pass with it on the Pi.
    (Done in #213's first PR, for guests up to 3 GiB of RAM: the option leaves no room for
-   more, so a larger guest keeps the high window. `unikernel/tests/test_run.py` checks the
+   more, so a larger guest keeps the high window. Under emulation so far: the Pi's `kvm`
+   job after the merge is where it first runs under KVM. `unikernel/tests/test_run.py` checks the
    command line.)
 2. The unused regions listed in the threat model, by name, as residual surface. (Done in
    the same PR: `design/threat-model.md`, "What was trimmed, and what stays".)

@@ -6,12 +6,13 @@ MODULE_DIR holds the test modules (run-tests.sh builds them); if it doesn't, the
 from TESTS_CPIO (the CI artifact on the Pi carries only the cpio).
 Accel as for wasmbox (kvm when /dev/kvm is usable, else tcg). Standard library only.
 """
+import importlib.machinery
+import importlib.util
 import json
 import os
 import subprocess
 import sys
 import tempfile
-import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 WASMBOX = os.path.join(os.path.dirname(HERE), "host", "wasmbox")
@@ -144,45 +145,34 @@ check("timeout keeps the output written before it", p.returncode == 124 and
       p.stderr.startswith(b"spinning\nwasmbox: timeout"), (p.stdout, p.stderr, r))
 
 
-
-def machine_of(*flags):
-    """The -machine argument of the QEMU a spinning run starts, or None (QEMU in a
-    container isn't this process's grandchild)."""
-    spin = subprocess.Popen([sys.executable, WASMBOX, "run", "--timeout", "5"] + list(flags) +
-                            [os.path.join(MODS, "io_spin.wasm")],
-                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    found = None
-    while found is None and spin.poll() is None:
-        for pid in [d for d in os.listdir("/proc") if d.isdigit()]:
-            try:
-                with open("/proc/%s/stat" % pid) as f:
-                    ppid = int(f.read().rsplit(")", 1)[1].split()[1])
-                with open("/proc/%s/cmdline" % pid, "rb") as f:
-                    cmd = f.read().split(b"\0")
-            except (OSError, ValueError, IndexError):
-                continue
-            if ppid == spin.pid and b"-machine" in cmd:
-                found = cmd[cmd.index(b"-machine") + 1].decode()
-        time.sleep(0.02)
-    spin.wait()
-    return found
-
-
 # ADR 0011: the machine has no PCIe window above 4 GiB, unless the guest's RAM needs the room.
-if not os.path.isdir("/proc/self"):
-    print("  skip  the machine is virt with highmem=off: no /proc here")
-else:
-    m = machine_of()
-    if m is None:
-        print("  skip  the machine is virt with highmem=off: QEMU isn't a child here")
-    else:
-        check("the machine is virt with highmem=off", m.split(",")[0] == "virt" and
-              "highmem=off" in m.split(","), m)
-        m = machine_of("--guest-ram", "3072")
-        check("at 3 GiB of guest RAM too", m is None or "highmem=off" in m.split(","), m)
-        m = machine_of("--guest-ram", "3073")
-        check("above 3 GiB the high window stays (the RAM wouldn't fit under it)",
-              m is None or "highmem=off" not in m.split(","), m)
+# The argv wasmbox builds (host QEMU assumed, so nothing runs), then real boots at the edge.
+loader = importlib.machinery.SourceFileLoader("wasmbox_cli", WASMBOX)
+spec = importlib.util.spec_from_loader("wasmbox_cli", loader)
+cli = importlib.util.module_from_spec(spec)
+loader.exec_module(cli)
+cli.shutil.which = lambda prog: "/usr/bin/" + prog
+for accel in ("kvm", "tcg"):
+    got = {}
+    for ram in (256, 3072, 3073):
+        argv, _ = cli.qemu_command(accel, "/k", "/r", "/d", 60, "t", ram, 1 << 26)
+        got[ram] = argv[argv.index("-machine") + 1].split(",")
+    check("%s: the machine is virt with highmem=off up to 3 GiB of guest RAM, and without "
+          "it above (the RAM wouldn't fit)" % accel,
+          all(m[0] == "virt" for m in got.values()) and "highmem=off" in got[256] and
+          "highmem=off" in got[3072] and "highmem=off" not in got[3073], got)
+try:
+    with open("/proc/meminfo") as f:
+        host_ram = int(f.read().split("MemTotal:")[1].split()[0]) // 1024
+except OSError:  # macOS
+    host_ram = 0
+for ram in ("3072", "3073"):
+    if host_ram < 4096:
+        print("  skip  a guest with %s MiB of RAM boots: host RAM unknown or too small" % ram)
+        continue
+    p, r = run("hello.wasm", flags=["--guest-ram", ram])
+    check("a guest with %s MiB of RAM boots and runs" % ram,
+          r["status"] == "exit" and p.stdout == b"hello from wasm\n", (p.stdout, r))
 
 p, r = run("io_reactor.wasm")
 check("no _start: refused", p.returncode == 126 and r["status"] == "refused", r)

@@ -403,7 +403,7 @@ def qemu_command(accel, kernel, rootfs, tmp, timeout, tag, ram_mib, memory, fuel
     """The QEMU command (a list) and the container name, if it runs in one."""
     # highmem=off (ADR 0011): no PCIe window above 4 GiB, one emulated region fewer in the
     # guest's reach. It is all `virt` lets us remove. It leaves 3 GiB for RAM: a guest
-    # larger than that (--memory near 4G) keeps the high window.
+    # larger than that (--memory from about 1.5G: RAM is twice the limit and more) keeps it.
     low = ",highmem=off" if ram_mib <= HIGHMEM_OFF_MAX_MIB else ""
     if accel == "kvm":
         machine = ["-machine", "virt,gic-version=host" + low, "-accel", "kvm", "-cpu", "host"]
