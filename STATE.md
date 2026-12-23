@@ -53,9 +53,9 @@ list (`--qemu-filter`, `policy.qemu_filter`, `policy.allowlist`). The manual run
 `bench/results/`. `wasmbox run` hello is about 27 ms slower end to end than on 19 December,
 cold and pooled, but that compares two commits: about 22 ms of it is the CLI's imports
 (not the list). `bench/m2_coldstart.py` now measures the list's own cost (`cli_filter_off`
-beside `cli`); the number needs one more manual run (`bench/README.md`). Left: Erika's steps
-in `design/erika.md` 6j (the surface script on the Pi for the policy row; one more manual
-run); a test for a guest that writes to flash (#227); the report.
+beside `cli`); the number needs one more manual run (`bench/README.md`). The surface script ran on the Pi under the list (2026-12-23): no call outside it, 32 of its
+49 names seen, 46 emulated regions (47 before `highmem=off`). Left: Erika's last step
+in `design/erika.md` 6j (one more manual run, for the list's cost); a test for a guest that writes to flash (#227); the report.
 **#213:** `highmem=off` is on the product's command line (guests up to 3 GiB; checked in `test_run.py`; the Pi's suites pass with it under KVM, main at `157cbe3`) and the residue is named in the threat model. Left: the Firecracker spike on the Pi.
 
 - `main` is pushed and Erika's signing key is the trusted signer. The repo is **public**, with the

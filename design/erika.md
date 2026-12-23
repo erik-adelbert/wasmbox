@@ -445,7 +445,7 @@ urgent; both are wanted before #212 closes.
 - [x] On your Mac: a manual run. Done 2026-12-23 (run 51418381733, 1 h 36 min): green,
   the host-call corpus 840/840 and the benches under the list. It did not give the list's
   cost cleanly (see the last box).
-- [ ] On the Pi, as your admin user, after that run is done (the bench must not be
+- [x] (Done 2026-12-23; the result is in `bench/results/`.) On the Pi, as your admin user, after that run is done (the bench must not be
   disturbed). Several minutes. Each line is short on purpose:
   ```bash
   sudo -v
@@ -472,8 +472,7 @@ urgent; both are wanted before #212 closes.
   The last line must read `kernel.yama.ptrace_scope = 2`; if the script stops with an
   error, run that last line by hand. Then copy `~/m3-on.json` into `bench/results/` on
   your Mac and tell Claude.
-- [ ] On your Mac, once the Pi step above is done and the PR "the allowlist's cost,
-  measured beside the default" is merged: one more manual run (about 1 h 40 min). The
+- [ ] On your Mac (the Pi step is done and #231 is merged, so any time): one more manual run (about 1 h 40 min). The
   first run compared two different commits; this one measures the list's cost on one.
   ```bash
   gh workflow run unikernel.yml -R erik-adelbert/wasmbox

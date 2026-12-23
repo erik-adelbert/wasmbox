@@ -1,0 +1,2313 @@
+{
+  "benchmark": "m3-surface",
+  "date": "2026-12-23T21:43:41+00:00",
+  "commit": "365101d5c7e33ecc920c5350b49df866d4895c51",
+  "script_sha256": "c55c7260fcd5a1fef669522dd07e2c580582e3fd829bebcad889a6e7c6c750a0",
+  "kvm": true,
+  "machine": {
+    "model": "Raspberry Pi 4 Model B Rev 1.5",
+    "cpu": "0xd08",
+    "lscpu_model": "Cortex-A72",
+    "cpus": 4,
+    "ram": "7989308 kB",
+    "arch": "aarch64"
+  },
+  "kernel": "6.8.0-1068-raspi",
+  "toolchain": {
+    "qemu": "QEMU emulator version 8.2.2 (Debian 1:8.2.2+ds-0ubuntu1.20)",
+    "strace": "strace -- version 6.8",
+    "unikernel": "binutils 2.44-3\ngcc-14 14.2.0-19\nqemu-system-arm 1:10.0.13+ds-0+deb13u1",
+    "wamrc_bundle": "wamrc: wamrc 2.4.6\nwamr: 0fa421193212b3fb45c7f59ec53662cc2851fcc7 (+ unikernel/patches/wamr-*.patch)\nimage: wasmbox-wamrc:441cdd57814b sha256:d4b4dbaf790c3bce7ed2314dc327a38209ebbb9f91d319ac7fc9b1b0b73c35d4\nbase: debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0\nbuild packages:\n  cmake 3.31.6-2\n  g++ 4:14.2.0-1\n  gcc 4:14.2.0-1\n  libllvm19 1:19.1.7-3+b1\n  llvm-19-dev 1:19.1.7-3+b1\nruntime packages:\n  libc6 2.41-12+deb13u5\n  libllvm19 1:19.1.7-3+b1\n  libstdc++6 14.2.0-19\nbundle sha256 (SHA256SUMS): a249903d20bed88c6f43a565bd563b26ac43914ae0450123dd10c76dbed8f75e",
+    "python": "3.12.3"
+  },
+  "method": "WasmBox's attack surface towards the host, measured (#186, M3; design/threat-model.md,\n\"Attack surface\": the method).\n\nWhat hostile code in the guest can reach on the host is QEMU: the devices it emulates, and\nthrough QEMU the host kernel's system calls and KVM. Three measurements, none needing root:\n\n1. syscalls: `wasmbox run` (cold) and `wasmbox pool` with its runs (pooled), each under\n   `strace -f`, over a few workloads, interpreted and --aot. From the trace, QEMU's processes\n   (the ones that exec qemu-system-aarch64) and their threads: the system calls they make,\n   with counts, the ioctl requests, and the calls refused with EPERM, EACCES or ENOSYS (the\n   filters at work). Each QEMU's calls are split at its first ioctl(KVM_RUN): before it no\n   guest code has run. Under TCG there is no such call and nothing is split. What is seen is\n   what these workloads make QEMU do, a lower bound on what a guest can make it do; the\n   filters (QEMU's -sandbox, wbjail's) are denylists, and what they leave open is in `policy`.\n   Since ADR 0010 `wasmbox` also puts QEMU under an allowlist from that first KVM_RUN, on by\n   default under KVM on arm64 Linux: a trace then shows only calls inside the list (one\n   outside kills QEMU, and the run fails here). `--qemu-filter off` traces without it, to\n   look for calls the list lacks; `policy.qemu_filter` says which this run was. The\n   library's own `seccomp` call comes just before the KVM_RUN line, so it counts as before\n   the guest; a `clone3` the list answers with ENOSYS shows under `refused`.\n   Then the same over the rare paths (`rare_workloads`, #212): a timeout's kill, an idle\n   guest, a refused module, the memory limit and a heap exhausted, large memory, output and\n   stdin, a grant over its cap; under `rare`, with the calls and ioctl requests the common\n   workloads did not show (`new_calls`, in the phase the guest runs in where the trace is\n   split, else over the whole run; `new_ioctl_requests`, over the whole run). Each run's exit\n   code, output size and grant error are kept, to show it took its path. `arguments`: for\n   the calls an allowlist would test by argument (ioctl's request, mmap's and mprotect's\n   protection, clone's flags, fcntl's command, madvise's advice, the paths opened, whether\n   tgkill aims at QEMU itself), the values seen once the guest runs. Not covered: a host I/O error\n   on a disk, and QEMU's own handling of a signal (the launcher and the pool end it with\n   SIGKILL).\n2. devices: one QEMU started as the CLI starts it (wbcli.qemu_command, in its jail), stopped\n   before any guest code (-S), asked over QMP for its device tree (info qtree) and its flat\n   memory map (info mtree -f): the devices on the machine and the regions QEMU emulates\n   (i/o), which are the guest's ways into QEMU's code.\n3. kvm_exits (KVM; under --allow-tcg the flow runs and finds no counters): the same QEMU\n   with a workload, run to the guest's shutdown\n   (-no-shutdown keeps QEMU for the question), then QMP query-stats: KVM's own counters for\n   the VM and its vCPU, the exits by class among them. QEMU 7.1 and Linux 5.14 at least;\n   whatever fails here is recorded as an error, not fatal.\n\nThe pooled runs use --cgroup none: the cgroup writes are the pool's, not QEMU's.\nNeeds strace, qemu-system-aarch64, the product and aot kernels, the test modules and the wamrc\nbundle (unikernel/build.sh, unikernel/tests/run-tests.sh, unikernel/build-wamrc.sh). On TCG\n(--allow-tcg) the sets are TCG's, not the product's on KVM: for trying the script only.\n\nUsage: bench/m3_surface.py [--allow-tcg] [--out FILE]\n",
+  "workloads": {
+    "hello": {
+      "module": "hello.wasm",
+      "flags": [],
+      "args": [],
+      "status": "exit",
+      "rw_grant": false
+    },
+    "compute": {
+      "module": "cpu_work.wasm",
+      "flags": [],
+      "args": [],
+      "status": "exit",
+      "rw_grant": false
+    },
+    "output_limit": {
+      "module": "io_flood.wasm",
+      "flags": [
+        "--max-output",
+        "65536"
+      ],
+      "args": [
+        "1000000"
+      ],
+      "status": "output-limit",
+      "rw_grant": false
+    },
+    "grant_write": {
+      "module": "fs_probe.wasm",
+      "flags": [
+        "--dir-out-max",
+        "64K"
+      ],
+      "args": [
+        "write",
+        "/g/new.txt",
+        "new",
+        "mkdir",
+        "/g/d"
+      ],
+      "status": "exit",
+      "rw_grant": true
+    },
+    "trap": {
+      "module": "oob.wasm",
+      "flags": [],
+      "args": [],
+      "status": "trap",
+      "rw_grant": false
+    },
+    "cpu_limit": {
+      "module": "loop.wasm",
+      "flags": [
+        "--cpu-ms",
+        "1000"
+      ],
+      "args": [],
+      "status": "cpu-limit",
+      "rw_grant": false
+    }
+  },
+  "rare_workloads": {
+    "timeout": {
+      "module": "loop.wasm",
+      "flags": [
+        "--timeout",
+        "3"
+      ],
+      "args": [],
+      "status": "timeout",
+      "rw_grant": false,
+      "stdin_bytes": 0,
+      "modes": [
+        "interp",
+        "aot"
+      ]
+    },
+    "sleep": {
+      "module": "io_sleep.wasm",
+      "flags": [],
+      "args": [
+        "1"
+      ],
+      "status": "exit",
+      "rw_grant": false,
+      "stdin_bytes": 0,
+      "modes": [
+        "interp",
+        "aot"
+      ]
+    },
+    "exit_code": {
+      "module": "exit3.wasm",
+      "flags": [],
+      "args": [],
+      "status": "exit",
+      "rw_grant": false,
+      "stdin_bytes": 0,
+      "modes": [
+        "interp",
+        "aot"
+      ]
+    },
+    "recursion": {
+      "module": "recurse.wasm",
+      "flags": [],
+      "args": [],
+      "status": "trap",
+      "rw_grant": false,
+      "stdin_bytes": 0,
+      "modes": [
+        "interp",
+        "aot"
+      ]
+    },
+    "bad_module": {
+      "module": "bad.wasm",
+      "flags": [],
+      "args": [],
+      "status": "refused",
+      "rw_grant": false,
+      "stdin_bytes": 0,
+      "modes": [
+        "interp"
+      ]
+    },
+    "memory_limit": {
+      "module": "mem_limit.wasm",
+      "flags": [
+        "--memory",
+        "16M"
+      ],
+      "args": [
+        "16777216"
+      ],
+      "status": "exit",
+      "rw_grant": false,
+      "stdin_bytes": 0,
+      "modes": [
+        "interp",
+        "aot"
+      ]
+    },
+    "heap_exhausted": {
+      "module": "heapoom.wasm",
+      "flags": [
+        "--memory",
+        "16M"
+      ],
+      "args": [],
+      "status": "exit",
+      "rw_grant": false,
+      "stdin_bytes": 0,
+      "modes": [
+        "interp",
+        "aot"
+      ]
+    },
+    "large_memory": {
+      "module": "mem_limit.wasm",
+      "flags": [
+        "--memory",
+        "256M"
+      ],
+      "args": [
+        "268435456"
+      ],
+      "status": "exit",
+      "rw_grant": false,
+      "stdin_bytes": 0,
+      "modes": [
+        "interp",
+        "aot"
+      ]
+    },
+    "large_output": {
+      "module": "io_flood.wasm",
+      "flags": [
+        "--max-output",
+        "33554432"
+      ],
+      "args": [
+        "25165824"
+      ],
+      "status": "exit",
+      "rw_grant": false,
+      "stdin_bytes": 0,
+      "modes": [
+        "interp",
+        "aot"
+      ]
+    },
+    "large_stdin": {
+      "module": "io_echo.wasm",
+      "flags": [
+        "--max-output",
+        "2097152"
+      ],
+      "args": [],
+      "status": "exit",
+      "rw_grant": false,
+      "stdin_bytes": 1048576,
+      "modes": [
+        "interp",
+        "aot"
+      ]
+    },
+    "grant_over_cap": {
+      "module": "fs_probe.wasm",
+      "flags": [
+        "--dir-out-max",
+        "1M"
+      ],
+      "args": [
+        "big",
+        "/g/big",
+        "2"
+      ],
+      "status": "exit",
+      "rw_grant": true,
+      "stdin_bytes": 0,
+      "modes": [
+        "interp",
+        "aot"
+      ]
+    }
+  },
+  "policy": {
+    "qemu_sandbox": "on,obsolete=deny,elevateprivileges=deny,spawn=deny,resourcecontrol=deny",
+    "jail_seccomp": {
+      "EACCES": [
+        "connect"
+      ],
+      "EPERM": [
+        "ptrace",
+        "process_vm_readv",
+        "process_vm_writev",
+        "fchmod",
+        "fchmodat",
+        "fchmodat2",
+        "fchown",
+        "fchownat",
+        "setxattr",
+        "lsetxattr",
+        "fsetxattr",
+        "removexattr",
+        "lremovexattr",
+        "fremovexattr",
+        "utimensat",
+        "truncate"
+      ],
+      "ENOSYS": [
+        "io_uring_setup"
+      ],
+      "socket": "AF_UNIX only",
+      "foreign_abi": "killed"
+    },
+    "note": "Both filters are denylists: every other system call the kernel has is open to QEMU. Landlock limits the files (wbjail.py). Where qemu_filter is on, the allowlist below is over them from QEMU's first KVM_RUN.",
+    "qemu_filter": [
+      "on"
+    ],
+    "allowlist": {
+      "calls": [
+        "brk",
+        "clock_gettime",
+        "clock_nanosleep",
+        "close",
+        "eventfd2",
+        "exit",
+        "exit_group",
+        "fdatasync",
+        "fstat",
+        "fsync",
+        "futex",
+        "getpid",
+        "getrandom",
+        "getsockname",
+        "gettid",
+        "lseek",
+        "munmap",
+        "nanosleep",
+        "ppoll",
+        "pread64",
+        "preadv",
+        "preadv2",
+        "pwrite64",
+        "pwritev",
+        "pwritev2",
+        "read",
+        "readv",
+        "recvmsg",
+        "restart_syscall",
+        "rseq",
+        "rt_sigprocmask",
+        "rt_sigreturn",
+        "sched_yield",
+        "sendmsg",
+        "set_robust_list",
+        "sigaltstack",
+        "write",
+        "writev"
+      ],
+      "by_argument_or_errno": [
+        "clone",
+        "clone3",
+        "fcntl",
+        "ioctl",
+        "madvise",
+        "mmap",
+        "mprotect",
+        "newfstatat",
+        "openat",
+        "tgkill",
+        "unlinkat"
+      ],
+      "ioctl_requests": {
+        "KVM_GET_MP_STATE": "0x8004ae98",
+        "KVM_GET_ONE_REG": "0x4010aeab",
+        "KVM_GET_VCPU_EVENTS": "0x8040ae9f",
+        "KVM_IOEVENTFD": "0x4040ae79",
+        "KVM_IRQ_LINE": "0x4008ae61",
+        "KVM_RUN": "0xae80",
+        "KVM_SET_DEVICE_ATTR": "0x4018aee1",
+        "KVM_SET_MP_STATE": "0x4004ae99",
+        "KVM_SET_ONE_REG": "0x4010aeac",
+        "KVM_SET_VCPU_EVENTS": "0x4040aea0",
+        "TCGETS": "0x5401",
+        "TCGETS2": "0x802c542a",
+        "TCSETS": "0x5402",
+        "TCSETS2": "0x402c542b",
+        "TCSETSF2": "0x402c542d",
+        "TCSETSW2": "0x402c542c"
+      },
+      "note": "wbjail.run_program has the argument rules; any other call kills QEMU"
+    }
+  },
+  "results": {
+    "cold": {
+      "interp": {
+        "qemu_processes": 6,
+        "split_at_kvm_run": true,
+        "arguments": {
+          "eventfd2": {
+            "EFD_CLOEXEC|EFD_NONBLOCK": 36
+          },
+          "fcntl": {
+            "F_OFD_SETLK": 25,
+            "F_SETFL": 10
+          },
+          "futex": {
+            "FUTEX_WAIT": 1,
+            "FUTEX_WAIT_BITSET_PRIVATE|FUTEX_CLOCK_REALTIME": 142,
+            "FUTEX_WAIT_PRIVATE": 99,
+            "FUTEX_WAKE_PRIVATE": 452
+          },
+          "ioctl": {
+            "KVM_ARM_SET_DEVICE_ADDR or KVM_GET_ONE_REG": 4001,
+            "KVM_GET_MP_STATE": 12,
+            "KVM_IOEVENTFD": 22,
+            "KVM_IRQ_LINE": 1030,
+            "KVM_RUN": 3065,
+            "KVM_SET_MP_STATE": 12,
+            "KVM_SET_ONE_REG": 3972,
+            "SNDCTL_TMR_START or TCSETS": 10,
+            "TCGETS": 10,
+            "_IOC(_IOC_READ, 0xae, 0x9f, 0x40)": 12,
+            "_IOC(_IOC_WRITE, 0xae, 0xa0, 0x40)": 12
+          },
+          "madvise": {
+            "MADV_DONTNEED": 79
+          },
+          "mmap": {
+            "PROT_READ|PROT_WRITE, MAP_PRIVATE|MAP_ANONYMOUS": 6
+          },
+          "mprotect": {
+            "PROT_NONE": 6
+          },
+          "openat": {
+            "\"/tmp/wasmbox.*/out.img\", O_RDONLY|O_CLOEXEC": 5
+          },
+          "tgkill": {
+            "itself": 10
+          }
+        },
+        "before_guest": {
+          "brk": 557,
+          "clock_nanosleep": 72,
+          "clone": 12,
+          "clone3": 12,
+          "close": 438,
+          "epoll_create1": 12,
+          "eventfd2": 18,
+          "faccessat": 48,
+          "fcntl": 144,
+          "fstat": 396,
+          "futex": 327,
+          "getpid": 24,
+          "getrandom": 18,
+          "gettid": 12,
+          "io_uring_setup": 12,
+          "ioctl": 12864,
+          "lseek": 42,
+          "madvise": 527,
+          "memfd_create": 12,
+          "mmap": 1201,
+          "mprotect": 636,
+          "munmap": 683,
+          "newfstatat": 30,
+          "openat": 450,
+          "ppoll": 30,
+          "prctl": 54,
+          "pread64": 12,
+          "prlimit64": 12,
+          "read": 456,
+          "readlinkat": 6,
+          "readv": 6,
+          "rseq": 24,
+          "rt_sigaction": 60,
+          "rt_sigprocmask": 216,
+          "rt_sigreturn": 24,
+          "sched_getaffinity": 6,
+          "seccomp": 78,
+          "set_robust_list": 24,
+          "set_tid_address": 6,
+          "signalfd4": 6,
+          "statfs": 12,
+          "tgkill": 24,
+          "write": 42
+        },
+        "guest_running": {
+          "close": 55,
+          "eventfd2": 36,
+          "exit_group": 5,
+          "fcntl": 35,
+          "fdatasync": 5,
+          "futex": 694,
+          "getpid": 10,
+          "ioctl": 12158,
+          "madvise": 79,
+          "mmap": 6,
+          "mprotect": 6,
+          "openat": 5,
+          "ppoll": 282,
+          "pread64": 14,
+          "preadv": 26,
+          "pwrite64": 87,
+          "read": 346,
+          "rt_sigprocmask": 38,
+          "rt_sigreturn": 10,
+          "tgkill": 10,
+          "write": 275,
+          "writev": 908
+        },
+        "ioctl_requests": {
+          "KVM_ARM_PREFERRED_TARGET": 6,
+          "KVM_ARM_SET_DEVICE_ADDR or KVM_GET_ONE_REG": 10853,
+          "KVM_ARM_VCPU_INIT": 24,
+          "KVM_CHECK_EXTENSION": 288,
+          "KVM_CREATE_DEVICE": 18,
+          "KVM_CREATE_VCPU": 12,
+          "KVM_CREATE_VM": 12,
+          "KVM_ENABLE_CAP": 12,
+          "KVM_GET_API_VERSION": 6,
+          "KVM_GET_DEVICE_ATTR": 6,
+          "KVM_GET_MP_STATE": 18,
+          "KVM_GET_REG_LIST": 12,
+          "KVM_GET_STATS_FD": 6,
+          "KVM_GET_VCPU_MMAP_SIZE": 6,
+          "KVM_HAS_DEVICE_ATTR": 30,
+          "KVM_IOEVENTFD": 22,
+          "KVM_IRQ_LINE": 1042,
+          "KVM_RUN": 3065,
+          "KVM_SET_DEVICE_ATTR": 1494,
+          "KVM_SET_GSI_ROUTING": 6,
+          "KVM_SET_MP_STATE": 24,
+          "KVM_SET_ONE_REG": 7956,
+          "KVM_SET_USER_MEMORY_REGION": 24,
+          "SNDCTL_TMR_START or TCSETS": 16,
+          "TCGETS": 22,
+          "_IOC(_IOC_READ, 0xae, 0x9f, 0x40)": 18,
+          "_IOC(_IOC_WRITE, 0xae, 0xa0, 0x40)": 24
+        },
+        "refused": {
+          "clone3": {
+            "ENOSYS": 6
+          },
+          "io_uring_setup": {
+            "ENOSYS": 12
+          }
+        },
+        "workloads": {
+          "hello": {
+            "accel": "kvm",
+            "code": 0,
+            "stdout_bytes": 16,
+            "calls": 2589
+          },
+          "compute": {
+            "accel": "kvm",
+            "code": 0,
+            "stdout_bytes": 38,
+            "calls": 2250
+          },
+          "output_limit": {
+            "accel": "kvm",
+            "code": 0,
+            "stdout_bytes": 65408,
+            "calls": 2866
+          },
+          "grant_write": {
+            "accel": "kvm",
+            "code": 0,
+            "stdout_bytes": 36,
+            "calls": 2421
+          },
+          "trap": {
+            "accel": "kvm",
+            "code": 0,
+            "stdout_bytes": 35,
+            "calls": 2651
+          },
+          "cpu_limit": {
+            "accel": "kvm",
+            "code": null,
+            "stdout_bytes": 12,
+            "calls": 2313
+          }
+        }
+      },
+      "aot": {
+        "qemu_processes": 6,
+        "split_at_kvm_run": true,
+        "arguments": {
+          "eventfd2": {
+            "EFD_CLOEXEC|EFD_NONBLOCK": 36
+          },
+          "fcntl": {
+            "F_OFD_SETLK": 25,
+            "F_SETFL": 10
+          },
+          "futex": {
+            "FUTEX_WAIT_BITSET_PRIVATE|FUTEX_CLOCK_REALTIME": 127,
+            "FUTEX_WAIT_PRIVATE": 88,
+            "FUTEX_WAKE_PRIVATE": 402
+          },
+          "ioctl": {
+            "KVM_ARM_SET_DEVICE_ADDR or KVM_GET_ONE_REG": 4001,
+            "KVM_GET_MP_STATE": 12,
+            "KVM_IOEVENTFD": 22,
+            "KVM_IRQ_LINE": 1016,
+            "KVM_RUN": 3051,
+            "KVM_SET_MP_STATE": 12,
+            "KVM_SET_ONE_REG": 3972,
+            "SNDCTL_TMR_START or TCSETS": 10,
+            "TCGETS": 10,
+            "_IOC(_IOC_READ, 0xae, 0x9f, 0x40)": 12,
+            "_IOC(_IOC_WRITE, 0xae, 0xa0, 0x40)": 12
+          },
+          "mmap": {
+            "PROT_READ|PROT_WRITE, MAP_PRIVATE|MAP_ANONYMOUS": 6
+          },
+          "mprotect": {
+            "PROT_NONE": 6
+          },
+          "openat": {
+            "\"/tmp/wasmbox.*/out.img\", O_RDONLY|O_CLOEXEC": 5
+          },
+          "tgkill": {
+            "itself": 10
+          }
+        },
+        "before_guest": {
+          "brk": 551,
+          "clock_nanosleep": 72,
+          "clone": 12,
+          "clone3": 12,
+          "close": 438,
+          "epoll_create1": 12,
+          "eventfd2": 18,
+          "faccessat": 48,
+          "fcntl": 144,
+          "fstat": 396,
+          "futex": 328,
+          "getpid": 24,
+          "getrandom": 18,
+          "gettid": 12,
+          "io_uring_setup": 12,
+          "ioctl": 12864,
+          "lseek": 42,
+          "madvise": 606,
+          "memfd_create": 12,
+          "mmap": 1201,
+          "mprotect": 636,
+          "munmap": 678,
+          "newfstatat": 30,
+          "openat": 450,
+          "ppoll": 30,
+          "prctl": 54,
+          "pread64": 12,
+          "prlimit64": 12,
+          "read": 456,
+          "readlinkat": 6,
+          "readv": 6,
+          "rseq": 24,
+          "rt_sigaction": 60,
+          "rt_sigprocmask": 216,
+          "rt_sigreturn": 24,
+          "sched_getaffinity": 6,
+          "seccomp": 78,
+          "set_robust_list": 24,
+          "set_tid_address": 6,
+          "signalfd4": 6,
+          "statfs": 12,
+          "tgkill": 24,
+          "write": 42
+        },
+        "guest_running": {
+          "close": 55,
+          "eventfd2": 36,
+          "exit_group": 5,
+          "fcntl": 35,
+          "fdatasync": 5,
+          "futex": 617,
+          "getpid": 10,
+          "ioctl": 12130,
+          "mmap": 6,
+          "mprotect": 6,
+          "openat": 5,
+          "ppoll": 250,
+          "pread64": 14,
+          "preadv": 10,
+          "pwrite64": 87,
+          "read": 314,
+          "rt_sigprocmask": 38,
+          "rt_sigreturn": 10,
+          "tgkill": 10,
+          "write": 259,
+          "writev": 908
+        },
+        "ioctl_requests": {
+          "KVM_ARM_PREFERRED_TARGET": 6,
+          "KVM_ARM_SET_DEVICE_ADDR or KVM_GET_ONE_REG": 10853,
+          "KVM_ARM_VCPU_INIT": 24,
+          "KVM_CHECK_EXTENSION": 288,
+          "KVM_CREATE_DEVICE": 18,
+          "KVM_CREATE_VCPU": 12,
+          "KVM_CREATE_VM": 12,
+          "KVM_ENABLE_CAP": 12,
+          "KVM_GET_API_VERSION": 6,
+          "KVM_GET_DEVICE_ATTR": 6,
+          "KVM_GET_MP_STATE": 18,
+          "KVM_GET_REG_LIST": 12,
+          "KVM_GET_STATS_FD": 6,
+          "KVM_GET_VCPU_MMAP_SIZE": 6,
+          "KVM_HAS_DEVICE_ATTR": 30,
+          "KVM_IOEVENTFD": 22,
+          "KVM_IRQ_LINE": 1028,
+          "KVM_RUN": 3051,
+          "KVM_SET_DEVICE_ATTR": 1494,
+          "KVM_SET_GSI_ROUTING": 6,
+          "KVM_SET_MP_STATE": 24,
+          "KVM_SET_ONE_REG": 7956,
+          "KVM_SET_USER_MEMORY_REGION": 24,
+          "SNDCTL_TMR_START or TCSETS": 16,
+          "TCGETS": 22,
+          "_IOC(_IOC_READ, 0xae, 0x9f, 0x40)": 18,
+          "_IOC(_IOC_WRITE, 0xae, 0xa0, 0x40)": 24
+        },
+        "refused": {
+          "clone3": {
+            "ENOSYS": 6
+          },
+          "io_uring_setup": {
+            "ENOSYS": 12
+          }
+        },
+        "workloads": {
+          "hello": {
+            "accel": "kvm",
+            "code": 0,
+            "stdout_bytes": 16,
+            "calls": 2595
+          },
+          "compute": {
+            "accel": "kvm",
+            "code": 0,
+            "stdout_bytes": 38,
+            "calls": 2226
+          },
+          "output_limit": {
+            "accel": "kvm",
+            "code": 0,
+            "stdout_bytes": 65408,
+            "calls": 2783
+          },
+          "grant_write": {
+            "accel": "kvm",
+            "code": 0,
+            "stdout_bytes": 36,
+            "calls": 2304
+          },
+          "trap": {
+            "accel": "kvm",
+            "code": 0,
+            "stdout_bytes": 35,
+            "calls": 2631
+          },
+          "cpu_limit": {
+            "accel": "kvm",
+            "code": null,
+            "stdout_bytes": 12,
+            "calls": 2271
+          }
+        }
+      }
+    },
+    "pooled": {
+      "interp": {
+        "qemu_processes": 7,
+        "split_at_kvm_run": true,
+        "arguments": {
+          "eventfd2": {
+            "EFD_CLOEXEC|EFD_NONBLOCK": 36
+          },
+          "fcntl": {
+            "F_OFD_SETLK": 25,
+            "F_SETFL": 10
+          },
+          "futex": {
+            "FUTEX_WAIT_BITSET_PRIVATE|FUTEX_CLOCK_REALTIME": 143,
+            "FUTEX_WAIT_BITSET|FUTEX_CLOCK_REALTIME": 5,
+            "FUTEX_WAIT_PRIVATE": 65,
+            "FUTEX_WAKE_PRIVATE": 394
+          },
+          "ioctl": {
+            "KVM_ARM_SET_DEVICE_ADDR or KVM_GET_ONE_REG": 4001,
+            "KVM_GET_MP_STATE": 12,
+            "KVM_IOEVENTFD": 22,
+            "KVM_IRQ_LINE": 986,
+            "KVM_RUN": 3021,
+            "KVM_SET_MP_STATE": 12,
+            "KVM_SET_ONE_REG": 3972,
+            "SNDCTL_TMR_START or TCSETS": 10,
+            "TCGETS": 10,
+            "_IOC(_IOC_READ, 0xae, 0x9f, 0x40)": 12,
+            "_IOC(_IOC_WRITE, 0xae, 0xa0, 0x40)": 12
+          },
+          "madvise": {
+            "MADV_DONTNEED": 5
+          },
+          "mmap": {
+            "PROT_READ|PROT_WRITE, MAP_PRIVATE|MAP_ANONYMOUS": 6
+          },
+          "mprotect": {
+            "PROT_NONE": 6
+          },
+          "openat": {
+            "\"$TMP/pool-interp/slot-*/out.img\", O_RDONLY|O_CLOEXEC": 5
+          },
+          "tgkill": {
+            "itself": 10
+          },
+          "unlinkat": {
+            "\"$TMP/pool-interp/slot-*/qmp.sock\"": 5
+          }
+        },
+        "before_guest": {
+          "accept4": 7,
+          "bind": 7,
+          "brk": 644,
+          "clock_nanosleep": 64,
+          "clone": 21,
+          "clone3": 14,
+          "close": 511,
+          "epoll_create1": 21,
+          "eventfd2": 35,
+          "faccessat": 56,
+          "fcntl": 182,
+          "fstat": 462,
+          "futex": 419,
+          "getpeername": 7,
+          "getpid": 27,
+          "getrandom": 21,
+          "getsockname": 21,
+          "gettid": 21,
+          "io_uring_setup": 21,
+          "ioctl": 15008,
+          "listen": 7,
+          "lseek": 49,
+          "madvise": 719,
+          "memfd_create": 14,
+          "mmap": 1415,
+          "mprotect": 756,
+          "munmap": 793,
+          "newfstatat": 35,
+          "openat": 525,
+          "ppoll": 453,
+          "prctl": 63,
+          "pread64": 14,
+          "prlimit64": 14,
+          "read": 925,
+          "readlinkat": 7,
+          "readv": 7,
+          "recvmsg": 325,
+          "rseq": 35,
+          "rt_sigaction": 70,
+          "rt_sigprocmask": 285,
+          "rt_sigreturn": 27,
+          "sched_getaffinity": 7,
+          "seccomp": 90,
+          "sendmsg": 26,
+          "set_robust_list": 35,
+          "set_tid_address": 7,
+          "signalfd4": 7,
+          "socket": 7,
+          "statfs": 14,
+          "tgkill": 27,
+          "unlinkat": 7,
+          "write": 1481
+        },
+        "guest_running": {
+          "close": 80,
+          "eventfd2": 36,
+          "exit": 5,
+          "exit_group": 5,
+          "fcntl": 35,
+          "fdatasync": 5,
+          "futex": 607,
+          "getpid": 10,
+          "getsockname": 5,
+          "ioctl": 12070,
+          "madvise": 5,
+          "mmap": 6,
+          "mprotect": 6,
+          "openat": 5,
+          "ppoll": 306,
+          "pread64": 14,
+          "preadv": 26,
+          "pwrite64": 87,
+          "read": 370,
+          "recvmsg": 6,
+          "rt_sigprocmask": 43,
+          "rt_sigreturn": 10,
+          "sendmsg": 5,
+          "tgkill": 10,
+          "unlinkat": 5,
+          "write": 338,
+          "writev": 908
+        },
+        "ioctl_requests": {
+          "KVM_ARM_PREFERRED_TARGET": 7,
+          "KVM_ARM_SET_DEVICE_ADDR or KVM_GET_ONE_REG": 11995,
+          "KVM_ARM_VCPU_INIT": 28,
+          "KVM_CHECK_EXTENSION": 336,
+          "KVM_CREATE_DEVICE": 21,
+          "KVM_CREATE_VCPU": 14,
+          "KVM_CREATE_VM": 14,
+          "KVM_ENABLE_CAP": 14,
+          "KVM_GET_API_VERSION": 7,
+          "KVM_GET_DEVICE_ATTR": 7,
+          "KVM_GET_MP_STATE": 19,
+          "KVM_GET_REG_LIST": 14,
+          "KVM_GET_STATS_FD": 7,
+          "KVM_GET_VCPU_MMAP_SIZE": 7,
+          "KVM_HAS_DEVICE_ATTR": 35,
+          "KVM_IOEVENTFD": 22,
+          "KVM_IRQ_LINE": 1000,
+          "KVM_RUN": 3021,
+          "KVM_SET_DEVICE_ATTR": 1743,
+          "KVM_SET_GSI_ROUTING": 7,
+          "KVM_SET_MP_STATE": 26,
+          "KVM_SET_ONE_REG": 8620,
+          "KVM_SET_USER_MEMORY_REGION": 28,
+          "SNDCTL_TMR_START or TCSETS": 17,
+          "TCGETS": 24,
+          "_IOC(_IOC_READ, 0xae, 0x9f, 0x40)": 19,
+          "_IOC(_IOC_WRITE, 0xae, 0xa0, 0x40)": 26
+        },
+        "refused": {
+          "clone3": {
+            "ENOSYS": 7
+          },
+          "io_uring_setup": {
+            "ENOSYS": 21
+          },
+          "unlinkat": {
+            "EACCES": 5
+          }
+        },
+        "workloads": {
+          "hello": {
+            "accel": "kvm",
+            "code": 0,
+            "stdout_bytes": 16
+          },
+          "compute": {
+            "accel": "kvm",
+            "code": 0,
+            "stdout_bytes": 38
+          },
+          "output_limit": {
+            "accel": "kvm",
+            "code": 0,
+            "stdout_bytes": 65408
+          },
+          "grant_write": {
+            "accel": "kvm",
+            "code": 0,
+            "stdout_bytes": 36
+          },
+          "trap": {
+            "accel": "kvm",
+            "code": 0,
+            "stdout_bytes": 35
+          },
+          "cpu_limit": {
+            "accel": "kvm",
+            "code": null,
+            "stdout_bytes": 12
+          }
+        }
+      },
+      "aot": {
+        "qemu_processes": 7,
+        "split_at_kvm_run": true,
+        "arguments": {
+          "eventfd2": {
+            "EFD_CLOEXEC|EFD_NONBLOCK": 36
+          },
+          "fcntl": {
+            "F_OFD_SETLK": 25,
+            "F_SETFL": 10
+          },
+          "futex": {
+            "FUTEX_WAIT_BITSET_PRIVATE|FUTEX_CLOCK_REALTIME": 127,
+            "FUTEX_WAIT_BITSET|FUTEX_CLOCK_REALTIME": 5,
+            "FUTEX_WAIT_PRIVATE": 68,
+            "FUTEX_WAKE_PRIVATE": 372
+          },
+          "ioctl": {
+            "KVM_ARM_SET_DEVICE_ADDR or KVM_GET_ONE_REG": 4001,
+            "KVM_GET_MP_STATE": 12,
+            "KVM_IOEVENTFD": 22,
+            "KVM_IRQ_LINE": 986,
+            "KVM_RUN": 3019,
+            "KVM_SET_MP_STATE": 12,
+            "KVM_SET_ONE_REG": 3972,
+            "SNDCTL_TMR_START or TCSETS": 10,
+            "TCGETS": 10,
+            "_IOC(_IOC_READ, 0xae, 0x9f, 0x40)": 12,
+            "_IOC(_IOC_WRITE, 0xae, 0xa0, 0x40)": 12
+          },
+          "madvise": {
+            "MADV_DONTNEED": 5
+          },
+          "mmap": {
+            "PROT_READ|PROT_WRITE, MAP_PRIVATE|MAP_ANONYMOUS": 6
+          },
+          "mprotect": {
+            "PROT_NONE": 6
+          },
+          "openat": {
+            "\"$TMP/pool-aot/slot-*/out.img\", O_RDONLY|O_CLOEXEC": 5
+          },
+          "tgkill": {
+            "itself": 10
+          },
+          "unlinkat": {
+            "\"$TMP/pool-aot/slot-*/qmp.sock\"": 5
+          }
+        },
+        "before_guest": {
+          "accept4": 7,
+          "bind": 7,
+          "brk": 642,
+          "clock_nanosleep": 59,
+          "clone": 21,
+          "clone3": 14,
+          "close": 511,
+          "epoll_create1": 21,
+          "eventfd2": 35,
+          "faccessat": 56,
+          "fcntl": 182,
+          "fstat": 462,
+          "futex": 419,
+          "getpeername": 7,
+          "getpid": 27,
+          "getrandom": 21,
+          "getsockname": 21,
+          "gettid": 21,
+          "io_uring_setup": 21,
+          "ioctl": 15008,
+          "listen": 7,
+          "lseek": 49,
+          "madvise": 737,
+          "memfd_create": 14,
+          "mmap": 1415,
+          "mprotect": 756,
+          "munmap": 792,
+          "newfstatat": 35,
+          "openat": 525,
+          "ppoll": 453,
+          "prctl": 63,
+          "pread64": 14,
+          "prlimit64": 14,
+          "read": 924,
+          "readlinkat": 7,
+          "readv": 7,
+          "recvmsg": 325,
+          "rseq": 35,
+          "rt_sigaction": 70,
+          "rt_sigprocmask": 285,
+          "rt_sigreturn": 27,
+          "sched_getaffinity": 7,
+          "seccomp": 90,
+          "sendmsg": 26,
+          "set_robust_list": 35,
+          "set_tid_address": 7,
+          "signalfd4": 7,
+          "socket": 7,
+          "statfs": 14,
+          "tgkill": 27,
+          "unlinkat": 7,
+          "write": 1480
+        },
+        "guest_running": {
+          "close": 80,
+          "eventfd2": 36,
+          "exit": 5,
+          "exit_group": 5,
+          "fcntl": 35,
+          "fdatasync": 5,
+          "futex": 572,
+          "getpid": 10,
+          "getsockname": 5,
+          "ioctl": 12068,
+          "madvise": 5,
+          "mmap": 6,
+          "mprotect": 6,
+          "openat": 5,
+          "ppoll": 272,
+          "pread64": 14,
+          "preadv": 10,
+          "pwrite64": 87,
+          "read": 335,
+          "recvmsg": 6,
+          "rt_sigprocmask": 43,
+          "rt_sigreturn": 10,
+          "sendmsg": 5,
+          "tgkill": 10,
+          "unlinkat": 5,
+          "write": 319,
+          "writev": 908
+        },
+        "ioctl_requests": {
+          "KVM_ARM_PREFERRED_TARGET": 7,
+          "KVM_ARM_SET_DEVICE_ADDR or KVM_GET_ONE_REG": 11995,
+          "KVM_ARM_VCPU_INIT": 28,
+          "KVM_CHECK_EXTENSION": 336,
+          "KVM_CREATE_DEVICE": 21,
+          "KVM_CREATE_VCPU": 14,
+          "KVM_CREATE_VM": 14,
+          "KVM_ENABLE_CAP": 14,
+          "KVM_GET_API_VERSION": 7,
+          "KVM_GET_DEVICE_ATTR": 7,
+          "KVM_GET_MP_STATE": 19,
+          "KVM_GET_REG_LIST": 14,
+          "KVM_GET_STATS_FD": 7,
+          "KVM_GET_VCPU_MMAP_SIZE": 7,
+          "KVM_HAS_DEVICE_ATTR": 35,
+          "KVM_IOEVENTFD": 22,
+          "KVM_IRQ_LINE": 1000,
+          "KVM_RUN": 3019,
+          "KVM_SET_DEVICE_ATTR": 1743,
+          "KVM_SET_GSI_ROUTING": 7,
+          "KVM_SET_MP_STATE": 26,
+          "KVM_SET_ONE_REG": 8620,
+          "KVM_SET_USER_MEMORY_REGION": 28,
+          "SNDCTL_TMR_START or TCSETS": 17,
+          "TCGETS": 24,
+          "_IOC(_IOC_READ, 0xae, 0x9f, 0x40)": 19,
+          "_IOC(_IOC_WRITE, 0xae, 0xa0, 0x40)": 26
+        },
+        "refused": {
+          "clone3": {
+            "ENOSYS": 7
+          },
+          "io_uring_setup": {
+            "ENOSYS": 21
+          },
+          "unlinkat": {
+            "EACCES": 5
+          }
+        },
+        "workloads": {
+          "hello": {
+            "accel": "kvm",
+            "code": 0,
+            "stdout_bytes": 16
+          },
+          "compute": {
+            "accel": "kvm",
+            "code": 0,
+            "stdout_bytes": 38
+          },
+          "output_limit": {
+            "accel": "kvm",
+            "code": 0,
+            "stdout_bytes": 65408
+          },
+          "grant_write": {
+            "accel": "kvm",
+            "code": 0,
+            "stdout_bytes": 36
+          },
+          "trap": {
+            "accel": "kvm",
+            "code": 0,
+            "stdout_bytes": 35
+          },
+          "cpu_limit": {
+            "accel": "kvm",
+            "code": null,
+            "stdout_bytes": 12
+          }
+        }
+      }
+    },
+    "rare": {
+      "cold": {
+        "interp": {
+          "qemu_processes": 11,
+          "split_at_kvm_run": true,
+          "arguments": {
+            "eventfd2": {
+              "EFD_CLOEXEC|EFD_NONBLOCK": 66
+            },
+            "fcntl": {
+              "F_OFD_SETLK": 50,
+              "F_SETFL": 20
+            },
+            "futex": {
+              "FUTEX_WAIT": 2,
+              "FUTEX_WAIT_BITSET_PRIVATE|FUTEX_CLOCK_REALTIME": 24742,
+              "FUTEX_WAIT_PRIVATE": 211,
+              "FUTEX_WAKE_PRIVATE": 49846
+            },
+            "ioctl": {
+              "KVM_ARM_SET_DEVICE_ADDR or KVM_GET_ONE_REG": 7336,
+              "KVM_GET_MP_STATE": 22,
+              "KVM_IOEVENTFD": 42,
+              "KVM_IRQ_LINE": 1926,
+              "KVM_RUN": 5649,
+              "KVM_SET_MP_STATE": 22,
+              "KVM_SET_ONE_REG": 7282,
+              "SNDCTL_TMR_START or TCSETS": 20,
+              "TCGETS": 20,
+              "_IOC(_IOC_READ, 0xae, 0x9f, 0x40)": 22,
+              "_IOC(_IOC_WRITE, 0xae, 0xa0, 0x40)": 22
+            },
+            "madvise": {
+              "MADV_DONTNEED": 158
+            },
+            "mmap": {
+              "PROT_READ|PROT_WRITE, MAP_PRIVATE|MAP_ANONYMOUS": 11
+            },
+            "mprotect": {
+              "PROT_NONE": 11
+            },
+            "openat": {
+              "\"/tmp/wasmbox.*/out.img\", O_RDONLY|O_CLOEXEC": 10
+            },
+            "tgkill": {
+              "itself": 20
+            }
+          },
+          "before_guest": {
+            "brk": 1023,
+            "clock_nanosleep": 132,
+            "clone": 22,
+            "clone3": 22,
+            "close": 803,
+            "epoll_create1": 22,
+            "eventfd2": 33,
+            "faccessat": 88,
+            "fcntl": 264,
+            "fstat": 726,
+            "futex": 603,
+            "getpid": 44,
+            "getrandom": 33,
+            "gettid": 22,
+            "io_uring_setup": 22,
+            "ioctl": 23584,
+            "lseek": 77,
+            "madvise": 953,
+            "memfd_create": 22,
+            "mmap": 2200,
+            "mprotect": 1166,
+            "munmap": 1254,
+            "newfstatat": 55,
+            "openat": 825,
+            "ppoll": 55,
+            "prctl": 99,
+            "pread64": 22,
+            "prlimit64": 22,
+            "read": 836,
+            "readlinkat": 11,
+            "readv": 11,
+            "rseq": 44,
+            "rt_sigaction": 110,
+            "rt_sigprocmask": 396,
+            "rt_sigreturn": 44,
+            "sched_getaffinity": 11,
+            "seccomp": 143,
+            "set_robust_list": 44,
+            "set_tid_address": 11,
+            "signalfd4": 11,
+            "statfs": 22,
+            "tgkill": 44,
+            "write": 77
+          },
+          "guest_running": {
+            "close": 110,
+            "eventfd2": 66,
+            "exit_group": 10,
+            "fcntl": 70,
+            "fdatasync": 10,
+            "futex": 74801,
+            "getpid": 20,
+            "ioctl": 22363,
+            "madvise": 158,
+            "mmap": 11,
+            "mprotect": 11,
+            "openat": 10,
+            "ppoll": 49478,
+            "pread64": 26,
+            "preadv": 77,
+            "pwrite64": 24578,
+            "pwritev": 32,
+            "read": 49602,
+            "rt_sigprocmask": 73,
+            "rt_sigreturn": 20,
+            "tgkill": 20,
+            "write": 24990,
+            "writev": 1658
+          },
+          "ioctl_requests": {
+            "KVM_ARM_PREFERRED_TARGET": 11,
+            "KVM_ARM_SET_DEVICE_ADDR or KVM_GET_ONE_REG": 19898,
+            "KVM_ARM_VCPU_INIT": 44,
+            "KVM_CHECK_EXTENSION": 528,
+            "KVM_CREATE_DEVICE": 33,
+            "KVM_CREATE_VCPU": 22,
+            "KVM_CREATE_VM": 22,
+            "KVM_ENABLE_CAP": 22,
+            "KVM_GET_API_VERSION": 11,
+            "KVM_GET_DEVICE_ATTR": 11,
+            "KVM_GET_MP_STATE": 33,
+            "KVM_GET_REG_LIST": 22,
+            "KVM_GET_STATS_FD": 11,
+            "KVM_GET_VCPU_MMAP_SIZE": 11,
+            "KVM_HAS_DEVICE_ATTR": 55,
+            "KVM_IOEVENTFD": 42,
+            "KVM_IRQ_LINE": 1948,
+            "KVM_RUN": 5649,
+            "KVM_SET_DEVICE_ATTR": 2739,
+            "KVM_SET_GSI_ROUTING": 11,
+            "KVM_SET_MP_STATE": 44,
+            "KVM_SET_ONE_REG": 14586,
+            "KVM_SET_USER_MEMORY_REGION": 44,
+            "SNDCTL_TMR_START or TCSETS": 31,
+            "TCGETS": 42,
+            "_IOC(_IOC_READ, 0xae, 0x9f, 0x40)": 33,
+            "_IOC(_IOC_WRITE, 0xae, 0xa0, 0x40)": 44
+          },
+          "refused": {
+            "clone3": {
+              "ENOSYS": 11
+            },
+            "io_uring_setup": {
+              "ENOSYS": 22
+            }
+          },
+          "workloads": {
+            "timeout": {
+              "accel": "kvm",
+              "code": null,
+              "stdout_bytes": 12,
+              "calls": 2395
+            },
+            "sleep": {
+              "accel": "kvm",
+              "code": 0,
+              "stdout_bytes": 38,
+              "calls": 2330
+            },
+            "exit_code": {
+              "accel": "kvm",
+              "code": 3,
+              "stdout_bytes": 0,
+              "calls": 2550
+            },
+            "recursion": {
+              "accel": "kvm",
+              "code": 0,
+              "stdout_bytes": 15,
+              "calls": 2691
+            },
+            "bad_module": {
+              "accel": "kvm",
+              "code": 0,
+              "stdout_bytes": 0,
+              "calls": 2323
+            },
+            "memory_limit": {
+              "accel": "kvm",
+              "code": 0,
+              "stdout_bytes": 132,
+              "calls": 2341
+            },
+            "heap_exhausted": {
+              "accel": "kvm",
+              "code": 1,
+              "stdout_bytes": 89,
+              "calls": 2310
+            },
+            "large_memory": {
+              "accel": "kvm",
+              "code": 0,
+              "stdout_bytes": 135,
+              "calls": 2341
+            },
+            "large_output": {
+              "accel": "kvm",
+              "code": 0,
+              "stdout_bytes": 25165824,
+              "calls": 222553
+            },
+            "large_stdin": {
+              "accel": "kvm",
+              "code": 0,
+              "stdout_bytes": 1048576,
+              "calls": 3637
+            },
+            "grant_over_cap": {
+              "accel": "kvm",
+              "code": 0,
+              "stdout_bytes": 15,
+              "grant_error": "2097392 bytes, over --dir-out-max",
+              "calls": 2723
+            }
+          },
+          "new_calls": [
+            "pwritev"
+          ],
+          "new_ioctl_requests": []
+        },
+        "aot": {
+          "qemu_processes": 10,
+          "split_at_kvm_run": true,
+          "arguments": {
+            "eventfd2": {
+              "EFD_CLOEXEC|EFD_NONBLOCK": 60
+            },
+            "fcntl": {
+              "F_OFD_SETLK": 45,
+              "F_SETFL": 18
+            },
+            "futex": {
+              "FUTEX_WAIT": 1,
+              "FUTEX_WAIT_BITSET_PRIVATE|FUTEX_CLOCK_REALTIME": 24711,
+              "FUTEX_WAIT_PRIVATE": 155,
+              "FUTEX_WAKE_PRIVATE": 49680
+            },
+            "ioctl": {
+              "KVM_ARM_SET_DEVICE_ADDR or KVM_GET_ONE_REG": 6669,
+              "KVM_GET_MP_STATE": 20,
+              "KVM_IOEVENTFD": 38,
+              "KVM_IRQ_LINE": 1708,
+              "KVM_RUN": 5115,
+              "KVM_SET_MP_STATE": 20,
+              "KVM_SET_ONE_REG": 6620,
+              "SNDCTL_TMR_START or TCSETS": 18,
+              "TCGETS": 18,
+              "_IOC(_IOC_READ, 0xae, 0x9f, 0x40)": 20,
+              "_IOC(_IOC_WRITE, 0xae, 0xa0, 0x40)": 20
+            },
+            "madvise": {
+              "MADV_DONTNEED": 79
+            },
+            "mmap": {
+              "PROT_READ|PROT_WRITE, MAP_PRIVATE|MAP_ANONYMOUS": 10
+            },
+            "mprotect": {
+              "PROT_NONE": 10
+            },
+            "openat": {
+              "\"/tmp/wasmbox.*/out.img\", O_RDONLY|O_CLOEXEC": 9
+            },
+            "tgkill": {
+              "itself": 18
+            }
+          },
+          "before_guest": {
+            "brk": 914,
+            "clock_nanosleep": 123,
+            "clone": 20,
+            "clone3": 20,
+            "close": 730,
+            "epoll_create1": 20,
+            "eventfd2": 30,
+            "faccessat": 80,
+            "fcntl": 240,
+            "fstat": 660,
+            "futex": 547,
+            "getpid": 40,
+            "getrandom": 30,
+            "gettid": 20,
+            "io_uring_setup": 20,
+            "ioctl": 21440,
+            "lseek": 70,
+            "madvise": 1135,
+            "memfd_create": 20,
+            "mmap": 2000,
+            "mprotect": 1060,
+            "munmap": 1129,
+            "newfstatat": 50,
+            "openat": 750,
+            "ppoll": 50,
+            "prctl": 90,
+            "pread64": 20,
+            "prlimit64": 20,
+            "read": 760,
+            "readlinkat": 10,
+            "readv": 10,
+            "rseq": 40,
+            "rt_sigaction": 100,
+            "rt_sigprocmask": 360,
+            "rt_sigreturn": 40,
+            "sched_getaffinity": 10,
+            "seccomp": 130,
+            "set_robust_list": 40,
+            "set_tid_address": 10,
+            "signalfd4": 10,
+            "statfs": 20,
+            "tgkill": 40,
+            "write": 70
+          },
+          "guest_running": {
+            "close": 99,
+            "eventfd2": 60,
+            "exit_group": 9,
+            "fcntl": 63,
+            "fdatasync": 9,
+            "futex": 74547,
+            "getpid": 18,
+            "ioctl": 20266,
+            "madvise": 79,
+            "mmap": 10,
+            "mprotect": 10,
+            "openat": 9,
+            "ppoll": 49414,
+            "pread64": 23,
+            "preadv": 52,
+            "pwrite64": 24576,
+            "pwritev": 32,
+            "read": 49526,
+            "rt_sigprocmask": 66,
+            "rt_sigreturn": 18,
+            "tgkill": 18,
+            "write": 24935,
+            "writev": 1528
+          },
+          "ioctl_requests": {
+            "KVM_ARM_PREFERRED_TARGET": 10,
+            "KVM_ARM_SET_DEVICE_ADDR or KVM_GET_ONE_REG": 18089,
+            "KVM_ARM_VCPU_INIT": 40,
+            "KVM_CHECK_EXTENSION": 480,
+            "KVM_CREATE_DEVICE": 30,
+            "KVM_CREATE_VCPU": 20,
+            "KVM_CREATE_VM": 20,
+            "KVM_ENABLE_CAP": 20,
+            "KVM_GET_API_VERSION": 10,
+            "KVM_GET_DEVICE_ATTR": 10,
+            "KVM_GET_MP_STATE": 30,
+            "KVM_GET_REG_LIST": 20,
+            "KVM_GET_STATS_FD": 10,
+            "KVM_GET_VCPU_MMAP_SIZE": 10,
+            "KVM_HAS_DEVICE_ATTR": 50,
+            "KVM_IOEVENTFD": 38,
+            "KVM_IRQ_LINE": 1728,
+            "KVM_RUN": 5115,
+            "KVM_SET_DEVICE_ATTR": 2490,
+            "KVM_SET_GSI_ROUTING": 10,
+            "KVM_SET_MP_STATE": 40,
+            "KVM_SET_ONE_REG": 13260,
+            "KVM_SET_USER_MEMORY_REGION": 40,
+            "SNDCTL_TMR_START or TCSETS": 28,
+            "TCGETS": 38,
+            "_IOC(_IOC_READ, 0xae, 0x9f, 0x40)": 30,
+            "_IOC(_IOC_WRITE, 0xae, 0xa0, 0x40)": 40
+          },
+          "refused": {
+            "clone3": {
+              "ENOSYS": 10
+            },
+            "io_uring_setup": {
+              "ENOSYS": 20
+            }
+          },
+          "workloads": {
+            "timeout": {
+              "accel": "kvm",
+              "code": null,
+              "stdout_bytes": 12,
+              "calls": 2271
+            },
+            "sleep": {
+              "accel": "kvm",
+              "code": 0,
+              "stdout_bytes": 38,
+              "calls": 2227
+            },
+            "exit_code": {
+              "accel": "kvm",
+              "code": 3,
+              "stdout_bytes": 0,
+              "calls": 2550
+            },
+            "recursion": {
+              "accel": "kvm",
+              "code": 0,
+              "stdout_bytes": 15,
+              "calls": 2659
+            },
+            "memory_limit": {
+              "accel": "kvm",
+              "code": 0,
+              "stdout_bytes": 132,
+              "calls": 2260
+            },
+            "heap_exhausted": {
+              "accel": "kvm",
+              "code": 1,
+              "stdout_bytes": 89,
+              "calls": 2331
+            },
+            "large_memory": {
+              "accel": "kvm",
+              "code": 0,
+              "stdout_bytes": 135,
+              "calls": 2325
+            },
+            "large_output": {
+              "accel": "kvm",
+              "code": 0,
+              "stdout_bytes": 25165824,
+              "calls": 222503
+            },
+            "large_stdin": {
+              "accel": "kvm",
+              "code": 0,
+              "stdout_bytes": 1048576,
+              "calls": 3626
+            },
+            "grant_over_cap": {
+              "accel": "kvm",
+              "code": 0,
+              "stdout_bytes": 15,
+              "grant_error": "2097392 bytes, over --dir-out-max",
+              "calls": 2615
+            }
+          },
+          "new_calls": [
+            "madvise",
+            "pwritev"
+          ],
+          "new_ioctl_requests": []
+        }
+      },
+      "pooled": {
+        "interp": {
+          "qemu_processes": 12,
+          "split_at_kvm_run": true,
+          "arguments": {
+            "clone": {
+              "CLONE_VM|CLONE_FS|CLONE_FILES|CLONE_SIGHAND|CLONE_THREAD|CLONE_SYSVSEM|CLONE_SETTLS|CLONE_PARENT_SETTID|CLONE_CHILD_CLEARTID": 2
+            },
+            "eventfd2": {
+              "EFD_CLOEXEC|EFD_NONBLOCK": 66
+            },
+            "fcntl": {
+              "F_OFD_SETLK": 50,
+              "F_SETFL": 20
+            },
+            "futex": {
+              "FUTEX_WAIT_BITSET_PRIVATE|FUTEX_CLOCK_REALTIME": 24746,
+              "FUTEX_WAIT_BITSET|FUTEX_CLOCK_REALTIME": 10,
+              "FUTEX_WAIT_PRIVATE": 139,
+              "FUTEX_WAKE_PRIVATE": 49728
+            },
+            "ioctl": {
+              "KVM_ARM_SET_DEVICE_ADDR or KVM_GET_ONE_REG": 7336,
+              "KVM_GET_MP_STATE": 22,
+              "KVM_IOEVENTFD": 42,
+              "KVM_IRQ_LINE": 1819,
+              "KVM_RUN": 5544,
+              "KVM_SET_MP_STATE": 22,
+              "KVM_SET_ONE_REG": 7282,
+              "SNDCTL_TMR_START or TCSETS": 20,
+              "TCGETS": 20,
+              "_IOC(_IOC_READ, 0xae, 0x9f, 0x40)": 22,
+              "_IOC(_IOC_WRITE, 0xae, 0xa0, 0x40)": 22
+            },
+            "madvise": {
+              "MADV_DONTNEED": 10
+            },
+            "mmap": {
+              "PROT_NONE, MAP_PRIVATE|MAP_ANONYMOUS": 1,
+              "PROT_NONE, MAP_PRIVATE|MAP_ANONYMOUS|MAP_STACK": 1,
+              "PROT_READ|PROT_WRITE, MAP_PRIVATE|MAP_ANONYMOUS": 11
+            },
+            "mprotect": {
+              "PROT_NONE": 11,
+              "PROT_READ|PROT_WRITE": 2
+            },
+            "openat": {
+              "\"$TMP/pool-interp-rare/slot-*/out.img\", O_RDONLY|O_CLOEXEC": 10
+            },
+            "tgkill": {
+              "itself": 20
+            },
+            "unlinkat": {
+              "\"$TMP/pool-interp-rare/slot-*/qmp.sock\"": 10
+            }
+          },
+          "before_guest": {
+            "accept4": 12,
+            "bind": 12,
+            "brk": 1113,
+            "clock_nanosleep": 114,
+            "clone": 36,
+            "clone3": 24,
+            "close": 876,
+            "epoll_create1": 36,
+            "eventfd2": 60,
+            "exit": 1,
+            "faccessat": 96,
+            "fcntl": 312,
+            "fstat": 792,
+            "futex": 700,
+            "getpeername": 12,
+            "getpid": 46,
+            "getrandom": 36,
+            "getsockname": 36,
+            "gettid": 36,
+            "io_uring_setup": 36,
+            "ioctl": 25229,
+            "listen": 12,
+            "lseek": 84,
+            "madvise": 1213,
+            "memfd_create": 24,
+            "mmap": 2425,
+            "mprotect": 1296,
+            "munmap": 1357,
+            "newfstatat": 60,
+            "openat": 900,
+            "ppoll": 782,
+            "prctl": 108,
+            "pread64": 24,
+            "prlimit64": 24,
+            "read": 1597,
+            "readlinkat": 12,
+            "readv": 11,
+            "recvmsg": 569,
+            "rseq": 60,
+            "rt_sigaction": 117,
+            "rt_sigprocmask": 489,
+            "rt_sigreturn": 46,
+            "sched_getaffinity": 12,
+            "seccomp": 155,
+            "sendmsg": 45,
+            "set_robust_list": 60,
+            "set_tid_address": 12,
+            "signalfd4": 12,
+            "socket": 12,
+            "statfs": 24,
+            "tgkill": 46,
+            "unlinkat": 12,
+            "write": 2585
+          },
+          "guest_running": {
+            "clone": 2,
+            "close": 160,
+            "eventfd2": 66,
+            "exit": 10,
+            "exit_group": 10,
+            "fcntl": 70,
+            "fdatasync": 10,
+            "futex": 74623,
+            "getpid": 20,
+            "getsockname": 10,
+            "ioctl": 22151,
+            "madvise": 10,
+            "mmap": 13,
+            "mprotect": 13,
+            "munmap": 1,
+            "openat": 10,
+            "ppoll": 49526,
+            "pread64": 26,
+            "preadv": 77,
+            "pwrite64": 24578,
+            "pwritev": 32,
+            "read": 49647,
+            "recvmsg": 11,
+            "rseq": 2,
+            "rt_sigprocmask": 93,
+            "rt_sigreturn": 20,
+            "sendmsg": 10,
+            "set_robust_list": 2,
+            "tgkill": 20,
+            "unlinkat": 10,
+            "write": 25113,
+            "writev": 1658
+          },
+          "ioctl_requests": {
+            "KVM_ARM_PREFERRED_TARGET": 12,
+            "KVM_ARM_SET_DEVICE_ADDR or KVM_GET_ONE_REG": 21040,
+            "KVM_ARM_VCPU_INIT": 48,
+            "KVM_CHECK_EXTENSION": 576,
+            "KVM_CREATE_DEVICE": 36,
+            "KVM_CREATE_VCPU": 24,
+            "KVM_CREATE_VM": 24,
+            "KVM_ENABLE_CAP": 24,
+            "KVM_GET_API_VERSION": 12,
+            "KVM_GET_DEVICE_ATTR": 12,
+            "KVM_GET_MP_STATE": 34,
+            "KVM_GET_REG_LIST": 24,
+            "KVM_GET_STATS_FD": 12,
+            "KVM_GET_VCPU_MMAP_SIZE": 12,
+            "KVM_HAS_DEVICE_ATTR": 60,
+            "KVM_IOEVENTFD": 42,
+            "KVM_IRQ_LINE": 1843,
+            "KVM_RUN": 5544,
+            "KVM_SET_DEVICE_ATTR": 2822,
+            "KVM_SET_GSI_ROUTING": 12,
+            "KVM_SET_MP_STATE": 45,
+            "KVM_SET_ONE_REG": 14919,
+            "KVM_SET_USER_MEMORY_REGION": 48,
+            "SNDCTL_TMR_START or TCSETS": 32,
+            "TCGETS": 44,
+            "_IOC(_IOC_READ, 0xae, 0x9f, 0x40)": 34,
+            "_IOC(_IOC_WRITE, 0xae, 0xa0, 0x40)": 45
+          },
+          "refused": {
+            "clone3": {
+              "ENOSYS": 12
+            },
+            "io_uring_setup": {
+              "ENOSYS": 36
+            },
+            "unlinkat": {
+              "EACCES": 10
+            }
+          },
+          "workloads": {
+            "timeout": {
+              "accel": "kvm",
+              "code": null,
+              "stdout_bytes": 12
+            },
+            "sleep": {
+              "accel": "kvm",
+              "code": 0,
+              "stdout_bytes": 38
+            },
+            "exit_code": {
+              "accel": "kvm",
+              "code": 3,
+              "stdout_bytes": 0
+            },
+            "recursion": {
+              "accel": "kvm",
+              "code": 0,
+              "stdout_bytes": 15
+            },
+            "bad_module": {
+              "accel": "kvm",
+              "code": 0,
+              "stdout_bytes": 0
+            },
+            "memory_limit": {
+              "accel": "kvm",
+              "code": 0,
+              "stdout_bytes": 128
+            },
+            "heap_exhausted": {
+              "accel": "kvm",
+              "code": 1,
+              "stdout_bytes": 89
+            },
+            "large_memory": {
+              "accel": "kvm",
+              "code": 0,
+              "stdout_bytes": 135
+            },
+            "large_output": {
+              "accel": "kvm",
+              "code": 0,
+              "stdout_bytes": 25165824
+            },
+            "large_stdin": {
+              "accel": "kvm",
+              "code": 0,
+              "stdout_bytes": 1048576
+            },
+            "grant_over_cap": {
+              "accel": "kvm",
+              "code": 0,
+              "stdout_bytes": 15,
+              "grant_error": "2097392 bytes, over --dir-out-max"
+            }
+          },
+          "new_calls": [
+            "clone",
+            "munmap",
+            "pwritev",
+            "rseq",
+            "set_robust_list"
+          ],
+          "new_ioctl_requests": []
+        },
+        "aot": {
+          "qemu_processes": 11,
+          "split_at_kvm_run": true,
+          "arguments": {
+            "clone": {
+              "CLONE_VM|CLONE_FS|CLONE_FILES|CLONE_SIGHAND|CLONE_THREAD|CLONE_SYSVSEM|CLONE_SETTLS|CLONE_PARENT_SETTID|CLONE_CHILD_CLEARTID": 1
+            },
+            "eventfd2": {
+              "EFD_CLOEXEC|EFD_NONBLOCK": 60
+            },
+            "fcntl": {
+              "F_OFD_SETLK": 45,
+              "F_SETFL": 18
+            },
+            "futex": {
+              "FUTEX_WAIT_BITSET_PRIVATE|FUTEX_CLOCK_REALTIME": 24710,
+              "FUTEX_WAIT_BITSET|FUTEX_CLOCK_REALTIME": 9,
+              "FUTEX_WAIT_PRIVATE": 121,
+              "FUTEX_WAKE_PRIVATE": 49627
+            },
+            "ioctl": {
+              "KVM_ARM_SET_DEVICE_ADDR or KVM_GET_ONE_REG": 6669,
+              "KVM_GET_MP_STATE": 20,
+              "KVM_IOEVENTFD": 38,
+              "KVM_IRQ_LINE": 1668,
+              "KVM_RUN": 5074,
+              "KVM_SET_MP_STATE": 20,
+              "KVM_SET_ONE_REG": 6620,
+              "SNDCTL_TMR_START or TCSETS": 18,
+              "TCGETS": 18,
+              "_IOC(_IOC_READ, 0xae, 0x9f, 0x40)": 20,
+              "_IOC(_IOC_WRITE, 0xae, 0xa0, 0x40)": 20
+            },
+            "madvise": {
+              "MADV_DONTNEED": 9
+            },
+            "mmap": {
+              "PROT_READ|PROT_WRITE, MAP_PRIVATE|MAP_ANONYMOUS": 10
+            },
+            "mprotect": {
+              "PROT_NONE": 10
+            },
+            "openat": {
+              "\"$TMP/pool-aot-rare/slot-*/out.img\", O_RDONLY|O_CLOEXEC": 9
+            },
+            "tgkill": {
+              "itself": 18
+            },
+            "unlinkat": {
+              "\"$TMP/pool-aot-rare/slot-*/qmp.sock\"": 9
+            }
+          },
+          "before_guest": {
+            "accept4": 11,
+            "bind": 11,
+            "brk": 1005,
+            "clock_nanosleep": 106,
+            "clone": 33,
+            "clone3": 22,
+            "close": 803,
+            "epoll_create1": 33,
+            "eventfd2": 55,
+            "exit": 1,
+            "faccessat": 88,
+            "fcntl": 286,
+            "fstat": 726,
+            "futex": 659,
+            "getpeername": 11,
+            "getpid": 42,
+            "getrandom": 33,
+            "getsockname": 33,
+            "gettid": 33,
+            "io_uring_setup": 33,
+            "ioctl": 23029,
+            "listen": 11,
+            "lseek": 77,
+            "madvise": 1053,
+            "memfd_create": 22,
+            "mmap": 2224,
+            "mprotect": 1188,
+            "munmap": 1248,
+            "newfstatat": 55,
+            "openat": 825,
+            "ppoll": 715,
+            "prctl": 99,
+            "pread64": 22,
+            "prlimit64": 22,
+            "read": 1455,
+            "readlinkat": 11,
+            "readv": 10,
+            "recvmsg": 520,
+            "rseq": 55,
+            "rt_sigaction": 107,
+            "rt_sigprocmask": 448,
+            "rt_sigreturn": 42,
+            "sched_getaffinity": 11,
+            "seccomp": 142,
+            "sendmsg": 41,
+            "set_robust_list": 55,
+            "set_tid_address": 11,
+            "signalfd4": 11,
+            "socket": 11,
+            "statfs": 22,
+            "tgkill": 42,
+            "unlinkat": 11,
+            "write": 2357
+          },
+          "guest_running": {
+            "clone": 1,
+            "close": 144,
+            "eventfd2": 60,
+            "exit": 9,
+            "exit_group": 9,
+            "fcntl": 63,
+            "fdatasync": 9,
+            "futex": 74467,
+            "getpid": 18,
+            "getsockname": 9,
+            "ioctl": 20185,
+            "madvise": 9,
+            "mmap": 10,
+            "mprotect": 10,
+            "openat": 9,
+            "ppoll": 49456,
+            "pread64": 23,
+            "preadv": 52,
+            "pwrite64": 24576,
+            "pwritev": 32,
+            "read": 49569,
+            "recvmsg": 10,
+            "rseq": 1,
+            "rt_sigprocmask": 80,
+            "rt_sigreturn": 18,
+            "sendmsg": 9,
+            "set_robust_list": 1,
+            "tgkill": 18,
+            "unlinkat": 9,
+            "write": 25047,
+            "writev": 1528
+          },
+          "ioctl_requests": {
+            "KVM_ARM_PREFERRED_TARGET": 11,
+            "KVM_ARM_SET_DEVICE_ADDR or KVM_GET_ONE_REG": 19231,
+            "KVM_ARM_VCPU_INIT": 44,
+            "KVM_CHECK_EXTENSION": 528,
+            "KVM_CREATE_DEVICE": 33,
+            "KVM_CREATE_VCPU": 22,
+            "KVM_CREATE_VM": 22,
+            "KVM_ENABLE_CAP": 22,
+            "KVM_GET_API_VERSION": 11,
+            "KVM_GET_DEVICE_ATTR": 11,
+            "KVM_GET_MP_STATE": 31,
+            "KVM_GET_REG_LIST": 22,
+            "KVM_GET_STATS_FD": 11,
+            "KVM_GET_VCPU_MMAP_SIZE": 11,
+            "KVM_HAS_DEVICE_ATTR": 55,
+            "KVM_IOEVENTFD": 38,
+            "KVM_IRQ_LINE": 1690,
+            "KVM_RUN": 5074,
+            "KVM_SET_DEVICE_ATTR": 2517,
+            "KVM_SET_GSI_ROUTING": 11,
+            "KVM_SET_MP_STATE": 41,
+            "KVM_SET_ONE_REG": 13593,
+            "KVM_SET_USER_MEMORY_REGION": 44,
+            "SNDCTL_TMR_START or TCSETS": 29,
+            "TCGETS": 40,
+            "_IOC(_IOC_READ, 0xae, 0x9f, 0x40)": 31,
+            "_IOC(_IOC_WRITE, 0xae, 0xa0, 0x40)": 41
+          },
+          "refused": {
+            "clone3": {
+              "ENOSYS": 11
+            },
+            "io_uring_setup": {
+              "ENOSYS": 33
+            },
+            "unlinkat": {
+              "EACCES": 9
+            }
+          },
+          "workloads": {
+            "timeout": {
+              "accel": "kvm",
+              "code": null,
+              "stdout_bytes": 12
+            },
+            "sleep": {
+              "accel": "kvm",
+              "code": 0,
+              "stdout_bytes": 38
+            },
+            "exit_code": {
+              "accel": "kvm",
+              "code": 3,
+              "stdout_bytes": 0
+            },
+            "recursion": {
+              "accel": "kvm",
+              "code": 0,
+              "stdout_bytes": 15
+            },
+            "memory_limit": {
+              "accel": "kvm",
+              "code": 0,
+              "stdout_bytes": 128
+            },
+            "heap_exhausted": {
+              "accel": "kvm",
+              "code": 1,
+              "stdout_bytes": 89
+            },
+            "large_memory": {
+              "accel": "kvm",
+              "code": 0,
+              "stdout_bytes": 135
+            },
+            "large_output": {
+              "accel": "kvm",
+              "code": 0,
+              "stdout_bytes": 25165824
+            },
+            "large_stdin": {
+              "accel": "kvm",
+              "code": 0,
+              "stdout_bytes": 1048576
+            },
+            "grant_over_cap": {
+              "accel": "kvm",
+              "code": 0,
+              "stdout_bytes": 15,
+              "grant_error": "2097392 bytes, over --dir-out-max"
+            }
+          },
+          "new_calls": [
+            "clone",
+            "pwritev",
+            "rseq",
+            "set_robust_list"
+          ],
+          "new_ioctl_requests": []
+        }
+      }
+    },
+    "kvm_exits": {
+      "interp": {
+        "hello": {
+          "status": "exit",
+          "stats": {
+            "vcpu.exits": 911,
+            "vcpu.halt_attempted_poll": 0,
+            "vcpu.halt_poll_fail_ns": 0,
+            "vcpu.halt_poll_invalid": 0,
+            "vcpu.halt_poll_success_ns": 0,
+            "vcpu.halt_successful_poll": 0,
+            "vcpu.halt_wait_ns": 0,
+            "vcpu.halt_wakeup": 0,
+            "vcpu.hvc_exit_stat": 1,
+            "vcpu.mmio_exit_kernel": 254,
+            "vcpu.mmio_exit_user": 610,
+            "vcpu.signal_exits": 1,
+            "vcpu.wfe_exit_stat": 0,
+            "vcpu.wfi_exit_stat": 0,
+            "vm.remote_tlb_flush": 0,
+            "vm.remote_tlb_flush_requests": 0
+          }
+        },
+        "compute": {
+          "status": "exit",
+          "stats": {
+            "vcpu.exits": 736,
+            "vcpu.halt_attempted_poll": 0,
+            "vcpu.halt_poll_fail_ns": 0,
+            "vcpu.halt_poll_invalid": 0,
+            "vcpu.halt_poll_success_ns": 0,
+            "vcpu.halt_successful_poll": 0,
+            "vcpu.halt_wait_ns": 0,
+            "vcpu.halt_wakeup": 0,
+            "vcpu.hvc_exit_stat": 1,
+            "vcpu.mmio_exit_kernel": 257,
+            "vcpu.mmio_exit_user": 420,
+            "vcpu.signal_exits": 1,
+            "vcpu.wfe_exit_stat": 0,
+            "vcpu.wfi_exit_stat": 0,
+            "vm.remote_tlb_flush": 0,
+            "vm.remote_tlb_flush_requests": 0
+          }
+        },
+        "output_limit": {
+          "status": "output-limit",
+          "stats": {
+            "vcpu.exits": 954,
+            "vcpu.halt_attempted_poll": 0,
+            "vcpu.halt_poll_fail_ns": 0,
+            "vcpu.halt_poll_invalid": 0,
+            "vcpu.halt_poll_success_ns": 0,
+            "vcpu.halt_successful_poll": 0,
+            "vcpu.halt_wait_ns": 0,
+            "vcpu.halt_wakeup": 0,
+            "vcpu.hvc_exit_stat": 1,
+            "vcpu.mmio_exit_kernel": 315,
+            "vcpu.mmio_exit_user": 556,
+            "vcpu.signal_exits": 1,
+            "vcpu.wfe_exit_stat": 0,
+            "vcpu.wfi_exit_stat": 0,
+            "vm.remote_tlb_flush": 0,
+            "vm.remote_tlb_flush_requests": 0
+          }
+        }
+      },
+      "aot": {
+        "hello": {
+          "status": "exit",
+          "stats": {
+            "vcpu.exits": 905,
+            "vcpu.halt_attempted_poll": 0,
+            "vcpu.halt_poll_fail_ns": 0,
+            "vcpu.halt_poll_invalid": 0,
+            "vcpu.halt_poll_success_ns": 0,
+            "vcpu.halt_successful_poll": 0,
+            "vcpu.halt_wait_ns": 0,
+            "vcpu.halt_wakeup": 0,
+            "vcpu.hvc_exit_stat": 1,
+            "vcpu.mmio_exit_kernel": 252,
+            "vcpu.mmio_exit_user": 606,
+            "vcpu.signal_exits": 1,
+            "vcpu.wfe_exit_stat": 0,
+            "vcpu.wfi_exit_stat": 0,
+            "vm.remote_tlb_flush": 0,
+            "vm.remote_tlb_flush_requests": 0
+          }
+        },
+        "compute": {
+          "status": "exit",
+          "stats": {
+            "vcpu.exits": 716,
+            "vcpu.halt_attempted_poll": 0,
+            "vcpu.halt_poll_fail_ns": 0,
+            "vcpu.halt_poll_invalid": 0,
+            "vcpu.halt_poll_success_ns": 0,
+            "vcpu.halt_successful_poll": 0,
+            "vcpu.halt_wait_ns": 0,
+            "vcpu.halt_wakeup": 0,
+            "vcpu.hvc_exit_stat": 1,
+            "vcpu.mmio_exit_kernel": 254,
+            "vcpu.mmio_exit_user": 414,
+            "vcpu.signal_exits": 1,
+            "vcpu.wfe_exit_stat": 0,
+            "vcpu.wfi_exit_stat": 0,
+            "vm.remote_tlb_flush": 0,
+            "vm.remote_tlb_flush_requests": 0
+          }
+        },
+        "output_limit": {
+          "status": "output-limit",
+          "stats": {
+            "vcpu.exits": 939,
+            "vcpu.halt_attempted_poll": 0,
+            "vcpu.halt_poll_fail_ns": 0,
+            "vcpu.halt_poll_invalid": 0,
+            "vcpu.halt_poll_success_ns": 0,
+            "vcpu.halt_successful_poll": 0,
+            "vcpu.halt_wait_ns": 0,
+            "vcpu.halt_wakeup": 0,
+            "vcpu.hvc_exit_stat": 1,
+            "vcpu.mmio_exit_kernel": 313,
+            "vcpu.mmio_exit_user": 552,
+            "vcpu.signal_exits": 1,
+            "vcpu.wfe_exit_stat": 0,
+            "vcpu.wfi_exit_stat": 0,
+            "vm.remote_tlb_flush": 0,
+            "vm.remote_tlb_flush_requests": 0
+          }
+        }
+      }
+    },
+    "devices": {
+      "devices": {
+        "arm-gicv2m": 1,
+        "cfi.pflash01": 2,
+        "fw_cfg_mem": 1,
+        "gpex-pcihost": 1,
+        "gpex-root": 1,
+        "gpio-key": 1,
+        "kvm-arm-gic": 1,
+        "pl011": 1,
+        "pl031": 1,
+        "pl061": 1,
+        "platform-bus-device": 1,
+        "virtio-blk-device": 2,
+        "virtio-mmio": 32
+      },
+      "device_count": 46,
+      "io_regions": {
+        "fwcfg.ctl": {
+          "regions": 1,
+          "bytes": 2
+        },
+        "fwcfg.data": {
+          "regions": 1,
+          "bytes": 8
+        },
+        "fwcfg.dma": {
+          "regions": 1,
+          "bytes": 8
+        },
+        "gic_cpu": {
+          "regions": 1,
+          "bytes": 8192
+        },
+        "gic_dist": {
+          "regions": 1,
+          "bytes": 4096
+        },
+        "gicv2m": {
+          "regions": 1,
+          "bytes": 4096
+        },
+        "gpex_ioport_window": {
+          "regions": 1,
+          "bytes": 65536
+        },
+        "gpex_mmio_window": {
+          "regions": 1,
+          "bytes": 788463616
+        },
+        "pcie-mmcfg-mmio": {
+          "regions": 1,
+          "bytes": 16777216
+        },
+        "pl011": {
+          "regions": 1,
+          "bytes": 4096
+        },
+        "pl031": {
+          "regions": 1,
+          "bytes": 4096
+        },
+        "pl061": {
+          "regions": 1,
+          "bytes": 4096
+        },
+        "virt.flash0": {
+          "regions": 1,
+          "bytes": 67108864
+        },
+        "virt.flash1": {
+          "regions": 1,
+          "bytes": 67108864
+        },
+        "virtio-mmio": {
+          "regions": 32,
+          "bytes": 16384
+        }
+      },
+      "io_region_count": 46
+    }
+  }
+}
