@@ -37,8 +37,12 @@ TCG, `-cpu cortex-a72`:
 (the report, #189, still awaits his review). Plan: `design/milestones/README.md`. #212: ADR
 0010 proposed (a preloaded library installs QEMU's allowlist at the first `KVM_RUN`; a spike
 works under emulation), waiting for Erika. The rare-path corpus is in `bench/m3_surface.py`
-(under emulation it shows one call the common workloads don't, `pwritev`); it awaits one run
-on the Pi (`design/erika.md` 6i). #213: ADR 0011 proposed (stock `virt` can't be trimmed:
+and ran on the Pi 2026-12-23
+(`bench/results/m3-surface-20261223T044356Z-7ba82a932d61.json`): six calls beyond the common
+workloads' with the guest running (`pwritev`, `clone`, `rseq`, `set_robust_list`,
+`clock_nanosleep`, `madvise`), 33 in all, no new `ioctl` request. The script now also records
+the arguments an allowlist tests (`ioctl` requests once the guest runs, protections, flags);
+that needs one more run on the Pi (`design/erika.md` 6i, last box). #213: ADR 0011 proposed (stock `virt` can't be trimmed:
 one region; Firecracker spike proposed), waiting for Erika.
 
 - `main` is pushed and Erika's signing key is the trusted signer. The repo is **public**, with the

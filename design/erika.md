@@ -408,7 +408,7 @@ refused module, the memory limits, large memory, output and stdin, a grant over 
 the allowlist of ADR 0010 is drawn from what they show. Several minutes (not measured on the
 Pi). As your admin user.
 
-- [ ] On the Pi, in one go (the same lines as 6h; `strace` is already there):
+- [x] On the Pi, in one go (the same lines as 6h; `strace` is already there):
   ```bash
   cd ~
   R=erik-adelbert/wasmbox
@@ -425,8 +425,17 @@ Pi). As your admin user.
   It prints, per mode, a line for the common workloads and two for the rare paths (the calls
   they add), then the devices and the exit counters. The last line must read
   `kernel.yama.ptrace_scope = 2`.
-- [ ] Copy `~/m3-surface-rare.json` into this repo's `bench/results/` on your Mac and tell
+- [x] Copy `~/m3-surface-rare.json` into this repo's `bench/results/` on your Mac and tell
   Claude.
+- [ ] Once more, after the PR that adds `arguments` to the script is merged. The first run
+  gave the calls; it did not say which `ioctl` requests, protections and flags QEMU uses
+  once the guest runs, which the filter tests. Claude should have recorded them the first
+  time. On the Pi (the clone and the artifacts from the first run are reused):
+  ```bash
+  cd ~/wb-surface && git fetch -q origin main && git checkout -q origin/main -- bench/m3_surface.py
+  if grep -q 'def argument' bench/m3_surface.py; then sudo sysctl -w kernel.yama.ptrace_scope=1; WASMBOX_WORK=~/wb-surface-work bench/m3_surface.py --out ~/m3-surface-args.json; sudo sysctl -w kernel.yama.ptrace_scope=2; else echo "STOP: the script on main is too old, tell Claude"; fi
+  ```
+  Then copy `~/m3-surface-args.json` into `bench/results/` on your Mac and tell Claude.
 
 ## 7. Your recurring role
 

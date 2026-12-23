@@ -18,7 +18,10 @@ through QEMU the host kernel's system calls and KVM. Three measurements, none ne
    stdin, a grant over its cap; under `rare`, with the calls and ioctl requests the common
    workloads did not show (`new_calls`, in the phase the guest runs in where the trace is
    split, else over the whole run; `new_ioctl_requests`, over the whole run). Each run's exit
-   code, output size and grant error are kept, to show it took its path. Not covered: a host I/O error
+   code, output size and grant error are kept, to show it took its path. `arguments`: for
+   the calls an allowlist would test by argument (ioctl's request, mmap's and mprotect's
+   protection, clone's flags, fcntl's command, madvise's advice, the paths opened, whether
+   tgkill aims at QEMU itself), the values seen once the guest runs. Not covered: a host I/O error
    on a disk, and QEMU's own handling of a signal (the launcher and the pool end it with
    SIGKILL).
 2. devices: one QEMU started as the CLI starts it (wbcli.qemu_command, in its jail), stopped
@@ -102,6 +105,75 @@ LINE = re.compile(r"^(\d+)\s+(?:(\w+)\(|<\.\.\. (\w+) resumed>)(.*)$")
 REFUSED = re.compile(r"= -1 (EPERM|EACCES|ENOSYS)\b")
 
 
+def split_args(rest):
+    """The arguments of a traced call, split at top-level commas (strings and brackets kept
+    whole); an unfinished call gives what was printed."""
+    out, cur, depth, quote, i = [], "", 0, False, 0
+    while i < len(rest):
+        c = rest[i]
+        if quote:
+            cur += c
+            if c == "\\" and i + 1 < len(rest):
+                i += 1
+                cur += rest[i]
+            elif c == '"':
+                quote = False
+        elif c == '"':
+            quote = True
+            cur += c
+        elif c in "([{":
+            depth += 1
+            cur += c
+        elif c in ")]}":
+            if depth == 0:
+                break
+            depth -= 1
+            cur += c
+        elif c == "," and depth == 0:
+            out.append(cur.strip())
+            cur = ""
+        elif rest.startswith(" <unfinished", i):
+            break
+        else:
+            cur += c
+        i += 1
+    if cur.strip():
+        out.append(cur.strip())
+    return out
+
+
+def argument(name, rest, own):
+    """What an allowlist would test of a call: the argument that selects what it does. None
+    for the calls with nothing of the kind. `own` is the QEMU's pid."""
+    a = split_args(rest)
+
+    def at(i):
+        return a[i] if len(a) > i else "?"
+    if name == "ioctl":
+        return at(1)
+    if name == "mmap":
+        return "%s, %s" % (at(2), at(3))
+    if name in ("mprotect", "madvise"):
+        return at(2)
+    if name in ("clone", "clone3"):
+        m = re.search(r"flags=([A-Z_|0-9a-fx]+)", rest)
+        return m.group(1) if m else "?"
+    if name == "fcntl":
+        return at(1)
+    if name in ("openat", "unlinkat"):
+        # one name per kind of path: no run's or slot's random name, no number
+        path = re.sub(r"/(wasmbox\.|slot-|run\.)[^/\"]+", r"/\1*", m1.public(at(1)))
+        path = re.sub(r"/(proc|task|fd)/\d+", r"/\1/N", path)
+        return "%s, %s" % (path, at(2)) if name == "openat" else path
+    if name in ("tgkill", "kill"):
+        return "itself" if at(0) == str(own) else "another process"
+    if name == "futex":
+        return at(1)
+    if name in ("eventfd2", "prctl", "socket", "seccomp"):
+        return at(1) if name == "eventfd2" else at(0)
+    return None
+
+
 def parse_trace(path):
     """QEMU's system calls in an `strace -f` log: per phase, {name: count}; the ioctl
     requests; the refused calls. QEMU's processes are those that exec it, and their threads."""
@@ -117,7 +189,7 @@ def parse_trace(path):
                 if r:
                     parent.setdefault(int(r.group(1)), int(m.group(1)))
     phases = {"before_guest": {}, "guest_running": {}}
-    ioctls, refused, qemus = {}, {}, 0
+    ioctls, refused, qemus, detail = {}, {}, 0, {}
     with open(path, errors="replace") as f:
         for line in f:
             m = LINE.match(line)
@@ -154,11 +226,25 @@ def parse_trace(path):
                     cut.add(q)
             ph = phases["guest_running" if q in cut else "before_guest"]
             ph[name] = ph.get(name, 0) + 1
+            arg = argument(name, rest, q)
+            if arg is not None:
+                d = detail.setdefault(q, {}).setdefault(q in cut, {}).setdefault(name, {})
+                d[arg] = d.get(arg, 0) + 1
             e = REFUSED.search(rest)
             if e:
                 refused.setdefault(name, {}).setdefault(e.group(1), 0)
                 refused[name][e.group(1)] += 1
+    # The arguments, of the phase the guest runs in: in a trace with a KVM_RUN, each QEMU's
+    # calls from its own first one on (a QEMU killed before it gives none); in a trace without
+    # (TCG), all of them.
+    args = {}
+    for q, by in detail.items():
+        for name, vals in (by.get(True, {}) if cut else by.get(False, {})).items():
+            for v, c in vals.items():
+                args.setdefault(name, {})
+                args[name][v] = args[name].get(v, 0) + c
     return {"qemu_processes": qemus, "split_at_kvm_run": bool(cut),
+            "arguments": {k: dict(sorted(args[k].items())) for k in sorted(args)},
             "before_guest": dict(sorted(phases["before_guest"].items())),
             "guest_running": dict(sorted(phases["guest_running"].items())),
             "ioctl_requests": dict(sorted(ioctls.items())),
@@ -186,6 +272,12 @@ def merge(a, b):
         for n, c in b[k].items():
             a[k][n] = a[k].get(n, 0) + c
         a[k] = dict(sorted(a[k].items()))
+    for n, vals in b["arguments"].items():
+        for v, c in vals.items():
+            a["arguments"].setdefault(n, {})
+            a["arguments"][n][v] = a["arguments"][n].get(v, 0) + c
+        a["arguments"][n] = dict(sorted(a["arguments"][n].items()))
+    a["arguments"] = dict(sorted(a["arguments"].items()))
     for n, errs in b["refused"].items():
         for e, c in errs.items():
             a["refused"].setdefault(n, {})

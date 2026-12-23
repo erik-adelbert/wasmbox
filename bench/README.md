@@ -594,3 +594,22 @@ the Pi (`kernel.yama.ptrace_scope = 2`) `strace` can't trace as an ordinary user
 is lowered to 1 for the run and restored (`design/erika.md` 6h). Running the script as root
 instead would measure a QEMU that isn't the product's.
 
+**The rare paths (#212).** `bench/results/m3-surface-20261223T044356Z-7ba82a932d61.json`
+(Pi, KVM; the script at 657f59cb, on the kernels of commit 7ba82a9). Eleven more runs, cold
+and pooled, interpreted and AOT: a timeout's kill, an idle guest, a non-zero exit, deep
+recursion, a refused module (interpreted only), the memory limit, a heap exhausted, 256 MiB
+of memory, 24 MiB of output, 1 MiB of stdin, a grant over its cap. Each run's exit code,
+output size and grant error are in the file.
+
+- With the guest running they add six calls to the common workloads' sets: `pwritev` (32
+  times in every mode, the large output), `clone`, `rseq` and `set_robust_list` (once: QEMU
+  starts a worker thread mid-run), and `clock_nanosleep` and `madvise`, which the common
+  workloads showed the day before and not this time.
+- The union over both days and all modes is **33 calls** while the guest runs.
+- No `ioctl` request that the common workloads had not made.
+- The common sets themselves moved between the two days (cold interpreted 24, then 22): one
+  trace is not a list. An allowlist is the union, plus what QEMU's code says it can need.
+
+This file does not split `ioctl` requests or other arguments by phase; the script does
+since (`arguments`), and that needs one more run.
+
