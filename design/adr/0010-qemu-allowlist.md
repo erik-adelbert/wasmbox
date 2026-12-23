@@ -178,8 +178,12 @@ not yet run.
   `qemu_filter_kill`; no suite but `test_filter.py` reads that field, so a call the list
   misses late in a run would have passed unseen. Decision 4 as written: the run's status
   says so.
-- **The Pi's `kvm` job runs every suite both ways** (decision 6) through a matrix on
-  `WASMBOX_QEMU_FILTER`, until the list is on by default.
+- **The Pi's `kvm` job ran every suite both ways** (decision 6) through a matrix on
+  `WASMBOX_QEMU_FILTER`: both legs green on main at `b7a7038` (among the suites:
+  `test_run` 87, `test_grants` 166, `test_traps` 188, `test_filter` 126), with no QEMU
+  killed by the list. **The list is now on by default** where it applies, the matrix is
+  gone, and `--qemu-filter off` or `WASMBOX_QEMU_FILTER=off` remain for diagnosis. Not yet
+  run under the list: the host-call corpus, which only manual and weekly runs include.
 - **A guest can make QEMU leave the list, and so end its own run.** Read from QEMU's
   source, not tried: a write to the flash region turns the device to I/O mode, which is
   `KVM_SET_USER_MEMORY_REGION`, outside the list. Without the list the write is absorbed;

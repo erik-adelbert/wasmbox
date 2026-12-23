@@ -19,7 +19,8 @@ kills QEMU. Four layers are tested, the first three on any arm64 Linux, emulated
    every thread of its QEMU, cold and pooled, has three filters more than this test (a
    waiting slot's has two); a library that doesn't load stops the run with a host-error; a
    run that asks for no list doesn't take a slot that has one.
-   Under emulation the flag is refused, and the environment's default is ignored.
+   The list is on by default there; the flag or WASMBOX_QEMU_FILTER=off turns it off, for
+   diagnosis. Under emulation the flag is refused, and the default doesn't apply.
 
 Fail closed: a missing library is an error before QEMU starts.
 
@@ -443,9 +444,11 @@ elif not KVM:
     check("under emulation --qemu-filter on is refused, and says what it needs",
           p.returncode == 126 and b"needs host QEMU under KVM" in p.stderr,
           (p.returncode, p.stderr[-200:]))
-    p, r = run("hello.wasm", env={"WASMBOX_QEMU_FILTER": "on"})
-    check("under emulation the environment's default is ignored, and the result says off",
-          r.get("status") == "exit" and r.get("qemu_filter") == "off", r.get("qemu_filter"))
+    for env in ({}, {"WASMBOX_QEMU_FILTER": "on"}):
+        p, r = run("hello.wasm", env=env)
+        check("under emulation the default%s doesn't apply, and the result says off" % (
+            " (and the variable's)" if env else ""),
+            r.get("status") == "exit" and r.get("qemu_filter") == "off", r.get("qemu_filter"))
     for name in ("runs under the list end as without it", "every thread of a running QEMU has "
                  "three filters", "a pool's slots are under the list", "a library that doesn't "
                  "load stops the run"):
@@ -471,9 +474,16 @@ else:
                 {k: r.get(k) for k in ("status", "qemu_filter", "accel", "qemu_filter_kill",
                                        "error")})
     p, r = run("hello.wasm")
-    check("without the flag or the variable, the result says off", r.get("qemu_filter") == "off")
-    p, r = run("hello.wasm", env={"WASMBOX_QEMU_FILTER": "on"})
-    check("the variable alone turns it on", r.get("status") == "exit" and
+    check("without the flag or the variable, the list is on", r.get("status") == "exit" and
+          r.get("qemu_filter") == "on", r.get("qemu_filter"))
+    p, r = run("hello.wasm", env={"WASMBOX_QEMU_FILTER": "off"})
+    check("the variable turns it off (diagnosis), and the result says so",
+          r.get("status") == "exit" and r.get("qemu_filter") == "off", r.get("qemu_filter"))
+    p, r = run("hello.wasm", flags=["--qemu-filter", "off"])
+    check("so does the flag", r.get("status") == "exit" and r.get("qemu_filter") == "off",
+          r.get("qemu_filter"))
+    p, r = run("hello.wasm", flags=["--qemu-filter", "on"], env={"WASMBOX_QEMU_FILTER": "off"})
+    check("and the flag wins over the variable", r.get("status") == "exit" and
           r.get("qemu_filter") == "on", r.get("qemu_filter"))
 
     def qemu_threads(parent, want, wait=60):
