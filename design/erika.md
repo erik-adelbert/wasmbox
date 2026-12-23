@@ -451,6 +451,7 @@ urgent; both are wanted before #212 closes.
 - [ ] On the Pi, as your admin user, after that run is done (the bench must not be
   disturbed). Several minutes. Each line is short on purpose:
   ```bash
+  sudo -v
   cd ~
   R=erik-adelbert/wasmbox
   Q='.[0]|"\(.databaseId) \(.headSha)"'
@@ -463,9 +464,12 @@ urgent; both are wanted before #212 closes.
   gh run download "$RUN" -R $R -n uk-aot -D ~/wb-surface-work/out
   chmod 755 ~/wb-surface-work/out/wamrc/lib/ld-linux-aarch64.so.1
   cd ~/wb-surface
+  git fetch -q origin main
+  git checkout -q origin/main -- bench
+  grep -q cli_filter bench/m3_surface.py || echo "STOP: old script, tell Claude"
   export WASMBOX_WORK=~/wb-surface-work
   sudo sysctl -w kernel.yama.ptrace_scope=1
-  bench/m3_surface.py --out ~/m3-on.json
+  grep -q cli_filter bench/m3_surface.py && bench/m3_surface.py --out ~/m3-on.json
   sudo sysctl -w kernel.yama.ptrace_scope=2
   ```
   The last line must read `kernel.yama.ptrace_scope = 2`; if the script stops with an

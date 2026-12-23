@@ -16,7 +16,9 @@ through QEMU the host kernel's system calls and KVM. Three measurements, none ne
    Since ADR 0010 `wasmbox` also puts QEMU under an allowlist from that first KVM_RUN, on by
    default under KVM on arm64 Linux: a trace then shows only calls inside the list (one
    outside kills QEMU, and the run fails here). `--qemu-filter off` traces without it, to
-   look for calls the list lacks; `policy.qemu_filter` says which this run was.
+   look for calls the list lacks; `policy.qemu_filter` says which this run was. The
+   library's own `seccomp` call comes just before the KVM_RUN line, so it counts as before
+   the guest; a `clone3` the list answers with ENOSYS shows under `refused`.
    Then the same over the rare paths (`rare_workloads`, #212): a timeout's kill, an idle
    guest, a refused module, the memory limit and a heap exhausted, large memory, output and
    stdin, a grant over its cap; under `rare`, with the calls and ioctl requests the common
@@ -701,10 +703,14 @@ def main():
             # what the traced `wasmbox` runs reported: ["on"], ["off"] (emulation, or asked)
             "qemu_filter": m1.cli_filter(),
             "allowlist": {"calls": sorted(wbjail.RUN_ALLOW + wbjail.RUN_REASONED),
+                          # ioctl (by request, below), calls allowed for some arguments
+                          # only, and clone3 and unlinkat, answered with an error number
+                          "by_argument_or_errno": sorted(
+                              set(wbjail.RUN_NR) - set(wbjail.RUN_ALLOW + wbjail.RUN_REASONED)),
                           "ioctl_requests": {k: "0x%x" % v for k, v in
                                              sorted(wbjail.RUN_IOCTL.items())},
-                          "note": "wbjail.run_program has the argument rules and the calls "
-                                  "allowed by argument only; a call outside kills QEMU"},
+                          "note": "wbjail.run_program has the argument rules; any other "
+                                  "call kills QEMU"},
         },
         "results": res,
     })
