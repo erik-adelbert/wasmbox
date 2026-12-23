@@ -48,6 +48,19 @@ a native probe kernel:
   alone, ABI 4+); kill() outside (ABI 6+). It can still read the kernel, the input disk and its
   own /proc entry, write the output disk and bind a socket in the run's directory. Unconfined,
   the same probe reaches every target (the control).
+  `test_filter.py` (#212, ADR 0010): QEMU's system-call allowlist once the guest runs. The
+  list's decisions, one by one and as a whole (exactly 47 calls allowed, two answered with an
+  error number, every other killed; `ioctl` by request, no
+  executable or file mapping, `clone` only for a thread, `tgkill` only on itself, nothing
+  opened for writing), with a BPF interpreter; the kernel enforcing it on a child process
+  (calls inside pass, calls outside die of SIGSYS); the library `wbshim.so` loaded into a
+  program (no filter or a malformed one: exit 125; with one, nothing filtered until an
+  `ioctl(KVM_RUN)`, then every thread); a library that is missing or whose path the loader
+  would split is an error before QEMU starts. Under KVM only: runs under the list end as
+  without it, cold and pooled, interpreted and AOT; every thread of a running guest's QEMU
+  has three filters more than the test, cold and pooled; a library that does not load stops
+  the run with a host-error (the launcher's count is the guard); a run that asks for no list
+  does not take a slot that has one. Under emulation the flag is refused and those checks are skipped by name.
 - `aot/`: the aot kernel's input rules (#146, ADR 0009 decisions 2 and 3). `test_aot_kernel.py`
   boots `aottest` (the aot kernel's code, built apart: the test launcher never boots crafted
   marked disks on `aot`): a marked disk with a real `.aot` runs; refused, each by its rule, with
