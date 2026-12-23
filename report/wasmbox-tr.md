@@ -207,9 +207,11 @@ loop never exhausts the stack and is stopped only by the time or CPU limit; and 
 returns −1, not a WASI error number, for one overflowing vector count.
 
 One test outside the corpora did fail once: an adversarial script case of the blessed-runtime
-suites ended as a normal exit in one of three local runs under emulation (#199, open). The
-read it makes stays inside the module's own memory; the reading so far is a wrong assumption
-in the test, not an escape, and it is not settled.
+suites, which made CPython follow a stray pointer and asserted a trap, ended as a normal exit
+in one of three local runs under emulation (#199). The read stayed inside the module's own
+memory, where a stray pointer can happen to be usable: with CPython's hash seed fixed the case
+exited cleanly 40 times in 40. That is a wrong assumption in the test, not an escape. The
+case now reads 2 GiB away, outside linear memory, and trapped 160 times in 160.
 
 **Limit latency** (how far a module gets past each limit; Pi, KVM, 20 cold runs each,
 `bench/results/m3-limits-20261222T224144Z-5f6617818e57.json`):
@@ -354,7 +356,7 @@ measured: this is an order of work argued from counts, not a result.
   times faster than its own interpreter, about level with that runtime on one loop, and brings a
   compiler, a blessed list and compiled guest code into the trusted base.
 - **Without compromising isolation:** not shown either way. Every check in the two corpora held
-  (one other test failed once, #199, unsettled); the
+  (one other test failed once on a wrong assumption of its own, #199, since replaced); the
   parsers the attacker reaches gave the fuzzers nothing in the little time they had; the one
   component that did yield bugs is behind a rule that keeps attackers away from it, a rule the
   evaluation relied on and did not test. Against

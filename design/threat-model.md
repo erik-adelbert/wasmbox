@@ -202,9 +202,10 @@ contained only by the checks compiled into that fixed code. The other points app
   gives the module the guest at EL1. What is tested (`tests/security/aot/test_blessed_suites.py`,
   #152): blessed CPython and QuickJS keep the interpreted suites' properties (WASI surface,
   grants and copy-back, which follows only an exit, output caps and framing, `--memory`,
-  `--cpu-ms`, `--timeout`). A crafted CPython code object that reads a pointer past its
-  constants traps on the bounds check or the indirect-call check, depending on what lies there,
-  which the run's inputs change (both seen), never on CPython's own abort. Recursion past the
+  `--cpu-ms`, `--timeout`). A crafted CPython code object that reads a pointer 2 GiB past
+  its constants, outside linear memory, traps on the bounds check, never on CPython's own
+  abort. (A stray read that stays inside linear memory may trap on a later check or end as
+  a clean exit, by what lies there: #199. It stays the module's own memory either way.) Recursion past the
   native stack, in Python, in C or in QuickJS, traps on the stack check. These are
   samples of the checks working, not a proof that none is missing: G8 stands.
 - **The trusted base grows** by LLVM's code generation, `wamrc` and their build. `wamrc` also

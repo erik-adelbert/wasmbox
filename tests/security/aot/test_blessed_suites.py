@@ -22,9 +22,10 @@ A :rw grant written, then stopped by a cpu-limit or a trap, is as it was (copy-b
 only an exit). QuickJS repeats the surface, output, memory and cpu-limit cases; grants,
 --timeout and the memory bracket are WAMR's code, which CPython's runs cover.
 Adversarial (decision 11's "what it doesn't remove"): a script that takes control inside its
-runtime with no WAMR bug. A crafted code object loading constant 250 of 2 uses whatever
-pointer lies past its constants, so it traps on the bounds check or the indirect-call checks,
-depending on the run's inputs (both seen), never on CPython's abort or as an exit; recursion
+runtime with no WAMR bug. A crafted code object loading constant 2^29 of 2 reads a pointer
+2 GiB past its constants, outside linear memory under the default 64M limit (and any limit
+up to 2 GiB), so it traps on the bounds check, never on CPython's abort or as an exit (#199: an index that stays inside
+memory, as 250 did, reads whatever lies there, and can end as a clean exit); recursion
 past the native stack, in Python, in C and in QuickJS, traps on the stack check ("native
 stack overflow"). Each case asserts those exceptions, a framed status, output within the
 cap. They are samples of the checks working, not a proof that none is missing.
@@ -236,20 +237,21 @@ def cpython_checks(scratch, run):
               ["f", "n"], (r, out, read("rw/f"), sorted(os.listdir(os.path.join(g, "rw")))))
 
     # Adversarial: control inside the runtime, no WAMR bug.
-    # Each case names the checks that may stop it, as WAMR reports them on the console. A
-    # pointer read past co_consts is whatever lies there, which depends on the run's inputs
-    # (argv, environment, grants): it ends on the bounds check or on the indirect-call checks,
-    # both seen; never on CPython's own abort ("unreachable") or as an exit.
+    # Each case names the check that stops it, as WAMR reports it on the console. The code
+    # object keeps f's own prologue (RESUME and its cache), then loads constant 0x20000000:
+    # the pointer it reads is 2 GiB past co_consts, outside linear memory (the default 64M
+    # limit; any up to 2 GiB) whatever the run's inputs. It ends on the bounds check; never on CPython's own abort ("unreachable") or as
+    # an exit (#199).
     for what, src, excs in (
-            ("a code object loading constant 250 of 2 (a pointer read past co_consts)",
+            ("a code object loading constant 2^29 of 2 (a pointer read 2 GiB past co_consts)",
              "import dis\n"
              "def f(): return ('x', 'y')\n"
-             "c = bytearray(f.__code__.co_code)\n"
-             "for i in range(0, len(c), 2):\n"
-             "    if dis.opname[c[i]] in ('LOAD_CONST', 'LOAD_SMALL_INT'): c[i + 1] = 250\n"
-             "f.__code__ = f.__code__.replace(co_code=bytes(c))\n"
-             "print(f())\n", (b"out of bounds memory access", b"uninitialized element",
-                               b"undefined element", b"indirect call type mismatch")),
+             "o = dis.opmap\n"
+             "n = next(i.offset for i in dis.get_instructions(f) if i.opname != 'RESUME')\n"
+             "c = f.__code__.co_code[:n] + bytes([o['EXTENDED_ARG'], 0x20, o['EXTENDED_ARG'], 0,\n"
+             "    o['EXTENDED_ARG'], 0, o['LOAD_CONST'], 0, o['RETURN_VALUE'], 0])\n"
+             "f.__code__ = f.__code__.replace(co_code=c)\n"
+             "print(f())\n", (b"out of bounds memory access",)),
             ("Python recursion past the native stack",
              "import sys; sys.setrecursionlimit(10 ** 8)\n"
              "def r(n): return r(n + 1)\n"
