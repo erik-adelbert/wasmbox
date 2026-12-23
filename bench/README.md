@@ -687,3 +687,21 @@ Nothing executable is mapped once the guest runs, no file is mapped at all, and 
 `munmap` (pooled, AOT, the rare paths): three runs, and each showed a call the others had
 not.
 
+**Under the allowlist (#212, ADR 0010).** `bench/results/m3-surface-20261223T214341Z-365101d5c7e3.json`
+(Pi, KVM, main at `365101d`, `policy.qemu_filter` is `["on"]`): the same runs with QEMU's
+allowlist on, traced from the first `KVM_RUN`.
+
+- Every run ended as it should. A call outside the list kills QEMU and the run is a
+  host error, so none was made, rare paths included.
+- With the guest running: 21 or 22 calls cold, 27 pooled; 31 or 32 on the rare paths. 32
+  distinct calls in all, each of them one of the list's 49 names. No new call and no new
+  `ioctl` request against the list. (`readv`, seen once cold on the earlier run, did not
+  show this time.)
+- 17 of the list's names were not used by any of these runs: `brk`, `clock_gettime`,
+  `clock_nanosleep`, `clone3`, `fstat`, `fsync`, `getrandom`, `gettid`, `lseek`,
+  `nanosleep`, `newfstatat`, `preadv2`, `pwritev2`, `readv`, `restart_syscall`,
+  `sched_yield`, `sigaltstack`.
+- Devices: 46, as before. Emulated regions: 46, one fewer than the 47 of the earlier runs:
+  `highmem=off` (ADR 0011) leaves one `gpex_mmio_window` region where there were two.
+- VM exits per run: 716 to 954, as before (720 to 950).
+
