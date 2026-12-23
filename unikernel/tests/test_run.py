@@ -216,9 +216,11 @@ check("timeout: a short sleep within the deadline exits", r["status"] == "exit" 
 MiB = 1 << 20  # io_flood writes 4 KiB at a time: 8 bytes of header each
 # The comparison's control fills the cap too (255 writes, the last that fit): wasmbox then
 # holds as much output in both runs, and the difference is the flood's alone. (It used to
-# hold a quarter of the cap, which left the 2 MiB bound under 1 MiB of margin: the Pi
-# measured 2056 KiB once.)
+# hold a quarter of the cap. wasmbox holds output twice at its peak, the mapped disk and the
+# copy, so 1.5 MiB of the 2 MiB bound was the control's own: the Pi measured 2056 KiB once.)
+# What a full cap costs over a quarter of one is bounded apart, below.
 FILL = 255 * 4096
+p, quarter = run("io_flood.wasm", str(MiB // 4), flags=["--max-output", str(MiB)])
 p, small = run("io_flood.wasm", str(FILL), flags=["--max-output", str(MiB)])
 p, big = run("io_flood.wasm", str(256 * MiB), flags=["--max-output", str(MiB)])
 p, held = run("io_flood.wasm", str(24 * MiB), flags=["--max-output", str(32 * MiB)])
@@ -231,6 +233,10 @@ check("output: a 256 MiB flood at a 1 MiB cap costs wasmbox no more than the cap
       big["status"] == "output-limit" and
       MiB - 4096 < big["stdout_bytes"] < MiB and abs(rss[1] - rss[0]) < 2048,
       (rss, big["status"], big["stdout_bytes"]))
+check("output: a filled 1 MiB cap costs wasmbox under 4 MiB more than a quarter of it",
+      quarter["status"] == "exit" and
+      small.get("host_peak_rss_kib", 1 << 30) - quarter.get("host_peak_rss_kib", 0) < 4096,
+      (quarter.get("host_peak_rss_kib"), rss))
 if "qemu_peak_rss_kib" in big:  # host QEMU (Linux) only
     q = [small["qemu_peak_rss_kib"], big["qemu_peak_rss_kib"]]
     check("output: QEMU's peak RSS is the same for both", abs(q[1] - q[0]) < 8192, q)
