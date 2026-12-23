@@ -94,6 +94,58 @@ STRICT_FCNTL = (0, 1, 2, 3, 1030)  # F_DUPFD, F_GETFD, F_SETFD, F_GETFL, F_DUPFD
 TCGETS = 0x5401
 # MADV_NORMAL, _RANDOM, _SEQUENTIAL, _WILLNEED, _DONTNEED, _FREE
 STRICT_MADVISE = (0, 1, 2, 3, 4, 8)
+# run (ADR 0010, #212): QEMU's allowlist from its first KVM_RUN on, aarch64 and KVM only.
+# The library wbshim.so, preloaded into QEMU, installs it; until then the two denylists
+# stand alone, and no guest instruction has run. The calls are the union of what QEMU made
+# with the guest running over three traces on the Pi (bench/README.md, "Attack surface"),
+# and RUN_REASONED, which no trace showed and the same code can need under other timings.
+# Everything else kills QEMU.
+RUN_NR = {
+    "ioctl": 29, "futex": 98, "ppoll": 73, "read": 63, "write": 64, "writev": 66,
+    "readv": 65, "pread64": 67, "pwrite64": 68, "preadv": 69, "pwritev": 70, "close": 57,
+    "eventfd2": 19, "fdatasync": 83, "madvise": 233, "mmap": 222, "mprotect": 226,
+    "munmap": 215, "openat": 56, "fcntl": 25, "clone": 220, "clone3": 435, "rseq": 293,
+    "set_robust_list": 99, "exit": 93, "exit_group": 94, "getpid": 172, "tgkill": 131,
+    "rt_sigprocmask": 135, "rt_sigreturn": 139, "clock_nanosleep": 115, "recvmsg": 212,
+    "sendmsg": 211, "getsockname": 204, "unlinkat": 35,
+    "restart_syscall": 128, "sigaltstack": 132, "gettid": 178, "nanosleep": 101,
+    "sched_yield": 124, "getrandom": 278, "brk": 214, "lseek": 62, "fstat": 80,
+    "pwritev2": 287, "preadv2": 286, "fsync": 82, "clock_gettime": 113, "newfstatat": 79}
+RUN_ALLOW = ("futex", "ppoll", "read", "write", "writev", "readv", "pread64", "pwrite64",
+             "preadv", "pwritev", "close", "eventfd2", "fdatasync", "munmap", "rseq",
+             "set_robust_list", "exit", "exit_group", "getpid", "rt_sigprocmask",
+             "rt_sigreturn", "clock_nanosleep", "recvmsg", "sendmsg", "getsockname")
+RUN_REASONED = ("restart_syscall", "sigaltstack", "gettid", "nanosleep", "sched_yield",
+                "getrandom", "brk", "lseek", "fstat", "pwritev2", "preadv2", "fsync",
+                "clock_gettime")  # and newfstatat as fstat, below
+# ioctl, by request: KVM on the vCPU and the VM, and the console's terminal settings. The
+# filter sees no descriptor's kind: 0x4010AEAB is KVM_GET_ONE_REG on a vCPU and
+# KVM_ARM_SET_DEVICE_ADDR on the VM. Reasoned, not seen on the Pi: the terminal requests of
+# glibc 2.42+ (TCGETS2, TCSETS2, TCSETSW2, TCSETSF2), and KVM_SET_DEVICE_ATTR, with which
+# QEMU saves a GICv3's pending tables when the VM stops (the Pi's GIC is v2).
+RUN_IOCTL = {
+    "TCGETS2": 0x802C542A, "TCSETS2": 0x402C542B, "TCSETSW2": 0x402C542C,
+    "TCSETSF2": 0x402C542D, "KVM_SET_DEVICE_ATTR": 0x4018AEE1,
+    "KVM_RUN": 0xAE80, "KVM_GET_ONE_REG": 0x4010AEAB, "KVM_SET_ONE_REG": 0x4010AEAC,
+    "KVM_IRQ_LINE": 0x4008AE61, "KVM_IOEVENTFD": 0x4040AE79, "KVM_GET_MP_STATE": 0x8004AE98,
+    "KVM_SET_MP_STATE": 0x4004AE99, "KVM_GET_VCPU_EVENTS": 0x8040AE9F,
+    "KVM_SET_VCPU_EVENTS": 0x4040AEA0, "TCGETS": 0x5401, "TCSETS": 0x5402}
+# PROT_NONE, PROT_READ|PROT_WRITE: nothing executable. (mprotect can still make read-only
+# data writable again, RELRO included: residue.)
+RUN_PROT = (0, 3)
+# MAP_PRIVATE|MAP_ANONYMOUS, alone or with MAP_STACK or MAP_NORESERVE: no file, nothing shared
+RUN_MAP = (0x22, 0x20022, 0x4022)
+# A thread, as glibc makes one: CLONE_VM|FS|FILES|SIGHAND|THREAD|SYSVSEM|SETTLS|
+# PARENT_SETTID|CHILD_CLEARTID.
+RUN_CLONE = 0x3D0F00
+RUN_MADVISE = (4, 8)  # MADV_DONTNEED, MADV_FREE
+RUN_FCNTL = (3, 4, 36, 37)  # F_GETFL, F_SETFL, F_OFD_GETLK, F_OFD_SETLK
+# openat: nothing for writing, created, truncated or anonymous (O_ACCMODE, O_CREAT, O_TRUNC,
+# __O_TMPFILE). Which paths is Landlock's question.
+RUN_OPEN_MASK = 0x3 | 0x40 | 0x200 | 0x400000
+BPF_AND_K = 0x54
+AT_EMPTY_PATH = 0x1000  # newfstatat(fd, "", ..., AT_EMPTY_PATH): glibc 2.34-2.38's fstat
+SHIM_ENV = "WASMBOX_QEMU_BPF"  # the program, in hex, for wbshim.so
 ARCHES = {
     "aarch64": (0xC00000B7, {
         "socket": 198, "connect": 203, "ptrace": 117, "process_vm_readv": 270,
@@ -262,6 +314,74 @@ def strict_program(pid):
     return _assemble(prog, rets)
 
 
+def run_program(pid):
+    """QEMU's BPF program once the guest runs (the allowlist above), for the process whose
+    pid is given. Every return is inline: no jump is longer than a rule."""
+    if platform.machine() != "aarch64":
+        raise Unsupported("no allowlist for QEMU on %s" % platform.machine())
+    if not 0 < pid < X32_BIT:
+        raise ValueError("pid")
+    nr = RUN_NR
+    KILL, ALLOW = RET_KILL_PROCESS, RET_ALLOW
+
+    def ret(v):
+        return [_bpf(BPF_RET_K, 0, 0, v)]
+
+    def among(i, values):
+        """Argument i (64 bits) is one of values, else the process is killed; falls through
+        when it is."""
+        values = list(values)
+        out = [_bpf(BPF_LD_W_ABS, 0, 0, 20 + 8 * i), _bpf(BPF_JEQ_K, 1, 0, 0)] + ret(KILL)
+        out.append(_bpf(BPF_LD_W_ABS, 0, 0, 16 + 8 * i))
+        for j, v in enumerate(values[:-1]):
+            out.append(_bpf(BPF_JEQ_K, len(values) - j, 0, v))  # past the last test's kill
+        return out + [_bpf(BPF_JEQ_K, 1, 0, values[-1])] + ret(KILL)
+
+    def only(name, body):  # body runs for that call and always returns
+        return [_bpf(BPF_JEQ_K, 0, len(body), nr[name])] + body
+
+    prog = [_bpf(BPF_LD_W_ABS, 0, 0, 4), _bpf(BPF_JEQ_K, 1, 0, STRICT_AUDIT)] + ret(KILL)
+    prog.append(_bpf(BPF_LD_W_ABS, 0, 0, 0))
+    # ioctl first: most of QEMU's calls. The request is an unsigned int to the kernel.
+    reqs = sorted(RUN_IOCTL.values())
+    body = [_bpf(BPF_LD_W_ABS, 0, 0, 24)]
+    for j, v in enumerate(reqs):
+        body.append(_bpf(BPF_JEQ_K, len(reqs) - j, 0, v))
+    prog += only("ioctl", body + ret(KILL) + ret(ALLOW))
+    for c in RUN_ALLOW + RUN_REASONED:
+        prog += only(c, ret(ALLOW))
+    prog += only("mmap", among(2, RUN_PROT) + among(3, RUN_MAP) + ret(ALLOW))
+    prog += only("mprotect", among(2, RUN_PROT) + ret(ALLOW))
+    prog += only("madvise", among(2, RUN_MADVISE) + ret(ALLOW))
+    prog += only("fcntl", among(1, RUN_FCNTL) + ret(ALLOW))
+    prog += only("clone", among(0, [RUN_CLONE]) + ret(ALLOW))
+    prog += only("newfstatat", among(3, [AT_EMPTY_PATH]) + ret(ALLOW))
+    prog += only("clone3", ret(RET_ERRNO | errno.ENOSYS))  # glibc falls back to clone
+    prog += only("tgkill", among(0, [pid]) + ret(ALLOW))
+    prog += only("openat", [_bpf(BPF_LD_W_ABS, 0, 0, 32), _bpf(BPF_AND_K, 0, 0, RUN_OPEN_MASK),
+                            _bpf(BPF_JEQ_K, 1, 0, 0)] + ret(KILL) + ret(ALLOW))
+    # QEMU unlinks its QMP socket when it closes; Landlock refuses it. Refused here the same.
+    prog += only("unlinkat", ret(RET_ERRNO | errno.EACCES))
+    return b"".join(prog + ret(KILL))
+
+
+def filters(pid):
+    """How many seccomp filters the process has (Linux 5.9+), or None."""
+    try:
+        with open("/proc/%d/status" % pid) as f:
+            for line in f:
+                if line.startswith("Seccomp_filters:"):
+                    return int(line.split()[1])
+    except (OSError, ValueError):
+        pass
+    return None
+
+
+# With the allowlist on, QEMU has three filters more than the process that started it:
+# wbjail's denylist, QEMU's own (-sandbox), and the allowlist.
+RUN_FILTERS = 3
+
+
 class Jail:
     """QEMU's confinement for one run: reads (directories or files), the run's directory, and
     devices. setup() goes in the child before exec; close() in the parent after the spawn.
@@ -270,10 +390,23 @@ class Jail:
     then allows only what `extra` lists, (path, access) pairs (wamrc's jail, wbaot)."""
 
     def __init__(self, files_ro=(), run_dir=None, devices=("/dev/kvm",), seccomp=True,
-                 system=True, extra=(), strict=False):
+                 system=True, extra=(), strict=False, shim=None):
         """seccomp=False: Landlock alone, for tests of that layer (never in the product).
         strict: wamrc's allowlist (strict_program) instead of QEMU's filter, built in the
-        child, which alone knows its pid."""
+        child, which alone knows its pid.
+        shim: the path of wbshim.so; QEMU then gets its allowlist (run_program) at its first
+        KVM_RUN, through LD_PRELOAD and the environment (ADR 0010)."""
+        self.shim = None
+        if shim is not None:
+            run_program(1)  # the arch is supported: fail here, not in the child
+            self.shim = os.path.realpath(shim)
+            # ld.so splits LD_PRELOAD at spaces and colons, and only warns about what it
+            # can't load: QEMU would run without the library.
+            if any(c in self.shim for c in " \t\n:"):
+                raise Unsupported("QEMU's allowlist: no space or colon in the library's path "
+                                  "(%s)" % shim)
+            if not os.path.isfile(self.shim):
+                raise Unsupported("QEMU's allowlist needs %s (unikernel/build.sh)" % shim)
         self.rules = Ruleset()
         self.system = system
         self.strict = strict and seccomp
@@ -298,6 +431,8 @@ class Jail:
                 self.rules.allow(run_dir, RUN_DIR)
             for path, access in extra:
                 self.rules.allow(path, access)
+            if self.shim:
+                self.rules.allow(self.shim, READ_EXEC)
         except BaseException:
             self.rules.close()
             raise
@@ -314,6 +449,12 @@ class Jail:
                 self.rules.allow("/proc/self", READ)
         except OSError:
             os._exit(126)
+        if self.shim:
+            try:  # exec takes the process's environment: Popen was given none of its own
+                os.environ["LD_PRELOAD"] = self.shim
+                os.environ[SHIM_ENV] = run_program(os.getpid()).hex()
+            except BaseException:
+                os._exit(126)
         if self.prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) != 0:
             os._exit(126)
         if self.restrict(SYS_RESTRICT_SELF, ctypes.c_int(self.fd), ctypes.c_uint32(0)) != 0:

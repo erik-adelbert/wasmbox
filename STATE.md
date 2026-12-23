@@ -34,17 +34,14 @@ TCG, `-cpu cortex-a72`:
 - the elfloader baseline prints `hello`, then crashes on exit.
 
 **M3.5 (a smaller host surface) started 2026-12-23** on Erika's word, before M3's sign-off
-(the report, #189, still awaits his review). Plan: `design/milestones/README.md`. #212: ADR
-0010 proposed (a preloaded library installs QEMU's allowlist at the first `KVM_RUN`; a spike
-works under emulation), waiting for Erika. The rare-path corpus is in `bench/m3_surface.py`
-and ran on the Pi 2026-12-23
-(`bench/results/m3-surface-20261223T044356Z-7ba82a932d61.json`): six calls beyond the common
-workloads' with the guest running (`pwritev`, `clone`, `rseq`, `set_robust_list`,
-`clock_nanosleep`, `madvise`), 33 in all, no new `ioctl` request. A second run the same day, with
-arguments (`bench/results/m3-surface-20261223T052107Z-7ba82a932d61.json`): 34 calls in the
-union, 11 `ioctl` requests, no executable or file mapping once the guest runs; the list is
-drafted in ADR 0010. #213: ADR 0011 proposed (stock `virt` can't be trimmed:
-one region; Firecracker spike proposed), waiting for Erika.
+(the report, #189, still awaits his review). Plan: `design/milestones/README.md`. ADR 0010
+and ADR 0011 accepted by Erika the same day. **#212:** the list is drawn from three traces
+on the Pi (`bench/README.md`, "Attack surface": 34 calls with the guest running, 11 `ioctl`
+requests, nothing executable mapped) plus 13 calls added by reasoning. First stage in the
+tree: `wbshim.c` (built to `out/shim/wbshim.so`), `wbjail.run_program`, `--qemu-filter on|off`
+on `run` and `pool`, off by default; nothing of it has run under KVM. Next: its tests and
+CI steps (a `harness` PR), the Pi's suites with it on, then on by default, then the cost.
+**#213:** `highmem=off` and the residue list to do; then the Firecracker spike on the Pi.
 
 - `main` is pushed and Erika's signing key is the trusted signer. The repo is **public**, with the
   `main` ruleset (Terraform), fork-PR approval required, and a fine-grained, repo-scoped token in

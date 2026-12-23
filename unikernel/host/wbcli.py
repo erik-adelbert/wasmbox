@@ -470,10 +470,12 @@ class Console:
         return bytes(self.tail[-2048:]).decode("utf-8", "replace")
 
 
-def watch(proc, console, deadline, cpu_limit=None):
+def watch(proc, console, deadline, cpu_limit=None, qfilter=False):
     """Stream the console until QEMU exits, the deadline passes, or (host QEMU, Linux) its CPU
-    time passes cpu_limit ms. Returns None, "timeout" or "cpu-limit"."""
+    time passes cpu_limit ms. Returns None, "timeout" or "cpu-limit"; with qfilter,
+    "unfiltered" if the guest is seen running and QEMU's allowlist isn't on."""
     fd = proc.stdout.fileno()
+    checked = not qfilter
     while True:
         left = deadline - time.monotonic()
         if left <= 0:
@@ -489,6 +491,10 @@ def watch(proc, console, deadline, cpu_limit=None):
                 reap(proc, True)
                 return None
             console.feed(chunk)
+            if not checked and console.booted:  # the guest printed: KVM_RUN has happened
+                checked = True
+                if filter_missing(proc.pid):
+                    return "unfiltered"
         else:
             reap(proc, False)
             if proc.returncode is not None:
@@ -558,15 +564,47 @@ def spawn(cmd, cpu_ms_limit, container, jail=None):
     return proc, backstop_s
 
 
-def make_jail(files_ro, run_dir):
-    """QEMU's confinement where it runs on a Linux host (threat model G2, #135), else None."""
+def make_jail(files_ro, run_dir, qfilter=False):
+    """QEMU's confinement where it runs on a Linux host (threat model G2, #135), else None.
+    qfilter: with its allowlist from the first KVM_RUN (ADR 0010)."""
     if not sys.platform.startswith("linux"):
         return None
     import wbjail  # ctypes: only where it applies
     try:
-        return wbjail.Jail(files_ro, run_dir)
+        return wbjail.Jail(files_ro, run_dir, shim=shim_path() if qfilter else None)
     except wbjail.Unsupported as e:
         raise RuntimeError(str(e))
+
+
+def shim_path():
+    return os.path.join(work_dir(), "out", "shim", "wbshim.so")
+
+
+def qemu_filter(asked, accel, container):
+    """Whether QEMU gets its allowlist (ADR 0010): True or False. It applies to host QEMU
+    under KVM on arm64 Linux. Asked for by flag where it can't apply, it is an error; asked
+    for by the environment, it is on where it applies."""
+    want = asked or os.environ.get("WASMBOX_QEMU_FILTER") or "off"
+    if want not in ("on", "off"):
+        raise RuntimeError("WASMBOX_QEMU_FILTER: on or off")
+    applies = accel == "kvm" and not container and sys.platform.startswith("linux") and \
+        os.uname().machine == "aarch64"
+    if want == "on" and not applies and asked:
+        raise RuntimeError("--qemu-filter on needs host QEMU under KVM on arm64 Linux")
+    return want == "on" and applies
+
+
+def filter_missing(pid):
+    """True if QEMU, its guest running, is not under its allowlist."""
+    import wbjail
+    n = wbjail.filters(pid)
+    # above this process's own: a filter it runs under (a container's, systemd's) is
+    # inherited by QEMU and proves nothing
+    return n is None or n < (wbjail.filters(os.getpid()) or 0) + wbjail.RUN_FILTERS
+
+
+UNFILTERED = "the guest ran without QEMU's system-call allowlist (ADR 0010)"
+FILTER_KILL = "QEMU made a system call outside its allowlist and was killed (ADR 0010)"
 
 
 def finish(opts, result, out_path, out_size, proc, container, stopped, console, backstop_s):
@@ -601,8 +639,14 @@ def finish(opts, result, out_path, out_size, proc, container, stopped, console, 
         (not container and (rc == -signal.SIGXCPU or (
             rc == -signal.SIGKILL and backstop_s is not None and
             result.get("qemu_cpu_ms", 0) >= backstop_s * 1000))))
-    if out.status:  # the module finished: a limit that fired during shutdown doesn't count
+    if rc == -signal.SIGSYS:  # recorded whatever the status: the list missed a call
+        result["qemu_filter_kill"] = True
+    if stopped == "unfiltered":
+        result.update(status="host-error", error=UNFILTERED)
+    elif out.status:  # the module finished: a limit that fired during shutdown doesn't count
         result.update(status=out.status[0], code=out.status[1])
+    elif rc == -signal.SIGSYS:
+        result.update(status="host-error", error=FILTER_KILL, console_tail=console.text())
     elif stopped == "timeout":
         result.update(status="timeout", error="no result within %ss" % opts.timeout)
     elif stopped == "cpu-limit" or rlimit_hit:
@@ -669,6 +713,8 @@ def run_pooled(opts, module, argv):
         return None, "the kernel: %s" % e, None
     if opts.thp is not None:  # ADR 0008: only an explicit --thp must match the pool's
         match["thp"] = opts.thp
+    if opts.qemu_filter is not None:  # the same for --qemu-filter (ADR 0010)
+        match["qemu_filter"] = opts.qemu_filter
     mark("pool_needs")
     try:
         client = wbpool.PoolClient(opts.pool)
@@ -683,6 +729,8 @@ def run_pooled(opts, module, argv):
                 match = {"accel": opts.accel, "kernel_sha256": wbpool.file_sha256(opts.kernel)}
                 if opts.thp is not None:
                     match["thp"] = opts.thp
+                if opts.qemu_filter is not None:
+                    match["qemu_filter"] = opts.qemu_filter
                 got, why = client.take(needs, match)
                 kernel_match = "sha256"
         except (OSError, ValueError) as e:
@@ -692,6 +740,10 @@ def run_pooled(opts, module, argv):
         mark("pool_taken")
         desc, in_fd, out_fd = got
         fds = [in_fd, out_fd]
+        # A pool older than the flag ignores it in the match: an explicit request it didn't
+        # honour isn't run on its slot.
+        if opts.qemu_filter is not None and desc.get("qemu_filter", "off") != opts.qemu_filter:
+            return None, "the pool runs QEMU's allowlist %s" % desc.get("qemu_filter", "off"), None
         lim = desc["limits"]
         in_path, out_path = "/proc/self/fd/%d" % in_fd, "/proc/self/fd/%d" % out_fd
         # The slot's own tag: the guest prints under it from boot, before it reads the header,
@@ -710,7 +762,7 @@ def run_pooled(opts, module, argv):
         mark("pool_input")
         result = {"status": "host-error", "code": None, "stdout_bytes": 0, "stderr_bytes": 0,
                   "truncated": False, "error": None, "accel": desc["accel"], "path": "pooled",
-                  "thp": desc.get("thp", "host"),
+                  "thp": desc.get("thp", "host"), "qemu_filter": desc.get("qemu_filter", "off"),
                   "slot": desc["slot"], "slot_age_ms": desc["age_ms"], "memory": opts.memory,
                   "guest_ram_mib": lim["guest_ram_mib"], "tree_bytes": len(opts.tree or b""),
                   "kernel": desc["kernel"], "kernel_sha256": desc["kernel_sha256"],
@@ -742,6 +794,8 @@ def run_pooled(opts, module, argv):
         result, stdout, stderr = finish(opts, result, out_path, lim["out_size"],
                                         _Gone(done["returncode"]), None, stopped, console, None)
         mark("pool_finished")
+        if done.get("error") == wbpool.UNFILTERED:  # whatever the module had time to say
+            result.update(status="host-error", code=None, error="the pool: %s" % UNFILTERED)
         # The pool stopped the run, or failed it: never the module's fault.
         if (done["stopped"] == "pool" or done.get("error")) and \
                 result["status"] in ("crash", "host-error"):
@@ -782,6 +836,8 @@ def run(opts, module, argv):
         cmd, container = qemu_command(opts.accel, opts.kernel, rootfs, tmp, opts.timeout, tag,
                                       ram, opts.memory, opts.fuel, opts.cpu_ms,
                                       opts.max_output, opts.tree_cap)
+        qfilter = qemu_filter(opts.qemu_filter, opts.accel, container)
+        result["qemu_filter"] = "on" if qfilter else "off"
         # ADR 0008: off by default where it applies (host QEMU on Linux), else the host's. Set
         # in this process before the spawn: QEMU inherits it (the jail's preexec_fn, on Linux,
         # costs Python's vfork fast path anyway). An explicit --thp off that can't apply is an
@@ -802,7 +858,7 @@ def run(opts, module, argv):
         console = Console(opts.console, tag)
         start = time.monotonic()
         mark("cold_spawn", start)  # the spawn begins
-        jail = None if container else make_jail([opts.kernel, rootfs], tmp)
+        jail = None if container else make_jail([opts.kernel, rootfs], tmp, qfilter)
         result["confined"] = jail is not None
         try:
             proc, backstop_s = spawn(cmd, opts.cpu_ms, container, jail)
@@ -812,7 +868,7 @@ def run(opts, module, argv):
         mark("cold_spawned")
         try:
             stopped = watch(proc, console, start + opts.timeout,
-                            opts.cpu_ms if not container else None)
+                            opts.cpu_ms if not container else None, qfilter)
         finally:
             stop(proc, container)
             console.close()
@@ -879,6 +935,12 @@ def pool_main(opts):
             if opts.thp == "off":
                 die(str(e))
             thp = "host"
+    try:
+        qfilter = qemu_filter(opts.qemu_filter, accel, None)
+        if qfilter and not os.path.isfile(shim_path()):
+            raise RuntimeError("QEMU's allowlist needs %s (unikernel/build.sh)" % shim_path())
+    except RuntimeError as e:
+        die(str(e))
     root = os.path.abspath(opts.dir)
     rootfs = os.path.join(root, "rootfs.cpio")
     cap = opts.max_output + (tree_room_n(opts.dir_out_max, GRANTS_MAX) if opts.dir_out_max else 0)
@@ -910,7 +972,8 @@ def pool_main(opts):
     pool = wbpool.Pool(root, opts.size, make_cmd, lambda path: wbio.make_output(path, cap),
                        limits, kernel, accel, opts.max_age, cgroup=cgroup,
                        memory_overhead=opts.memory_overhead, thp=thp,
-                       confine=lambda d: make_jail([kernel, rootfs], d))
+                       confine=lambda d: make_jail([kernel, rootfs], d, qfilter),
+                       qemu_filter=qfilter)
     try:
         pool.open()  # creates root (0700), kills an earlier pool's QEMUs, clears its slots
     except (OSError, RuntimeError) as e:
@@ -988,6 +1051,10 @@ def main(start=None, test=False):
                    help="QEMU's transparent huge pages: off (the default where QEMU runs on a "
                    "Linux host, ADR 0008) or the host's setting; with --pool, a slot must "
                    "match only when this is given")
+    r.add_argument("--qemu-filter", choices=["on", "off"],
+                   help="QEMU's system-call allowlist from its first KVM_RUN (ADR 0010): KVM "
+                   "on an arm64 Linux host only. Default: $WASMBOX_QEMU_FILTER where it "
+                   "applies, else off; with --pool, a slot must match only when this is given")
     r.add_argument("--kernel")
     r.add_argument("--rootfs")
     r.add_argument("--pool", help="a pool's socket: run in one of its paused QEMUs if one "
@@ -1011,6 +1078,9 @@ def main(start=None, test=False):
     p.add_argument("--thp", choices=wbpool.THP_MODES,
                    help="the slots' transparent huge pages: off (the default, ADR 0008) or "
                    "the host's setting")
+    p.add_argument("--qemu-filter", choices=["on", "off"],
+                   help="the slots' QEMUs under the system-call allowlist (ADR 0010; default "
+                   "$WASMBOX_QEMU_FILTER where it applies, else off)")
     p.add_argument("--aot", action="store_true",
                    help="slots on the aot kernel, for wasmbox run --aot only (ADR 0009 "
                    "decision 2)")

@@ -149,5 +149,15 @@ mkdir -p "$W/out/hello/dev" "$W/out/hello/tmp"
 "$WASI_SDK/bin/clang" --target=wasm32-wasip1 -O2 -o "$W/out/hello.wasm" /u/examples/hello.c
 cp "$W/out/hello.wasm" "$W/out/hello/"
 (cd "$W/out/hello" && find . -mindepth 1 | sort | cpio -o -H newc --quiet) > "$W/out/hello.cpio"
+# QEMU's allowlist library (ADR 0010, #212), for the host's QEMU: it uses nothing of libc
+# newer than glibc 2.34, checked here so a host older than the build image can load it.
+mkdir -p "$W/out/shim"
+gcc -O2 -Wall -Wextra -Werror -shared -fPIC -Wl,-z,relro,-z,now \
+  -o "$W/out/shim/wbshim.so" /u/host/wbshim.c
+newest="$(objdump -T "$W/out/shim/wbshim.so" | grep -o 'GLIBC_[0-9.]*' | sort -uV | tail -n 1)"
+[[ "$(printf '%s\n' "$newest" GLIBC_2.34 | sort -V | tail -n 1)" == GLIBC_2.34 ]] ||
+  { echo "wbshim.so needs $newest" >&2; exit 1; }
+(cd "$W/out/shim" && sha256sum wbshim.so > SHA256SUMS)
 dpkg-query -W -f='${Package} ${Version}\n' binutils gcc-14 qemu-system-arm > "$W/out/versions.txt"
 echo "hello: $W/out/hello.wasm"
+echo "shim: $W/out/shim/wbshim.so ($newest)"
