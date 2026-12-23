@@ -143,7 +143,7 @@ def run_once(scratch, wasm, mode, flags, env):
                        capture_output=True, timeout=600, env=env)
     try:
         with open(j) as f:
-            r = json.load(f)
+            r = m1.note_filter(json.load(f))
     except (OSError, ValueError):
         m1.die("no result: %s" % m1.public(p.stderr.decode(errors="replace")[-400:]))
     if r.get("mode") != mode:
@@ -250,6 +250,8 @@ def main():
         "accel": sorted({x["accel"] for v in samples.values() for x in v}),
         "machine": m1.machine(),
         "kernel": platform.release(),
+        # wasmbox run's QEMUs: under the allowlist (ADR 0010) or not; a bench's own aren't
+        "qemu_filter_cli": m1.cli_filter(),
         "toolchain": {
             "qemu": ((m1.sh(["qemu-system-aarch64", "--version"]) or "") + "\n").splitlines()[0],
             "unikernel": m1.read(os.path.join(work, "out", "versions.txt")),

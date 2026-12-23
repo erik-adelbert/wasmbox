@@ -81,7 +81,7 @@ def once(kernel, mod, rounds, fuel, thp="host", disk=None):
     if fuel:
         cmd += ["--fuel", str(fuel)]
     p = subprocess.run(cmd + [mod, str(rounds)], capture_output=True)
-    res = json.loads(p.stderr[p.stderr.index(b"{"):])
+    res = m1.note_filter(json.loads(p.stderr[p.stderr.index(b"{"):]))
     if res.get("status") != "exit" or res.get("code") != 0 or b"checksum" not in p.stdout or \
             res.get("thp") != thp:
         m1.die("%s rounds=%d fuel=%s: %s" % (kernel, rounds, fuel, m1.public(json.dumps(res))))
@@ -200,6 +200,8 @@ def main():
         "kvm": os.access("/dev/kvm", os.R_OK | os.W_OK),
         "machine": m1.machine(),
         "kernel": platform.release(),
+        # wasmbox run's QEMUs: under the allowlist (ADR 0010) or not; a bench's own aren't
+        "qemu_filter_cli": m1.cli_filter(),
         "toolchain": {
             "qemu": ((m1.sh(["qemu-system-aarch64", "--version"]) or "") + "\n").splitlines()[0],
             "unikernel": m1.read(os.path.join(out, "versions.txt")),

@@ -273,6 +273,22 @@ def read(path):
         return None
 
 
+CLI_FILTER = set()  # the qemu_filter of every `wasmbox run` result a bench read
+
+
+def note_filter(res):
+    """Record whether this run's QEMU was under its system-call allowlist (ADR 0010): the
+    CLI's runs are, by default, under KVM on arm64 Linux; QEMU started by a bench itself is
+    not. Returns res."""
+    CLI_FILTER.add(res.get("qemu_filter", "not reported"))
+    return res
+
+
+def cli_filter():
+    """For a result file's header: what the CLI's runs reported, e.g. ["on"]."""
+    return sorted(CLI_FILTER)
+
+
 def machine():
     cpu = None
     for line in (read("/proc/cpuinfo") or "").splitlines():

@@ -598,7 +598,7 @@ def check(name, s, w, res, tmp):
         j = os.path.join(tmp, "wasmbox.json")
         try:
             with open(j) as f:
-                out = json.load(f)
+                out = m1.note_filter(json.load(f))
         except (OSError, ValueError) as e:
             return "no JSON: %s" % e
         os.remove(j)
@@ -772,6 +772,8 @@ def main():
         "kvm": ACCEL == "kvm",
         "machine": m1.machine(),
         "kernel": os.uname().release,
+        # wasmbox run's QEMUs: under the allowlist (ADR 0010) or not
+        "qemu_filter_cli": m1.cli_filter(),
         "gic": gic(),
         "cpufreq": {"before": cpu_before, "after": cpu_after},
         "artifact": artifact,

@@ -510,7 +510,7 @@ def cli_bench(accel, runs, warmup, rng, tmp, thp="host"):
         if not os.path.exists(j):
             m1.die("cli run wrote no JSON (exit %s): %s" % (p.returncode, stderr[-800:]))
         with open(j) as f:
-            res = json.load(f)
+            res = m1.note_filter(json.load(f))
         if res.get("status") != "exit" or res.get("code") != 0 or res.get("thp") != thp or \
                 stdout != b"hello from wasm\n":
             m1.die("cli run failed: %s %s" % (res, stderr[-500:]))
@@ -756,6 +756,8 @@ def main():
         "kvm": kvm,
         "machine": m1.machine(),
         "kernel": platform.release(),
+        # wasmbox run's QEMUs: under the allowlist (ADR 0010) or not; a bench's own aren't
+        "qemu_filter_cli": m1.cli_filter(),
         "toolchain": {
             "qemu": ((m1.sh(["qemu-system-aarch64", "--version"]) or "") + "\n").splitlines()[0],
             "unikernel": m1.read(os.path.join(out, "versions.txt")),
