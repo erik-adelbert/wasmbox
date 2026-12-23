@@ -1,0 +1,797 @@
+{
+  "benchmark": "aot",
+  "date": "2026-12-23T20:56:35+00:00",
+  "commit": "365101d5c7e33ecc920c5350b49df866d4895c51",
+  "kvm": true,
+  "accel": [
+    "kvm"
+  ],
+  "machine": {
+    "model": "Raspberry Pi 4 Model B Rev 1.5",
+    "cpu": "0xd08",
+    "lscpu_model": "Cortex-A72",
+    "cpus": 4,
+    "ram": "7989308 kB",
+    "arch": "aarch64"
+  },
+  "kernel": "6.8.0-1068-raspi",
+  "qemu_filter_cli": [
+    "on"
+  ],
+  "toolchain": {
+    "qemu": "QEMU emulator version 8.2.2 (Debian 1:8.2.2+ds-0ubuntu1.20)",
+    "unikernel": "binutils 2.44-3\ngcc-14 14.2.0-19\nqemu-system-arm 1:10.0.13+ds-0+deb13u1",
+    "wamrc_build": "wamr: 0fa421193212b3fb45c7f59ec53662cc2851fcc7 (unpatched: the loader patch touches only the guest's runtime)\nwamrc: wamrc 2.4.6\nllvm-19-dev: 1:19.1.1-1ubuntu1~24.04.2\nlinks: libLLVM.so.19.1 libstdc++.so.6 libm.so.6 libgcc_s.so.1 libc.so.6 libffi.so.8 libedit.so.2 libz.so.1 libzstd.so.1 libxml2.so.2 libtinfo.so.6 libbsd.so.0 libicuuc.so.74 liblzma.so.5 libmd.so.0 libicudata.so.74 \nc++: c++ (Ubuntu 13.3.0-6ubuntu2~24.04.2) 13.3.0\ncmake: cmake version 3.31.6\nlibc: ldd (Ubuntu GLIBC 2.39-0ubuntu8.13) 2.39\nsha256: ae49fb1ef4d45de2183e922b8d6ce85e7542b50e726676bbc33ba61d249166f2",
+    "libllvm19": "1:19.1.1-1ubuntu1~24.04.2",
+    "aot_kernel_sha256": "839f8d5ff3eef63dcb8019513dbb5bbe5130d554bfad3d32affe8cadab84a933",
+    "modules": "qjs-wasi.wasm https://github.com/quickjs-ng/quickjs/releases/download/v0.18.0/qjs-wasi.wasm 2c218412cb8b17e46ee91bea7556ec38f5b9b6bd6312fddd3ceeed14aa71eaaa\npython-3.15.3-wasi_sdk-33.zip https://github.com/brettcannon/cpython-wasi-build/releases/download/v3.15.3/python-3.15.3-wasi_sdk-33.zip 5c16423350e8ea3fc91d197ba17a3bff79e3ff17e4378c8e47f8f69be277ae09",
+    "python": "3.12.3"
+  },
+  "cpufreq_before": {
+    "governor": "ondemand",
+    "cur_khz": "1500000",
+    "max_khz": "1800000"
+  },
+  "cpufreq_after": {
+    "governor": "ondemand",
+    "cur_khz": "1800000",
+    "max_khz": "1800000"
+  },
+  "rusage_floor_kib": 896,
+  "params": {
+    "runs": 5,
+    "compiles": 1,
+    "hash_runs": 20,
+    "cpython": false,
+    "js_n": 2000000,
+    "py_n": null
+  },
+  "method": {
+    "compile": "wamrc --target=aarch64v8 --cpu=cortex-a72 --bounds-checks=1 --stack-bounds-checks=1 --disable-simd, from a fresh empty working directory, under bench/rusage: wall time from spawn to exit, CPU (user+system, from this process's RUSAGE_CHILDREN), peak RSS (ru_maxrss: at least rusage_floor_kib, the helper's own). Not contained as ADR 0009 decision 6 would run it. deterministic: null when compiled once.",
+    "run": "wasmbox run --json seconds (QEMU start to exit) and qemu_cpu_ms, --thp off. Interpreted: the product kernel, the module given as wasm (CPython with its standard library as a read-only --dir grant at /lib). AOT: the aot kernel, the .aot from the compile step on an input disk built before the run (the same argv, environment and grant), given with --input-disk. All modes get the guest RAM the CLI sizes for the interpreted run (--guest-ram). A warm-up runs each start workload once in each mode, unrecorded. work = median(work) - median(start).",
+    "modules": "cpu_work and QuickJS; CPython only with --cpython (params.cpython).",
+    "bounds": "aot_nobounds: the module compiled once more, with --target=aarch64v8 --cpu=cortex-a72 --bounds-checks=0 --stack-bounds-checks=1 --disable-simd, run as a third mode in the same rotation, guest RAM and input disks as aot. bounds_cost_s = aot work_s - aot_nobounds work_s (and start_s the same). Measurement only.",
+    "hash": "The CLI's own functions, in this process, time.perf_counter around each call, params.hash_runs timed calls after one untimed (page cache warm: what a run after the first pays). match: wbblessed.match(module), a stat then, on a size match only, wbaot.read_module and sha256. no_size_check: wbaot.read_module and sha256 of the same module, what match would cost without its size check. read_aot: wbblessed.read_aot of each blessed .aot (out/blessed), read and sha256. Medians in ms, and MB/s (10^6 bytes) for the read-and-hash ones. QuickJS and CPython are blessed, so match reads and hashes them too: their match_ms equals no_size_check_ms by construction. What the size check saves is the hash of any module that isn't blessed: cpu_work's match_ms (a stat) against its no_size_check_ms, and, for a large module, cpython's no_size_check_ms.",
+    "check": "QuickJS and CPython: the last output line is exactly the one this script computes for the same arithmetic. cpu_work: its checksum line. Every workload: every run, in every mode, prints the same last line."
+  },
+  "workloads": {
+    "cpu_work": {
+      "argv": [
+        "cpu_work.wasm",
+        "0 | 2000"
+      ],
+      "memory": "64M"
+    },
+    "quickjs": {
+      "argv": [
+        "qjs-wasi.wasm",
+        "-e",
+        "SCRIPT"
+      ],
+      "start": "console.log('r',0)",
+      "work": "let s=0;for(let i=0;i<2000000;i++)s=(s+i*i)%1000003;console.log('r',s)",
+      "memory": "64M"
+    }
+  },
+  "compile": {
+    "cpu_work": {
+      "wasm_bytes": 170157,
+      "wasm_sha256": "2688679dfec1cb219a96d7390e66eb20351009cdc353920a92be54092943755c",
+      "aot_bytes": 66964,
+      "aot_sha256": [
+        "a67c50ccd7e83e2c3e817a0cf628cf4ff7224ef4a0b6bf7fd43b0e451db07640"
+      ],
+      "deterministic": null,
+      "samples": [
+        {
+          "wall_s": 4.247,
+          "cpu_s": 4.231,
+          "peak_rss_kib": 86244
+        }
+      ],
+      "wall_s_median": 4.247,
+      "cpu_s_median": 4.231,
+      "peak_rss_kib_max": 86244,
+      "nobounds": {
+        "wall_s": 3.439,
+        "cpu_s": 3.427,
+        "peak_rss_kib": 83184,
+        "aot_bytes": 57572,
+        "aot_sha256": "0e03bd3c8d2d66501ffed1b3c8f5fa50b3244d748a71759b9789bf76c3935001"
+      }
+    },
+    "quickjs": {
+      "wasm_bytes": 1571399,
+      "wasm_sha256": "2c218412cb8b17e46ee91bea7556ec38f5b9b6bd6312fddd3ceeed14aa71eaaa",
+      "aot_bytes": 2766032,
+      "aot_sha256": [
+        "9978cb9511806667b7f999f5575b446f014bf98bd10cccd65b7af9b1c9d6d657"
+      ],
+      "deterministic": null,
+      "samples": [
+        {
+          "wall_s": 194.424,
+          "cpu_s": 193.781,
+          "peak_rss_kib": 720152
+        }
+      ],
+      "wall_s_median": 194.424,
+      "cpu_s_median": 193.781,
+      "peak_rss_kib_max": 720152,
+      "nobounds": {
+        "wall_s": 111.419,
+        "cpu_s": 111.05,
+        "peak_rss_kib": 535220,
+        "aot_bytes": 2042452,
+        "aot_sha256": "2d116801ccb231f859c238374d33d8c942d331f067565d5aa3d57dce272044f9"
+      }
+    }
+  },
+  "runs": {
+    "cpu_work_interp": {
+      "guest_ram_mib": 161,
+      "start_s_median": 0.282,
+      "work_total_s_median": 4.452,
+      "work_s": 4.17,
+      "samples": {
+        "start": [
+          {
+            "seconds": 0.293,
+            "qemu_cpu_ms": 257,
+            "qemu_peak_rss_kib": 47640,
+            "guest_ram_mib": 161,
+            "accel": "kvm",
+            "last_line": "cpu_work: 0 rounds, checksum 00000000"
+          },
+          {
+            "seconds": 0.282,
+            "qemu_cpu_ms": 258,
+            "qemu_peak_rss_kib": 47152,
+            "guest_ram_mib": 161,
+            "accel": "kvm",
+            "last_line": "cpu_work: 0 rounds, checksum 00000000"
+          },
+          {
+            "seconds": 0.286,
+            "qemu_cpu_ms": 256,
+            "qemu_peak_rss_kib": 47420,
+            "guest_ram_mib": 161,
+            "accel": "kvm",
+            "last_line": "cpu_work: 0 rounds, checksum 00000000"
+          },
+          {
+            "seconds": 0.277,
+            "qemu_cpu_ms": 254,
+            "qemu_peak_rss_kib": 47324,
+            "guest_ram_mib": 161,
+            "accel": "kvm",
+            "last_line": "cpu_work: 0 rounds, checksum 00000000"
+          },
+          {
+            "seconds": 0.282,
+            "qemu_cpu_ms": 256,
+            "qemu_peak_rss_kib": 47520,
+            "guest_ram_mib": 161,
+            "accel": "kvm",
+            "last_line": "cpu_work: 0 rounds, checksum 00000000"
+          }
+        ],
+        "work": [
+          {
+            "seconds": 4.466,
+            "qemu_cpu_ms": 4437,
+            "qemu_peak_rss_kib": 47680,
+            "guest_ram_mib": 161,
+            "accel": "kvm",
+            "last_line": "cpu_work: 2000 rounds, checksum dd665b3b"
+          },
+          {
+            "seconds": 4.482,
+            "qemu_cpu_ms": 4449,
+            "qemu_peak_rss_kib": 47648,
+            "guest_ram_mib": 161,
+            "accel": "kvm",
+            "last_line": "cpu_work: 2000 rounds, checksum dd665b3b"
+          },
+          {
+            "seconds": 4.375,
+            "qemu_cpu_ms": 4350,
+            "qemu_peak_rss_kib": 47792,
+            "guest_ram_mib": 161,
+            "accel": "kvm",
+            "last_line": "cpu_work: 2000 rounds, checksum dd665b3b"
+          },
+          {
+            "seconds": 4.452,
+            "qemu_cpu_ms": 4400,
+            "qemu_peak_rss_kib": 47688,
+            "guest_ram_mib": 161,
+            "accel": "kvm",
+            "last_line": "cpu_work: 2000 rounds, checksum dd665b3b"
+          },
+          {
+            "seconds": 4.382,
+            "qemu_cpu_ms": 4350,
+            "qemu_peak_rss_kib": 47316,
+            "guest_ram_mib": 161,
+            "accel": "kvm",
+            "last_line": "cpu_work: 2000 rounds, checksum dd665b3b"
+          }
+        ]
+      }
+    },
+    "cpu_work_aot": {
+      "guest_ram_mib": 161,
+      "start_s_median": 0.274,
+      "work_total_s_median": 0.458,
+      "work_s": 0.184,
+      "samples": {
+        "start": [
+          {
+            "seconds": 0.26,
+            "qemu_cpu_ms": 239,
+            "qemu_peak_rss_kib": 47944,
+            "guest_ram_mib": 161,
+            "accel": "kvm",
+            "last_line": "cpu_work: 0 rounds, checksum 00000000"
+          },
+          {
+            "seconds": 0.258,
+            "qemu_cpu_ms": 243,
+            "qemu_peak_rss_kib": 47800,
+            "guest_ram_mib": 161,
+            "accel": "kvm",
+            "last_line": "cpu_work: 0 rounds, checksum 00000000"
+          },
+          {
+            "seconds": 0.302,
+            "qemu_cpu_ms": 247,
+            "qemu_peak_rss_kib": 48100,
+            "guest_ram_mib": 161,
+            "accel": "kvm",
+            "last_line": "cpu_work: 0 rounds, checksum 00000000"
+          },
+          {
+            "seconds": 0.278,
+            "qemu_cpu_ms": 246,
+            "qemu_peak_rss_kib": 47648,
+            "guest_ram_mib": 161,
+            "accel": "kvm",
+            "last_line": "cpu_work: 0 rounds, checksum 00000000"
+          },
+          {
+            "seconds": 0.274,
+            "qemu_cpu_ms": 250,
+            "qemu_peak_rss_kib": 47684,
+            "guest_ram_mib": 161,
+            "accel": "kvm",
+            "last_line": "cpu_work: 0 rounds, checksum 00000000"
+          }
+        ],
+        "work": [
+          {
+            "seconds": 0.458,
+            "qemu_cpu_ms": 434,
+            "qemu_peak_rss_kib": 47884,
+            "guest_ram_mib": 161,
+            "accel": "kvm",
+            "last_line": "cpu_work: 2000 rounds, checksum dd665b3b"
+          },
+          {
+            "seconds": 0.459,
+            "qemu_cpu_ms": 433,
+            "qemu_peak_rss_kib": 47884,
+            "guest_ram_mib": 161,
+            "accel": "kvm",
+            "last_line": "cpu_work: 2000 rounds, checksum dd665b3b"
+          },
+          {
+            "seconds": 0.454,
+            "qemu_cpu_ms": 430,
+            "qemu_peak_rss_kib": 47676,
+            "guest_ram_mib": 161,
+            "accel": "kvm",
+            "last_line": "cpu_work: 2000 rounds, checksum dd665b3b"
+          },
+          {
+            "seconds": 0.458,
+            "qemu_cpu_ms": 434,
+            "qemu_peak_rss_kib": 47616,
+            "guest_ram_mib": 161,
+            "accel": "kvm",
+            "last_line": "cpu_work: 2000 rounds, checksum dd665b3b"
+          },
+          {
+            "seconds": 0.471,
+            "qemu_cpu_ms": 439,
+            "qemu_peak_rss_kib": 47728,
+            "guest_ram_mib": 161,
+            "accel": "kvm",
+            "last_line": "cpu_work: 2000 rounds, checksum dd665b3b"
+          }
+        ]
+      }
+    },
+    "cpu_work_aot_nobounds": {
+      "guest_ram_mib": 161,
+      "start_s_median": 0.269,
+      "work_total_s_median": 0.399,
+      "work_s": 0.13,
+      "samples": {
+        "start": [
+          {
+            "seconds": 0.269,
+            "qemu_cpu_ms": 246,
+            "qemu_peak_rss_kib": 47780,
+            "guest_ram_mib": 161,
+            "accel": "kvm",
+            "last_line": "cpu_work: 0 rounds, checksum 00000000"
+          },
+          {
+            "seconds": 0.278,
+            "qemu_cpu_ms": 245,
+            "qemu_peak_rss_kib": 47560,
+            "guest_ram_mib": 161,
+            "accel": "kvm",
+            "last_line": "cpu_work: 0 rounds, checksum 00000000"
+          },
+          {
+            "seconds": 0.259,
+            "qemu_cpu_ms": 242,
+            "qemu_peak_rss_kib": 47596,
+            "guest_ram_mib": 161,
+            "accel": "kvm",
+            "last_line": "cpu_work: 0 rounds, checksum 00000000"
+          },
+          {
+            "seconds": 0.274,
+            "qemu_cpu_ms": 246,
+            "qemu_peak_rss_kib": 47676,
+            "guest_ram_mib": 161,
+            "accel": "kvm",
+            "last_line": "cpu_work: 0 rounds, checksum 00000000"
+          },
+          {
+            "seconds": 0.268,
+            "qemu_cpu_ms": 243,
+            "qemu_peak_rss_kib": 48028,
+            "guest_ram_mib": 161,
+            "accel": "kvm",
+            "last_line": "cpu_work: 0 rounds, checksum 00000000"
+          }
+        ],
+        "work": [
+          {
+            "seconds": 0.408,
+            "qemu_cpu_ms": 380,
+            "qemu_peak_rss_kib": 47720,
+            "guest_ram_mib": 161,
+            "accel": "kvm",
+            "last_line": "cpu_work: 2000 rounds, checksum dd665b3b"
+          },
+          {
+            "seconds": 0.386,
+            "qemu_cpu_ms": 368,
+            "qemu_peak_rss_kib": 47736,
+            "guest_ram_mib": 161,
+            "accel": "kvm",
+            "last_line": "cpu_work: 2000 rounds, checksum dd665b3b"
+          },
+          {
+            "seconds": 0.397,
+            "qemu_cpu_ms": 373,
+            "qemu_peak_rss_kib": 47804,
+            "guest_ram_mib": 161,
+            "accel": "kvm",
+            "last_line": "cpu_work: 2000 rounds, checksum dd665b3b"
+          },
+          {
+            "seconds": 0.435,
+            "qemu_cpu_ms": 376,
+            "qemu_peak_rss_kib": 47616,
+            "guest_ram_mib": 161,
+            "accel": "kvm",
+            "last_line": "cpu_work: 2000 rounds, checksum dd665b3b"
+          },
+          {
+            "seconds": 0.399,
+            "qemu_cpu_ms": 373,
+            "qemu_peak_rss_kib": 47896,
+            "guest_ram_mib": 161,
+            "accel": "kvm",
+            "last_line": "cpu_work: 2000 rounds, checksum dd665b3b"
+          }
+        ]
+      }
+    },
+    "cpu_work_bounds_cost": {
+      "start_s": 0.005,
+      "work_s": 0.054,
+      "work_s_rounds": [
+        0.059,
+        0.093,
+        0.014,
+        0.019,
+        0.066
+      ],
+      "work_ratio": 1.415
+    },
+    "quickjs_interp": {
+      "guest_ram_mib": 180,
+      "start_s_median": 0.581,
+      "work_total_s_median": 16.898,
+      "work_s": 16.317,
+      "samples": {
+        "start": [
+          {
+            "seconds": 0.581,
+            "qemu_cpu_ms": 564,
+            "qemu_peak_rss_kib": 79516,
+            "guest_ram_mib": 180,
+            "accel": "kvm",
+            "last_line": "r 0"
+          },
+          {
+            "seconds": 0.584,
+            "qemu_cpu_ms": 564,
+            "qemu_peak_rss_kib": 79276,
+            "guest_ram_mib": 180,
+            "accel": "kvm",
+            "last_line": "r 0"
+          },
+          {
+            "seconds": 0.581,
+            "qemu_cpu_ms": 562,
+            "qemu_peak_rss_kib": 79424,
+            "guest_ram_mib": 180,
+            "accel": "kvm",
+            "last_line": "r 0"
+          },
+          {
+            "seconds": 0.579,
+            "qemu_cpu_ms": 557,
+            "qemu_peak_rss_kib": 79388,
+            "guest_ram_mib": 180,
+            "accel": "kvm",
+            "last_line": "r 0"
+          },
+          {
+            "seconds": 0.589,
+            "qemu_cpu_ms": 567,
+            "qemu_peak_rss_kib": 79448,
+            "guest_ram_mib": 180,
+            "accel": "kvm",
+            "last_line": "r 0"
+          }
+        ],
+        "work": [
+          {
+            "seconds": 16.898,
+            "qemu_cpu_ms": 16860,
+            "qemu_peak_rss_kib": 79392,
+            "guest_ram_mib": 180,
+            "accel": "kvm",
+            "last_line": "r 999912"
+          },
+          {
+            "seconds": 17.232,
+            "qemu_cpu_ms": 17191,
+            "qemu_peak_rss_kib": 79276,
+            "guest_ram_mib": 180,
+            "accel": "kvm",
+            "last_line": "r 999912"
+          },
+          {
+            "seconds": 16.981,
+            "qemu_cpu_ms": 16946,
+            "qemu_peak_rss_kib": 79312,
+            "guest_ram_mib": 180,
+            "accel": "kvm",
+            "last_line": "r 999912"
+          },
+          {
+            "seconds": 16.895,
+            "qemu_cpu_ms": 16868,
+            "qemu_peak_rss_kib": 79540,
+            "guest_ram_mib": 180,
+            "accel": "kvm",
+            "last_line": "r 999912"
+          },
+          {
+            "seconds": 16.54,
+            "qemu_cpu_ms": 16506,
+            "qemu_peak_rss_kib": 79492,
+            "guest_ram_mib": 180,
+            "accel": "kvm",
+            "last_line": "r 999912"
+          }
+        ]
+      }
+    },
+    "quickjs_aot": {
+      "guest_ram_mib": 180,
+      "start_s_median": 0.362,
+      "work_total_s_median": 1.348,
+      "work_s": 0.986,
+      "samples": {
+        "start": [
+          {
+            "seconds": 0.353,
+            "qemu_cpu_ms": 346,
+            "qemu_peak_rss_kib": 56900,
+            "guest_ram_mib": 180,
+            "accel": "kvm",
+            "last_line": "r 0"
+          },
+          {
+            "seconds": 0.362,
+            "qemu_cpu_ms": 355,
+            "qemu_peak_rss_kib": 56796,
+            "guest_ram_mib": 180,
+            "accel": "kvm",
+            "last_line": "r 0"
+          },
+          {
+            "seconds": 0.362,
+            "qemu_cpu_ms": 353,
+            "qemu_peak_rss_kib": 56784,
+            "guest_ram_mib": 180,
+            "accel": "kvm",
+            "last_line": "r 0"
+          },
+          {
+            "seconds": 0.387,
+            "qemu_cpu_ms": 354,
+            "qemu_peak_rss_kib": 56852,
+            "guest_ram_mib": 180,
+            "accel": "kvm",
+            "last_line": "r 0"
+          },
+          {
+            "seconds": 0.373,
+            "qemu_cpu_ms": 359,
+            "qemu_peak_rss_kib": 56868,
+            "guest_ram_mib": 180,
+            "accel": "kvm",
+            "last_line": "r 0"
+          }
+        ],
+        "work": [
+          {
+            "seconds": 1.348,
+            "qemu_cpu_ms": 1340,
+            "qemu_peak_rss_kib": 56984,
+            "guest_ram_mib": 180,
+            "accel": "kvm",
+            "last_line": "r 999912"
+          },
+          {
+            "seconds": 1.345,
+            "qemu_cpu_ms": 1341,
+            "qemu_peak_rss_kib": 56764,
+            "guest_ram_mib": 180,
+            "accel": "kvm",
+            "last_line": "r 999912"
+          },
+          {
+            "seconds": 1.351,
+            "qemu_cpu_ms": 1340,
+            "qemu_peak_rss_kib": 56768,
+            "guest_ram_mib": 180,
+            "accel": "kvm",
+            "last_line": "r 999912"
+          },
+          {
+            "seconds": 1.365,
+            "qemu_cpu_ms": 1356,
+            "qemu_peak_rss_kib": 57040,
+            "guest_ram_mib": 180,
+            "accel": "kvm",
+            "last_line": "r 999912"
+          },
+          {
+            "seconds": 1.336,
+            "qemu_cpu_ms": 1328,
+            "qemu_peak_rss_kib": 56696,
+            "guest_ram_mib": 180,
+            "accel": "kvm",
+            "last_line": "r 999912"
+          }
+        ]
+      }
+    },
+    "quickjs_aot_nobounds": {
+      "guest_ram_mib": 180,
+      "start_s_median": 0.343,
+      "work_total_s_median": 1.191,
+      "work_s": 0.848,
+      "samples": {
+        "start": [
+          {
+            "seconds": 0.334,
+            "qemu_cpu_ms": 327,
+            "qemu_peak_rss_kib": 55388,
+            "guest_ram_mib": 180,
+            "accel": "kvm",
+            "last_line": "r 0"
+          },
+          {
+            "seconds": 0.346,
+            "qemu_cpu_ms": 327,
+            "qemu_peak_rss_kib": 55272,
+            "guest_ram_mib": 180,
+            "accel": "kvm",
+            "last_line": "r 0"
+          },
+          {
+            "seconds": 0.337,
+            "qemu_cpu_ms": 333,
+            "qemu_peak_rss_kib": 55292,
+            "guest_ram_mib": 180,
+            "accel": "kvm",
+            "last_line": "r 0"
+          },
+          {
+            "seconds": 0.343,
+            "qemu_cpu_ms": 336,
+            "qemu_peak_rss_kib": 55480,
+            "guest_ram_mib": 180,
+            "accel": "kvm",
+            "last_line": "r 0"
+          },
+          {
+            "seconds": 0.345,
+            "qemu_cpu_ms": 328,
+            "qemu_peak_rss_kib": 55388,
+            "guest_ram_mib": 180,
+            "accel": "kvm",
+            "last_line": "r 0"
+          }
+        ],
+        "work": [
+          {
+            "seconds": 1.191,
+            "qemu_cpu_ms": 1174,
+            "qemu_peak_rss_kib": 55140,
+            "guest_ram_mib": 180,
+            "accel": "kvm",
+            "last_line": "r 999912"
+          },
+          {
+            "seconds": 1.19,
+            "qemu_cpu_ms": 1178,
+            "qemu_peak_rss_kib": 55404,
+            "guest_ram_mib": 180,
+            "accel": "kvm",
+            "last_line": "r 999912"
+          },
+          {
+            "seconds": 1.193,
+            "qemu_cpu_ms": 1181,
+            "qemu_peak_rss_kib": 55352,
+            "guest_ram_mib": 180,
+            "accel": "kvm",
+            "last_line": "r 999912"
+          },
+          {
+            "seconds": 1.194,
+            "qemu_cpu_ms": 1183,
+            "qemu_peak_rss_kib": 55196,
+            "guest_ram_mib": 180,
+            "accel": "kvm",
+            "last_line": "r 999912"
+          },
+          {
+            "seconds": 1.178,
+            "qemu_cpu_ms": 1171,
+            "qemu_peak_rss_kib": 55376,
+            "guest_ram_mib": 180,
+            "accel": "kvm",
+            "last_line": "r 999912"
+          }
+        ]
+      }
+    },
+    "quickjs_bounds_cost": {
+      "start_s": 0.019,
+      "work_s": 0.138,
+      "work_s_rounds": [
+        0.138,
+        0.139,
+        0.133,
+        0.127,
+        0.13
+      ],
+      "work_ratio": 1.163
+    }
+  },
+  "hash": {
+    "modules": {
+      "cpu_work": {
+        "bytes": 170157,
+        "blessed": null,
+        "match_ms": 0.019,
+        "no_size_check_ms": 2.06,
+        "no_size_check_mb_s": 82.6
+      },
+      "quickjs": {
+        "bytes": 1571399,
+        "blessed": "quickjs",
+        "match_ms": 14.348,
+        "no_size_check_ms": 14.278,
+        "no_size_check_mb_s": 110.1
+      },
+      "cpython": {
+        "bytes": 32520953,
+        "blessed": "cpython",
+        "match_ms": 283.87,
+        "no_size_check_ms": 284.355,
+        "no_size_check_mb_s": 114.4
+      }
+    },
+    "aot": {
+      "quickjs": {
+        "bytes": 2766032,
+        "read_aot_ms": 19.312,
+        "mb_s": 143.2
+      },
+      "cpython": {
+        "bytes": 16213904,
+        "read_aot_ms": 111.606,
+        "mb_s": 145.3
+      }
+    }
+  },
+  "disk_io": {
+    "hash": {
+      "mmcblk0": {
+        "reads": 0,
+        "read_kib": 0,
+        "writes": 46,
+        "written_kib": 464
+      }
+    },
+    "compile": {
+      "mmcblk0": {
+        "reads": 0,
+        "read_kib": 0,
+        "writes": 894,
+        "written_kib": 268704
+      }
+    },
+    "input_disks": {
+      "mmcblk0": {
+        "reads": 0,
+        "read_kib": 0,
+        "writes": 23,
+        "written_kib": 9196
+      }
+    },
+    "warmup": {
+      "mmcblk0": {
+        "reads": 0,
+        "read_kib": 0,
+        "writes": 33,
+        "written_kib": 2612
+      }
+    },
+    "runs": {
+      "mmcblk0": {
+        "reads": 0,
+        "read_kib": 0,
+        "writes": 358,
+        "written_kib": 22972
+      }
+    }
+  },
+  "filesystems": {
+    "tmp": {
+      "type": "ext4",
+      "source": "/dev/mmcblk0p2"
+    },
+    "work": {
+      "type": "ext4",
+      "source": "/dev/mmcblk0p2"
+    }
+  }
+}
