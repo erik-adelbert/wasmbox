@@ -610,6 +610,29 @@ output size and grant error are in the file.
 - The common sets themselves moved between the two days (cold interpreted 24, then 22): one
   trace is not a list. An allowlist is the union, plus what QEMU's code says it can need.
 
-This file does not split `ioctl` requests or other arguments by phase; the script does
-since (`arguments`), and that needs one more run.
+That file does not split `ioctl` requests or other arguments by phase; the script does
+since (`arguments`).
+
+**The arguments (#212).** `bench/results/m3-surface-20261223T052107Z-7ba82a932d61.json` (Pi,
+KVM, the same kernels; the script at 84c5d55b). The same runs again, with the values an
+allowlist would test, from each QEMU's first `KVM_RUN` on:
+
+| Call | Values seen with the guest running |
+|---|---|
+| `ioctl` | 11 requests: `KVM_RUN`, `KVM_GET_ONE_REG`, `KVM_SET_ONE_REG`, `KVM_IRQ_LINE`, `KVM_IOEVENTFD`, `KVM_GET_MP_STATE`, `KVM_SET_MP_STATE`, two KVM requests strace does not name (0xae 0x9f and 0xa0, the vCPU events), and `TCGETS`, `TCSETS` on the console |
+| `mmap` | `PROT_NONE` or `PROT_READ\|PROT_WRITE`, private and anonymous only |
+| `mprotect` | `PROT_NONE`, `PROT_READ\|PROT_WRITE` |
+| `clone` | one set of flags, a thread's |
+| `tgkill` | QEMU itself, always |
+| `madvise` | `MADV_DONTNEED` |
+| `fcntl` | `F_SETFL`, `F_OFD_SETLK` |
+| `openat` | the run's own output disk, read-only |
+| `unlinkat` | the slot's own QMP socket (pooled; Landlock refuses it) |
+| `eventfd2` | one set of flags |
+| `futex` | wait and wake, five forms |
+
+Nothing executable is mapped once the guest runs, no file is mapped at all, and of the 27
+`ioctl` requests of QEMU's life 11 remain. This run adds a 34th call to the union,
+`munmap` (pooled, AOT, the rare paths): three runs, and each showed a call the others had
+not.
 

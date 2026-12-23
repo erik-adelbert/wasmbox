@@ -427,7 +427,7 @@ Pi). As your admin user.
   `kernel.yama.ptrace_scope = 2`.
 - [x] Copy `~/m3-surface-rare.json` into this repo's `bench/results/` on your Mac and tell
   Claude.
-- [ ] Once more, after the PR that adds `arguments` to the script is merged. The first run
+- [x] Once more, after the PR that adds `arguments` to the script is merged. The first run
   gave the calls; it did not say which `ioctl` requests, protections and flags QEMU uses
   once the guest runs, which the filter tests. Claude should have recorded them the first
   time. On the Pi (the clone and the artifacts from the first run are reused):
