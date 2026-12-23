@@ -16,7 +16,9 @@ kills QEMU. Four layers are tested, the first three on any arm64 Linux, emulated
    and from that call every thread of the process is.
 4. The product under KVM (skipped by name elsewhere): runs end as they do without the list,
    cold and pooled, interpreted and AOT, and say `qemu_filter: on`; while a guest runs,
-   every thread of its QEMU has three filters; a pool's slot matches a run's explicit flag.
+   every thread of its QEMU, cold and pooled, has three filters more than this test (a
+   waiting slot's has two); a library that doesn't load stops the run with a host-error; a
+   run that asks for no list doesn't take a slot that has one.
    Under emulation the flag is refused, and the environment's default is ignored.
 
 Fail closed: a missing library is an error before QEMU starts.
@@ -331,7 +333,7 @@ t.start()
 while not tids:
     pass
 me = threading.get_native_id()
-env = "%%s %%s" %% (os.environ.get("WASMBOX_QEMU_FILTER"), os.environ.get("LD_PRELOAD"))
+env = "%%s %%s" %% (os.environ.get(%r), os.environ.get("LD_PRELOAD"))
 before = filters(me), filters(tids[0])
 libc.ioctl(-1, 0x5401, 0)                    # not KVM_RUN: nothing happens
 middle = filters(me)
@@ -344,26 +346,36 @@ if sys.argv[-1] == "socket":
     libc.socket(1, 1, 0)
     os.write(1, b"survived\n")
 os._exit(0)
-''' % (HOST, SHIM)
+''' % (HOST, SHIM, wbjail.SHIM_ENV)
     script = os.path.join(SCRATCH, "child.py")
     with open(script, "w") as f:
         f.write(CHILD)
     p = subprocess.run([PY, "-I", script, script], capture_output=True, timeout=60,
                        env={"PATH": "/usr/bin:/bin"})
     out = p.stdout.decode().strip()
+    f = (out.split("|") + [""] * 5)[:5]
     check("loaded with the list: the program runs, and the library clears its two variables",
-          p.returncode == 0 and out.startswith("None None|"), (p.returncode, out, p.stderr[-300:]))
-    check("no filter before the first ioctl(KVM_RUN), nor after another ioctl",
-          "|('0', '0')|0|" in out, out)
-    check("after it, the calling thread and the other thread are both under the list",
-          "|('1', '1')|" in out, out)
-    check("a second KVM_RUN installs nothing more", out.endswith("|1"), out)
+          p.returncode == 0 and f[0] == "None None", (p.returncode, out, p.stderr[-300:]))
+    # Counts are relative: this test may itself run under filters (a CI runner's service).
+    base = wbjail.filters(os.getpid()) or 0
+    b, b1 = str(base), str(base + 1)
+    check("no filter more before the first ioctl(KVM_RUN), nor after another ioctl",
+          f[1] == str((b, b)) and f[2] == b, out)
+    check("after it, the calling thread and the other thread each have one more: the list",
+          f[3] == str((b1, b1)), out)
+    check("a second KVM_RUN installs nothing more", f[4] == b1, out)
     p = subprocess.run([PY, "-I", "-c", CHILD.replace(
         "ctypes.CDLL(None).prctl(wbjail.PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0)", "pass"), script],
         capture_output=True, timeout=60, env={"PATH": "/usr/bin:/bin"})
-    check("where the kernel refuses the filter (no no_new_privs), the program exits 125 at "
-          "the trigger", p.returncode == 125 and b"refused the filter" in p.stderr,
-          (p.returncode, p.stdout[-100:], p.stderr[-100:]))
+    with open("/proc/self/status") as st:
+        nnp = [line.split()[1] for line in st if line.startswith("NoNewPrivs:")] == ["1"]
+    if nnp:  # inherited: the kernel would take the filter
+        skip("where the kernel refuses the filter, the program exits 125 at the trigger",
+             "this process already has no_new_privs")
+    else:
+        check("where the kernel refuses the filter (no no_new_privs), the program exits 125 "
+              "at the trigger", p.returncode == 125 and b"refused the filter" in p.stderr,
+              (p.returncode, p.stdout[-100:], p.stderr[-100:]))
     with open(script, "w") as f:
         f.write(CHILD.replace('sys.argv[-1] == "socket"', "True"))
     p = subprocess.run([PY, "-I", script, script], capture_output=True, timeout=60,
@@ -381,15 +393,11 @@ for bad in ("a b.so", "a:b.so"):  # the loader would split the name and only war
         check("a library path the loader would split (%r) is refused" % bad, False)
     except wbjail.Unsupported:
         check("a library path the loader would split (%r) is refused" % bad, True)
-    except RuntimeError as e:
-        skip("a library path the loader would split", str(e)[:60])
 try:
     wbjail.Jail(run_dir=SCRATCH, shim=os.path.join(SCRATCH, "no-such.so")).close()
     check("a missing library is an error before QEMU starts", False)
 except wbjail.Unsupported:
     check("a missing library is an error before QEMU starts", True)
-except RuntimeError as e:  # no Landlock here: nothing to say about the library
-    skip("a missing library is an error before QEMU starts", str(e)[:60])
 
 # ---------------------------------------------------------------- 4. the product
 print("the product")
@@ -405,7 +413,8 @@ if not os.path.isfile(os.path.join(MODS, "hello.wasm")):
         for name, data in wbio.read_cpio(cpio).items():
             with open(os.path.join(MODS, os.path.basename(name)), "wb") as f:
                 f.write(data)
-KVM = wbcli.kvm_usable()
+ACCEL = os.environ.get("WASMBOX_ACCEL") or ("kvm" if wbcli.kvm_usable() else "tcg")
+KVM = ACCEL == "kvm"
 
 
 def run(module, *args, flags=(), env=None):
@@ -427,6 +436,8 @@ def run(module, *args, flags=(), env=None):
 
 if not os.path.isfile(os.path.join(MODS, "hello.wasm")):
     check("the test modules are there (%s)" % MODS, False)
+elif KVM and not wbcli.kvm_usable():
+    check("WASMBOX_ACCEL=kvm, and /dev/kvm is usable", False)
 elif not KVM:
     p, r = run("hello.wasm", flags=["--qemu-filter", "on"])
     check("under emulation --qemu-filter on is refused, and says what it needs",
@@ -436,7 +447,8 @@ elif not KVM:
     check("under emulation the environment's default is ignored, and the result says off",
           r.get("status") == "exit" and r.get("qemu_filter") == "off", r.get("qemu_filter"))
     for name in ("runs under the list end as without it", "every thread of a running QEMU has "
-                 "three filters", "a pool's slots are under the list"):
+                 "three filters", "a pool's slots are under the list", "a library that doesn't "
+                 "load stops the run"):
         skip(name, "no KVM here")
 else:
     RUNS = [
@@ -464,24 +476,25 @@ else:
     check("the variable alone turns it on", r.get("status") == "exit" and
           r.get("qemu_filter") == "on", r.get("qemu_filter"))
 
-    def qemu_threads(marker, want):
-        """The seccomp filter counts of every thread of the QEMU whose command line holds
-        marker, once its main thread has `want` filters (the guest runs), else what was seen
-        last."""
-        seen, end = None, time.monotonic() + 60
+    def qemu_threads(parent, want, wait=60):
+        """The seccomp filter counts of every thread of the QEMU that is a child of
+        `parent`, once its main thread has `want` filters, else what was seen last."""
+        seen, end = None, time.monotonic() + wait
         while time.monotonic() < end:
             for pid in [d for d in os.listdir("/proc") if d.isdigit()]:
                 try:
                     with open("/proc/%s/cmdline" % pid, "rb") as f:
                         cmd = f.read()
-                    if b"qemu-system" not in cmd or marker.encode() not in cmd:
+                    with open("/proc/%s/stat" % pid) as f:
+                        ppid = int(f.read().rsplit(")", 1)[1].split()[1])
+                    if b"qemu-system" not in cmd or ppid != parent:
                         continue
-                    seen = [wbjail.filters(int(pid))] + [
-                        int(line.split()[1])
-                        for t in os.listdir("/proc/%s/task" % pid)
-                        for line in open("/proc/%s/task/%s/status" % (pid, t))
-                        if line.startswith("Seccomp_filters:")]
-                except (OSError, ValueError):
+                    seen = [wbjail.filters(int(pid))]
+                    for t in os.listdir("/proc/%s/task" % pid):
+                        with open("/proc/%s/task/%s/status" % (pid, t)) as f:
+                            seen += [int(line.split()[1]) for line in f
+                                     if line.startswith("Seccomp_filters:")]
+                except (OSError, ValueError, IndexError):
                     continue
                 if seen and seen[0] == want:
                     return seen
@@ -493,14 +506,35 @@ else:
                              "--timeout", "8", os.path.join(MODS, "loop.wasm")],
                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     WANT = (wbjail.filters(os.getpid()) or 0) + wbjail.RUN_FILTERS
-    seen = qemu_threads("out.img", WANT)
+    seen = qemu_threads(spin.pid, WANT)
     spin.wait()
     check("while a guest spins, every thread of its QEMU has three filters more than this "
           "process", bool(seen) and len(seen) > 2 and set(seen) == {WANT}, seen)
-    with open(j) as f:
-        r = json.load(f)
+    try:
+        with open(j) as f:
+            r = json.load(f)
+    except (OSError, ValueError):
+        r = {}
     check("and the spinning run ends at its timeout, not on a call outside the list",
           r.get("status") == "timeout" and not r.get("qemu_filter_kill"), r.get("status"))
+
+    # The guard (ADR 0010 decision 5): a library the loader can't load is only warned about,
+    # and QEMU runs without the list. A work directory like the real one but for a library
+    # that isn't one: the run must be stopped and say why.
+    real = os.path.join(wbcli.work_dir(), "out")
+    fake = os.path.join(SCRATCH, "work")
+    os.makedirs(os.path.join(fake, "out", "shim"))
+    for name in os.listdir(real):
+        if name != "shim":
+            os.symlink(os.path.join(real, name), os.path.join(fake, "out", name))
+    with open(os.path.join(fake, "out", "shim", "wbshim.so"), "w") as f:
+        f.write("not a library\n")
+    p, r = run("hello.wasm", flags=["--qemu-filter", "on"], env={"WASMBOX_WORK": fake})
+    check("a library that doesn't load: the guest is stopped, a host-error says it ran "
+          "without the list, and the module's output is not returned",
+          r.get("status") == "host-error" and "without QEMU's system-call allowlist" in (
+              r.get("error") or "") and b"hello from wasm" not in p.stdout,
+          ({k: r.get(k) for k in ("status", "error", "qemu_filter")}, p.stdout[-100:]))
 
     for mode in ("", "--aot"):
         d = os.path.join(SCRATCH, "pool" + mode)
@@ -515,11 +549,22 @@ else:
             while not os.path.exists(sock) and pool.poll() is None and time.monotonic() < end:
                 time.sleep(0.1)
             label = "pooled%s" % (", aot" if mode else "")
+            if pool.poll() is not None or not os.path.exists(sock):
+                check("the pool starts with --qemu-filter on (%s)" % label, False,
+                      pool.stderr.read().decode(errors="replace")[-300:] if pool.poll()
+                      is not None else "no socket")
+                continue
+            # A waiting slot hasn't run its guest: its QEMU has the two denylists only.
+            seen = qemu_threads(pool.pid, WANT - 1, wait=30)
+            check("a waiting slot's QEMU has two filters more than this process, not yet "
+                  "the list (%s)" % label, bool(seen) and set(seen) == {WANT - 1}, seen)
             for name, mod, flags, args, status in RUNS[:4]:
-                for _ in range(300):  # until a slot is ready
+                end = time.monotonic() + 90
+                while True:  # until a slot is ready
                     p, r = run(mod, *args, flags=["--pool", sock] + ([mode] if mode else []) +
                                flags)
-                    if r.get("path") == "pooled":
+                    if r.get("path") == "pooled" or time.monotonic() > end or \
+                            pool.poll() is not None:
                         break
                     time.sleep(0.2)
                 check("%s, %s, under the list: %s, and no call outside it" % (
@@ -528,19 +573,31 @@ else:
                     r.get("qemu_filter") == "on" and not r.get("qemu_filter_kill"),
                     {k: r.get(k) for k in ("path", "status", "qemu_filter", "error")})
             if not mode:
-                for _ in range(300):
-                    p, r = run("hello.wasm", flags=["--pool", sock, "--qemu-filter", "off"])
-                    if r.get("status") == "exit":
-                        break
-                check("a run that asks for no list doesn't take a slot of this pool: it runs "
-                      "cold, without", r.get("path") == "cold" and r.get("qemu_filter") == "off",
-                      {k: r.get(k) for k in ("path", "qemu_filter")})
+                j = os.path.join(SCRATCH, "spin.json")
+                spin = subprocess.Popen([sys.executable, WASMBOX, "run", "--json", j, "--pool",
+                                         sock, "--timeout", "8",
+                                         os.path.join(MODS, "loop.wasm")],
+                                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                seen = qemu_threads(pool.pid, WANT, wait=30)
+                spin.wait()
+                check("while a pooled guest spins, every thread of its QEMU has three filters "
+                      "more than this process", bool(seen) and len(seen) > 2 and
+                      set(seen) == {WANT}, seen)
+                p, r = run("hello.wasm", flags=["--pool", sock, "--qemu-filter", "off"])
+                check("a run that asks for no list doesn't take a slot of this pool, which "
+                      "says why: it runs cold, without",
+                      r.get("path") == "cold" and r.get("qemu_filter") == "off" and
+                      r.get("pool_fallback") == "the pool runs QEMU's allowlist on",
+                      {k: r.get(k) for k in ("path", "qemu_filter", "pool_fallback")})
         finally:
             try:
                 os.killpg(pool.pid, signal.SIGTERM)
                 pool.wait(timeout=60)
-            except (ProcessLookupError, subprocess.TimeoutExpired):
+            except ProcessLookupError:
                 pass
+            except subprocess.TimeoutExpired:
+                os.killpg(pool.pid, signal.SIGKILL)
+                pool.wait()
             pool.stderr.close()
 
 import shutil  # noqa: E402
