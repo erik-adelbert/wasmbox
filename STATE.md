@@ -1,6 +1,6 @@
 # STATE
 
-Last updated: 2026-12-19 by Claude.
+Last updated: 2026-12-23 by Claude.
 
 ## Now
 
@@ -32,6 +32,11 @@ TCG, `-cpu cortex-a72`:
   files (`design/research/m1-spike/native/`, 11 tests, script exits 0 from scratch). The same 11
   pass **under KVM on the Pi** (`m1-native` workflow, #21). Not covered: CPU exhaustion (M3);
 - the elfloader baseline prints `hello`, then crashes on exit.
+
+**M3.5 (a smaller host surface) started 2026-12-23** on Erika's word, before M3's sign-off
+(the report, #189, still awaits his review). Plan: `design/milestones/README.md`. #212: ADR
+0010 proposed (a preloaded library installs QEMU's allowlist at the first `KVM_RUN`; a spike
+works under emulation), waiting for Erika; next the rare-path corpus in `bench/m3_surface.py`.
 
 - `main` is pushed and Erika's signing key is the trusted signer. The repo is **public**, with the
   `main` ruleset (Terraform), fork-PR approval required, and a fine-grained, repo-scoped token in
