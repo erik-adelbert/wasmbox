@@ -13,6 +13,10 @@ through QEMU the host kernel's system calls and KVM. Three measurements, none ne
    guest code has run. Under TCG there is no such call and nothing is split. What is seen is
    what these workloads make QEMU do, a lower bound on what a guest can make it do; the
    filters (QEMU's -sandbox, wbjail's) are denylists, and what they leave open is in `policy`.
+   Since ADR 0010 `wasmbox` also puts QEMU under an allowlist from that first KVM_RUN, on by
+   default under KVM on arm64 Linux: a trace then shows only calls inside the list (one
+   outside kills QEMU, and the run fails here). `--qemu-filter off` traces without it, to
+   look for calls the list lacks; `policy.qemu_filter` says which this run was.
    Then the same over the rare paths (`rare_workloads`, #212): a timeout's kill, an idle
    guest, a refused module, the memory limit and a heap exhausted, large memory, output and
    stdin, a grant over its cap; under `rare`, with the calls and ioctl requests the common
@@ -317,7 +321,7 @@ def run_args(scratch, name, mods, mode, extra=(), table=None):
 def check(name, mode, j, p, table=None):
     try:
         with open(j) as f:
-            r = json.load(f)
+            r = m1.note_filter(json.load(f))
     except (OSError, ValueError):
         m1.die("%s %s: no result: %s" % (name, mode, m1.public(
             p.stderr.decode(errors="replace")[-400:])))
@@ -387,7 +391,7 @@ def pooled(scratch, mods, mode, env, accel, table=None):
                 p = subprocess.run(cmd, capture_output=True, timeout=1200, env=env)
                 try:
                     with open(j) as f:
-                        r = json.load(f)
+                        r = m1.note_filter(json.load(f))
                 except (OSError, ValueError):
                     r = {}
                 if r.get("path") == "pooled":
@@ -560,8 +564,12 @@ def kvm_exits(scratch, accel, kernel, module, aot, name):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--allow-tcg", action="store_true")
+    ap.add_argument("--qemu-filter", choices=["on", "off"],
+                    help="trace with or without QEMU's allowlist (default: wasmbox's own)")
     ap.add_argument("--out")
     a = ap.parse_args()
+    if a.qemu_filter:  # wasmbox run and pool read it; the runs' JSON says what applied
+        os.environ["WASMBOX_QEMU_FILTER"] = a.qemu_filter
     work = wbcli.work_dir()
     m1.scrub(work, "$WASMBOX_WORK")
     m1.scrub(ROOT, "$REPO")
@@ -688,7 +696,15 @@ def main():
                              "ENOSYS": list(wbjail.ENOSYS_CALLS),
                              "socket": "AF_UNIX only", "foreign_abi": "killed"},
             "note": "Both filters are denylists: every other system call the kernel has is "
-                    "open to QEMU. Landlock limits the files (wbjail.py).",
+                    "open to QEMU. Landlock limits the files (wbjail.py). Where qemu_filter "
+                    "is on, the allowlist below is over them from QEMU's first KVM_RUN.",
+            # what the traced `wasmbox` runs reported: ["on"], ["off"] (emulation, or asked)
+            "qemu_filter": m1.cli_filter(),
+            "allowlist": {"calls": sorted(wbjail.RUN_ALLOW + wbjail.RUN_REASONED),
+                          "ioctl_requests": {k: "0x%x" % v for k, v in
+                                             sorted(wbjail.RUN_IOCTL.items())},
+                          "note": "wbjail.run_program has the argument rules and the calls "
+                                  "allowed by argument only; a call outside kills QEMU"},
         },
         "results": res,
     })

@@ -79,7 +79,7 @@ def result(p, what):
     i = p.stderr.find(b"{")
     if i >= 0:
         try:
-            return json.loads(p.stderr[i:])
+            return m1.note_filter(json.loads(p.stderr[i:]))
         except ValueError:
             pass
     m1.die("%s: no JSON result (exit %d): %s" % (what, p.returncode, m1.public(
@@ -182,7 +182,7 @@ def main():
             for _ in range(a.runs):
                 p = subprocess.run([sys.executable, WASMBOX, "run", "--thp", "host", "--memory", "%dM" % lim,
                                     "--json", "-", mod, str(lim * MiB)], capture_output=True)
-                res = json.loads(p.stderr[p.stderr.index(b"{"):])
+                res = m1.note_filter(json.loads(p.stderr[p.stderr.index(b"{"):]))
                 if res.get("status") != "exit" or res.get("code") != 0:
                     m1.die("limit %d MiB: %s" % (lim, m1.public(json.dumps(res))))
                 rss.append(res["qemu_peak_rss_kib"])
@@ -207,6 +207,8 @@ def main():
         "kvm": kvm,
         "machine": m1.machine(),
         "kernel": platform.release(),
+        # wasmbox run's QEMUs: under the allowlist (ADR 0010) or not; a bench's own aren't
+        "qemu_filter_cli": m1.cli_filter(),
         "toolchain": {
             "qemu": ((m1.sh(["qemu-system-aarch64", "--version"]) or "") + "\n").splitlines()[0],
             "unikernel": m1.read(os.path.join(out, "versions.txt")),

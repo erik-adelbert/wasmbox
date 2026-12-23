@@ -16,6 +16,14 @@ behind a waiting one replaces it: GitHub keeps one waiting run per group.) While
 runs, it holds the Pi: other runs' `kvm` jobs wait for it. A new benchmark goes into these jobs,
 never into the per-merge ones.
 
+**Since 2026-12-23 (ADR 0010):** under KVM on arm64 Linux, `wasmbox run` and `wasmbox pool`
+put QEMU under a system-call allowlist from its first `KVM_RUN`. Every bench that launches
+through the CLI records what its runs reported in `qemu_filter_cli` (`["on"]` on the Pi);
+QEMU started by a bench itself (M1, the cold-start variants) is not filtered. Results
+without that field predate the list and are not comparable run for run with those that
+have it, until the cost is measured. `bench/m3_surface.py` takes `--qemu-filter off` to
+trace without the list, and says which it was in `policy.qemu_filter`.
+
 ## M1: hello.wasm (#16, #17)
 
 `bench/m1.py` boots `hello.wasm` under three runtimes on the same host, `--runs` times each

@@ -144,7 +144,7 @@ def run_once(cmd):
     err = p.stderr
     try:
         i = err.rfind(b"\n{\n")  # the JSON, after anything the CLI printed first
-        res = json.loads(err[i + 1 if i >= 0 else err.index(b"{"):])
+        res = m1.note_filter(json.loads(err[i + 1 if i >= 0 else err.index(b"{"):]))
     except ValueError:
         m1.die("no JSON: %s" % m1.public(err.decode(errors="replace")[-600:]))
     lines = [ln for ln in p.stdout.decode(errors="replace").splitlines() if ln.strip()]
@@ -419,6 +419,8 @@ def main():
         "accel": sorted(accels),
         "machine": m1.machine(),
         "kernel": platform.release(),
+        # wasmbox run's QEMUs: under the allowlist (ADR 0010) or not; a bench's own aren't
+        "qemu_filter_cli": m1.cli_filter(),
         "toolchain": {
             "qemu": ((m1.sh(["qemu-system-aarch64", "--version"]) or "") + "\n").splitlines()[0],
             "unikernel": m1.read(os.path.join(out, "versions.txt")),

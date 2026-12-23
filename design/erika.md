@@ -437,6 +437,41 @@ Pi). As your admin user.
   ```
   Then copy `~/m3-surface-args.json` into `bench/results/` on your Mac and tell Claude.
 
+## 6j. The allowlist measured: the manual run, then the surface script (#212)
+
+QEMU's allowlist is on by default under KVM. Two things only you can start. Neither is
+urgent; both are wanted before #212 closes.
+
+- [ ] On your Mac: a manual run. It is the first to put the host-call corpus (840 runs)
+  and the benches under the list, and gives the cold-start cost. About two hours on the Pi.
+  ```bash
+  gh workflow run unikernel.yml -R erik-adelbert/wasmbox
+  ```
+  Tell Claude when it is done (or just that it started).
+- [ ] On the Pi, as your admin user, after that run is done (the bench must not be
+  disturbed). Several minutes. Each line is short on purpose:
+  ```bash
+  cd ~
+  R=erik-adelbert/wasmbox
+  Q='.[0]|"\(.databaseId) \(.headSha)"'
+  J=databaseId,headSha
+  read -r RUN SHA < <(gh run list -R $R -w unikernel -b main -s success -L 1 --json $J -q "$Q")
+  rm -rf ~/wb-surface ~/wb-surface-work
+  git clone -q https://github.com/$R ~/wb-surface
+  git -C ~/wb-surface checkout -q "$SHA"
+  gh run download "$RUN" -R $R -n uk-m1 -D ~/wb-surface-work/out
+  gh run download "$RUN" -R $R -n uk-aot -D ~/wb-surface-work/out
+  chmod 755 ~/wb-surface-work/out/wamrc/lib/ld-linux-aarch64.so.1
+  cd ~/wb-surface
+  export WASMBOX_WORK=~/wb-surface-work
+  sudo sysctl -w kernel.yama.ptrace_scope=1
+  bench/m3_surface.py --out ~/m3-on.json
+  sudo sysctl -w kernel.yama.ptrace_scope=2
+  ```
+  The last line must read `kernel.yama.ptrace_scope = 2`; if the script stops with an
+  error, run that last line by hand. Then copy `~/m3-on.json` into `bench/results/` on
+  your Mac and tell Claude.
+
 ## 7. Your recurring role
 
 - Sign PRs labeled `harness`. Claude pushes them with a stale `harness.lock` (the hooks only warn),
