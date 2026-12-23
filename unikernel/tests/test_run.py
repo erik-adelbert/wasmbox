@@ -6,6 +6,8 @@ MODULE_DIR holds the test modules (run-tests.sh builds them); if it doesn't, the
 from TESTS_CPIO (the CI artifact on the Pi carries only the cpio).
 Accel as for wasmbox (kvm when /dev/kvm is usable, else tcg). Standard library only.
 """
+import importlib.machinery
+import importlib.util
 import json
 import os
 import subprocess
@@ -141,6 +143,36 @@ p, r = run("io_spin.wasm", flags=["--timeout", "8"])
 check("timeout keeps the output written before it", p.returncode == 124 and
       p.stdout == b"started\n" and r["stderr_bytes"] == 9 and
       p.stderr.startswith(b"spinning\nwasmbox: timeout"), (p.stdout, p.stderr, r))
+
+
+# ADR 0011: the machine has no PCIe window above 4 GiB, unless the guest's RAM needs the room.
+# The argv wasmbox builds (host QEMU assumed, so nothing runs), then real boots at the edge.
+loader = importlib.machinery.SourceFileLoader("wasmbox_cli", WASMBOX)
+spec = importlib.util.spec_from_loader("wasmbox_cli", loader)
+cli = importlib.util.module_from_spec(spec)
+loader.exec_module(cli)
+cli.shutil.which = lambda prog: "/usr/bin/" + prog
+for accel in ("kvm", "tcg"):
+    got = {}
+    for ram in (256, 3072, 3073):
+        argv, _ = cli.qemu_command(accel, "/k", "/r", "/d", 60, "t", ram, 1 << 26)
+        got[ram] = argv[argv.index("-machine") + 1].split(",")
+    check("%s: the machine is virt with highmem=off up to 3 GiB of guest RAM, and without "
+          "it above (the RAM wouldn't fit)" % accel,
+          all(m[0] == "virt" for m in got.values()) and "highmem=off" in got[256] and
+          "highmem=off" in got[3072] and "highmem=off" not in got[3073], got)
+try:
+    with open("/proc/meminfo") as f:
+        host_ram = int(f.read().split("MemTotal:")[1].split()[0]) // 1024
+except OSError:  # macOS
+    host_ram = 0
+for ram in ("3072", "3073"):
+    if host_ram < 4096:
+        print("  skip  a guest with %s MiB of RAM boots: host RAM unknown or too small" % ram)
+        continue
+    p, r = run("hello.wasm", flags=["--guest-ram", ram])
+    check("a guest with %s MiB of RAM boots and runs" % ram,
+          r["status"] == "exit" and p.stdout == b"hello from wasm\n", (p.stdout, r))
 
 p, r = run("io_reactor.wasm")
 check("no _start: refused", p.returncode == 126 and r["status"] == "refused", r)

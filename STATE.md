@@ -43,7 +43,7 @@ on `run` and `pool`, off by default (#222); nothing of it has run under KVM. Its
 (`tests/security/qemu/test_filter.py`, 100 checks under emulation) and CI steps are in a
 `harness` PR awaiting Erika's signature; the Pi's `kvm` job is where the list first meets
 KVM. Then: on by default, the suites again, the cost.
-**#213:** `highmem=off` and the residue list to do; then the Firecracker spike on the Pi.
+**#213:** `highmem=off` is on the product's command line (guests up to 3 GiB; checked in `test_run.py`, under emulation so far) and the residue is named in the threat model. Left: the Firecracker spike on the Pi.
 
 - `main` is pushed and Erika's signing key is the trusted signer. The repo is **public**, with the
   `main` ruleset (Terraform), fork-PR approval required, and a fine-grained, repo-scoped token in

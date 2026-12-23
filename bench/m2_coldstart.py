@@ -182,6 +182,7 @@ def variants(base_cmd, padded_cmd, initrd_cmd, ram):
     """name: (what, command). Each differs from base in one thing. (main adds `paused`, which
     doesn't: see METHOD.)"""
     m = base_cmd[base_cmd.index("-machine") + 1]
+    high = m.replace(",highmem=off", "")  # the product has it off up to 3 GiB (ADR 0011)
     q = base_cmd.index("qemu-system-aarch64")
     v = {
         # QEMU started directly, with the host's THP: since ADR 0008, wasmbox's own default
@@ -193,14 +194,16 @@ def variants(base_cmd, padded_cmd, initrd_cmd, ram):
                        ["-S", "-qmp", "stdio"]),
         "ram-64M": ("guest RAM 64 MiB", opt(base_cmd, "-m", "64M")),
         "ram-1G": ("guest RAM 1 GiB", opt(base_cmd, "-m", "1024M")),
-        "ram-4G": ("guest RAM 4 GiB", opt(base_cmd, "-m", "4096M")),
+        "ram-4G": ("guest RAM 4 GiB (with the high window, as the product at that size)",
+                   opt(opt(base_cmd, "-machine", high), "-m", "4096M")),
         "no-disks": ("no virtio-blk devices: hello.wasm in the initrd (M1's path; the module's "
                      "output goes to the console, and the initrd holds it)", initrd_cmd),
         "nographic": ("-nographic (M1's console) instead of -nodefaults -serial stdio",
                       [c for c in drop(base_cmd, ("-display", "none"), ("-monitor", "none"),
                                        ("-serial", "stdio")) if c != "-nodefaults"] +
                       ["-nographic"]),
-        "highmem-off": ("-machine ...,highmem=off", opt(base_cmd, "-machine", m + ",highmem=off")),
+        "highmem-on": ("the machine without highmem=off (the product before ADR 0011)",
+                       opt(base_cmd, "-machine", high)),
         "acpi-off": ("-machine ...,acpi=off", opt(base_cmd, "-machine", m + ",acpi=off")),
         "no-user-config": ("-no-user-config", base_cmd[:q + 1] + ["-no-user-config"] +
                            base_cmd[q + 1:]),
