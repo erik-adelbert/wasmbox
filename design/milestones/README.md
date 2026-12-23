@@ -66,14 +66,39 @@ accepted on 2026-12-21, is in `m3-proposal.md`. Its issues are #179–#189.
 - Continuous fuzzing of the host interface (WASI shims, loader) with crash triage.
 - Comparison table of attack surface (syscalls or hypercalls reachable) against the baselines.
 
-## M3.5: a smaller host surface (order decided by Erika, 2026-12-23; plan not yet written)
+## M3.5: a smaller host surface (order decided by Erika, 2026-12-23; plan proposed)
 
 Goal: close the widest gaps the M3 attack-surface table showed, in this order
 (`report/wasmbox-tr.md` section 7).
 
-- An allowlist of system calls for QEMU once the guest runs, `ioctl` by request (#212).
-- A smaller machine: fewer devices in the guest's reach (#213).
-- G2 tier 2: a uid or namespaces per slot (#214), after the two above.
+**1. An allowlist of system calls for QEMU once the guest runs (#212).**
+
+- ADR 0010 (proposed): a preloaded library installs the list at the first `KVM_RUN`.
+- A corpus of QEMU's rare paths, added to `bench/m3_surface.py`: errors, a full output
+  disk, each limit's kill, the pool's handoff and reset, a slot that exits by itself. One
+  run on the Pi by Erika (`strace` needs him there).
+- The library and the filter behind a flag; tests in `tests/security/qemu/` (a `harness`
+  PR); every suite on the Pi both ways; then on by default.
+- `bench/m3_surface.py` again on the Pi; cold-start cost from the Pi's bench job.
+
+**2. A smaller machine (#213).**
+
+- What a boot touches: Unikraft's probes on the board, mapped from the guest's source and
+  from a trace of the regions a boot reads and writes.
+- ADR 0011 (proposed): `virt` with options, or another machine type; what each removes.
+- The trim, with device and region counts before and after, and cold start and memory.
+
+**3. G2 tier 2: a uid or namespaces per slot (#214)**, after the two above.
+
+- ADR 0012 (proposed): a uid per slot against user namespaces; what needs root, and when.
+- Erika's steps in `design/erika.md`; tests for each item of G2's residue it closes.
+
+Erika's part, kept small: accept or edit each ADR; sign the `harness` PRs (one per item at
+best); two sessions on the Pi (the corpus, and one rerun of the surface script after items 1
+and 2 together); start the bench job by hand once per item.
+
+Rough time: item 1 three to four days, item 2 two to three, item 3 three to four, the Pi
+and the reviews included.
 
 ## M4: Confidential WASM execution with attestation (proposed)
 
