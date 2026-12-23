@@ -41,9 +41,11 @@ requests, nothing executable mapped) plus 13 calls added by reasoning. First sta
 tree: `wbshim.c` (built to `out/shim/wbshim.so`), `wbjail.run_program`, `--qemu-filter on|off`
 on `run` and `pool`, off by default (#222); nothing of it has run under KVM. Its tests
 (`tests/security/qemu/test_filter.py`, 100 checks under emulation) and CI steps are in a
-`harness` PR awaiting Erika's signature; the Pi's `kvm` job is where the list first meets
-KVM. Then: on by default, the suites again, the cost.
-**#213:** `highmem=off` is on the product's command line (guests up to 3 GiB; checked in `test_run.py`, under emulation so far) and the residue is named in the threat model. Left: the Firecracker spike on the Pi.
+protected tree (#223). Under KVM on the Pi, twice (main at `5680038` and `157cbe3`):
+`test_filter` 126/126, cold and pooled, interpreted and AOT, QEMU 8.2 inside the list.
+Next: a few hundred iterations on the Pi for the start-up-tail race, then on by default,
+the suites again, the cost.
+**#213:** `highmem=off` is on the product's command line (guests up to 3 GiB; checked in `test_run.py`; the Pi's suites pass with it under KVM, main at `157cbe3`) and the residue is named in the threat model. Left: the Firecracker spike on the Pi.
 
 - `main` is pushed and Erika's signing key is the trusted signer. The repo is **public**, with the
   `main` ruleset (Terraform), fork-PR approval required, and a fine-grained, repo-scoped token in
