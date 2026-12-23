@@ -47,10 +47,15 @@ Every suite of a push ran both ways on the Pi, green (main at `b7a7038`), and th
 is on by default where it applies (the second `harness` PR; `--qemu-filter off` for
 diagnosis). On by default (#228): the Pi's suites green with it, `test_filter` 129/129 (main at
 `96048ac`). The benches now record `qemu_filter_cli`, and `bench/m3_surface.py` knows the
-list (`--qemu-filter`, `policy.qemu_filter`, `policy.allowlist`). Left: Erika's two steps
-in `design/erika.md` 6j (a manual run: the host-call corpus and the benches under the list,
-and the cold-start cost; then the surface script on the Pi for the policy row); a test for
-a guest that writes to flash (#227); the report.
+list (`--qemu-filter`, `policy.qemu_filter`, `policy.allowlist`). The manual run of
+2026-12-23 (51418381733, main at `365101d`) put the host-call corpus (840/840) and the
+`bench` and `aot` jobs under the list on the Pi, all green; its results are in
+`bench/results/`. `wasmbox run` hello is about 27 ms slower end to end than on 19 December,
+cold and pooled, but that compares two commits: about 22 ms of it is the CLI's imports
+(not the list). `bench/m2_coldstart.py` now measures the list's own cost (`cli_filter_off`
+beside `cli`); the number needs one more manual run (`bench/README.md`). Left: Erika's steps
+in `design/erika.md` 6j (the surface script on the Pi for the policy row; one more manual
+run); a test for a guest that writes to flash (#227); the report.
 **#213:** `highmem=off` is on the product's command line (guests up to 3 GiB; checked in `test_run.py`; the Pi's suites pass with it under KVM, main at `157cbe3`) and the residue is named in the threat model. Left: the Firecracker spike on the Pi.
 
 - `main` is pushed and Erika's signing key is the trusted signer. The repo is **public**, with the

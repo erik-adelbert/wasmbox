@@ -113,7 +113,17 @@ METHOD = {
            "file is small and order-dependent). slot_age_ms: how long the slot a pooled run "
            "got had waited paused. cli is all of this with the host's transparent huge pages "
            "(QEMU asks for them on guest RAM); cli_thp_off the same again with --thp off for "
-           "the pool and the CLI (#105): QEMU without them. The two run one after the other, "
+           "the pool and the CLI (#105): QEMU without them. cli_filter_off, where wasmbox runs "
+           "QEMU under its system-call allowlist by default (ADR 0010: KVM on arm64 Linux), "
+           "is cli again with --qemu-filter off for the pool and the CLI. The two differ by "
+           "the list and all that comes with it: its program built by the launcher, the "
+           "library preloaded into QEMU, the filter's install at the first KVM_RUN, one more "
+           "filter on each of QEMU's system calls (the jail's own and QEMU's -sandbox are "
+           "there on both sides), and the launcher's or the pool's check that it is there. "
+           "The sections are not interleaved, so a difference of a few ms is within the "
+           "drift between sections (cpufreq, order). Each section says what its runs "
+           "reported (qemu_filter); the header's qemu_filter_cli is the default sections'. The "
+           "sections run one after the other, "
            "in a seeded random order (cli_order), each with the cpufreq after it. Each cold run's "
            "qemu_peak_rss_kib is kept too.",
     "qemu-alone": "The base machine and devices with -S (no guest code runs) and -qmp stdio. "
@@ -406,22 +416,24 @@ def bytecode_current(src):
         word(8) == int(st.st_mtime) & 0xFFFFFFFF and word(12) == st.st_size & 0xFFFFFFFF
 
 
-def cli_bench(accel, runs, warmup, rng, tmp, thp="host"):
+def cli_bench(accel, runs, warmup, rng, tmp, thp="host", qfilter=None):
     """The "cli" section: `wasmbox run` cold against pooled, end to end (METHOD["cli"]); thp:
-    the pool's and the CLI's --thp."""
+    the pool's and the CLI's --thp; qfilter: their --qemu-filter, None for the default."""
+    tag = thp + ("-filter-" + qfilter if qfilter else "")
+    asked = ["--qemu-filter", qfilter] if qfilter else []
     cli = os.path.join(ROOT, "unikernel", "host", "wasmbox")
     hello_ = os.path.join(os.environ.get("WASMBOX_WORK") or os.path.join(
         os.environ.get("XDG_CACHE_HOME") or os.path.expanduser("~/.cache"), "wasmbox",
         "unikernel"), "out", "hello.wasm")
-    pdir = os.path.join(tmp, "pool-" + thp)
+    pdir = os.path.join(tmp, "pool-" + tag)
     sock = os.path.join(pdir, "pool.sock")
-    cg = bench_cgroup("thp-" + thp)
+    cg = bench_cgroup("thp-" + tag)
     size = 2
-    plog = os.path.join(tmp, "pool-%s.log" % thp)
+    plog = os.path.join(tmp, "pool-%s.log" % tag)
     with open(plog, "wb") as log:
         pool = subprocess.Popen([sys.executable, cli, "pool", "--dir", pdir, "--size",
                                  str(size), "--accel", accel, "--cgroup", cg or "none",
-                                 "--thp", thp],
+                                 "--thp", thp] + asked,
                                 stdout=subprocess.DEVNULL, stderr=log)
 
     def status():
@@ -493,7 +505,7 @@ def cli_bench(accel, runs, warmup, rng, tmp, thp="host"):
         j = os.path.join(tmp, "cli.json")
         if os.path.exists(j):
             os.remove(j)
-        cmd = [sys.executable, cli, "run", "--json", j, "--accel", accel, "--thp", thp]
+        cmd = [sys.executable, cli, "run", "--json", j, "--accel", accel, "--thp", thp] + asked
         if pooled:
             cmd += ["--pool", sock]
         t0 = time.monotonic()
@@ -510,10 +522,16 @@ def cli_bench(accel, runs, warmup, rng, tmp, thp="host"):
         if not os.path.exists(j):
             m1.die("cli run wrote no JSON (exit %s): %s" % (p.returncode, stderr[-800:]))
         with open(j) as f:
-            res = m1.note_filter(json.load(f))
+            res = json.load(f)
+        if not qfilter:  # the header's qemu_filter_cli: the default sections only
+            m1.note_filter(res)
         if res.get("status") != "exit" or res.get("code") != 0 or res.get("thp") != thp or \
                 stdout != b"hello from wasm\n":
             m1.die("cli run failed: %s %s" % (res, stderr[-500:]))
+        filters.add(res.get("qemu_filter", "not reported"))
+        if qfilter and res.get("qemu_filter") != qfilter:
+            m1.die("cli run asked for --qemu-filter %s and reports %r" % (
+                qfilter, res.get("qemu_filter")))
         return t0, t_cli, res
 
     # As a user's install runs: Python caches the CLI's bytecode at its first run (a warm-up
@@ -533,6 +551,7 @@ def cli_bench(accel, runs, warmup, rng, tmp, thp="host"):
 
     samples = {"cold": [], "pooled": []}
     refill, ages, mem, fallbacks = [], [], [], 0
+    filters = set()  # what this section's runs reported: one value, or the comparison is off
     try:
         limits = full()["limits"]
         one(False)  # unmeasured: the CLI's bytecode is written here (METHOD["cli"])
@@ -586,7 +605,10 @@ def cli_bench(accel, runs, warmup, rng, tmp, thp="host"):
         m1.die("the pool didn't stop within 60 s of SIGINT")
     if fallbacks:
         m1.die("%d pooled runs went cold: the comparison would be wrong" % fallbacks)
-    out = {"thp": thp, "pool_size": size, "pool_cgroup": cg is not None, "pool_limits": limits,
+    if len(filters) != 1:
+        m1.die("one section's runs differ on QEMU's allowlist: %s" % sorted(filters))
+    out = {"thp": thp, "qemu_filter": filters.pop(),
+           "pool_size": size, "pool_cgroup": cg is not None, "pool_limits": limits,
            "pooled_fallbacks": fallbacks,
            "cli_bytecode_cached": cached}
     for n, xs in samples.items():
@@ -605,9 +627,9 @@ def cli_bench(accel, runs, warmup, rng, tmp, thp="host"):
     if samples["cold"] and all(x["qemu_peak_rss_kib"] for x in samples["cold"]):
         out["cold"]["qemu_peak_rss_kib"] = m1.stats([x["qemu_peak_rss_kib"]
                                                      for x in samples["cold"]])
-    print("bench: cli (THP %s) cold %7.1f ms  pooled %7.1f ms (CLI, medians); runs %.1f / %.1f ms; "
+    print("bench: cli (THP %s, allowlist %s) cold %7.1f ms  pooled %7.1f ms (CLI, medians); runs %.1f / %.1f ms; "
           "refill %.1f ms; paused slot: anon %s KiB, pss %s KiB%s" % (
-              thp, out["cold"]["t_cli_ms"]["median"], out["pooled"]["t_cli_ms"]["median"],
+              thp, out["qemu_filter"], out["cold"]["t_cli_ms"]["median"], out["pooled"]["t_cli_ms"]["median"],
               out["cold"]["seconds_ms"]["median"], out["pooled"]["seconds_ms"]["median"],
               out["refill_ms"]["median"], pm.get("rss_anon_kib", {}).get("median"),
               pm.get("pss_kib", {}).get("median"),
@@ -737,13 +759,22 @@ def main():
                 if "t_ready_ms" in res else ""), file=sys.stderr)
         sizes = {"product": os.path.getsize(product),
                  "image-16M": os.path.getsize(padded)}
-        cli_order = ["host", "off"]
-        rng.shuffle(cli_order)  # neither always second (a warmer cache, cpufreq drift)
+        # Where wasmbox runs QEMU under its allowlist by default (ADR 0010), a third section
+        # without it: what the list costs a run, measured beside the default.
+        legs = {"host": ("host", None), "off": ("off", None)}
+        if wasmbox.qemu_filter(None, accel, None):
+            legs["filter-off"] = ("host", "off")
+        cli_order = sorted(legs)
+        rng.shuffle(cli_order)  # none always last (a warmer cache, cpufreq drift)
         clis = {}
-        for thp in cli_order:
-            clis[thp] = cli_bench(accel, a.runs, a.warmup, rng, tmp, thp)
-            clis[thp]["cpufreq_after"] = m1.cpufreq()
+        for leg in cli_order:
+            thp, qfilter = legs[leg]
+            clis[leg] = cli_bench(accel, a.runs, a.warmup, rng, tmp, thp, qfilter)
+            clis[leg]["cpufreq_after"] = m1.cpufreq()
         cli_result, cli_thp_off = clis["host"], clis["off"]
+        cli_filter_off = clis.get("filter-off")
+        if cli_filter_off and cli_result["qemu_filter"] != "on":
+            m1.die("the default section ran without QEMU's allowlist where it applies")
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
 
@@ -777,6 +808,8 @@ def main():
         "variants": results,
         "cli": cli_result,
         "cli_thp_off": cli_thp_off,
+        # None where the list doesn't apply (emulation, another architecture)
+        "cli_filter_off": cli_filter_off,
         "cli_order": cli_order,
     })
     path = a.out or os.path.join(
