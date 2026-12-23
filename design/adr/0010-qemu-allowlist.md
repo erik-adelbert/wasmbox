@@ -115,8 +115,38 @@ Option B.
 - One more compiled artifact to pin, build and ship.
 - macOS hosts are unchanged (no seccomp there).
 
+## What the Pi's traces say the list is (2026-12-23)
+
+Three runs of `bench/m3_surface.py` on the Pi under KVM, the last two with the rare paths,
+the last with arguments (`bench/README.md`, "Attack surface").
+
+- **34 calls** in the union with the guest running, against 48 to 58 over QEMU's life. Each
+  run showed a call the others had not (`clock_nanosleep` and `madvise` come and go;
+  `clone`, `rseq`, `set_robust_list` appear when QEMU starts a worker thread mid-run;
+  `pwritev` with large output; `munmap` once). So the list is this union plus what the same
+  code paths imply and no trace happened to show: a thread's exit and its stack's release
+  are in; `restart_syscall`, `sigaltstack`, `gettid`, `nanosleep`, `sched_yield`,
+  `getrandom`, `brk`, `lseek`, `fstat`, `pwritev2`, `preadv2`, `fsync`, `fallocate` (QEMU's
+  block layer and glibc under other timings) are proposed too. About 47 calls.
+- **`ioctl`: 11 requests** of the 27 of QEMU's life: seven KVM requests on the vCPU and the
+  VM, the two vCPU-events requests, and `TCGETS` and `TCSETS` on the console. Nothing else
+  passes.
+- **No executable mapping, and no file mapping.** `mmap` and `mprotect` only with
+  `PROT_NONE` or `PROT_READ|PROT_WRITE`; `mmap` only private and anonymous. Both are
+  enforced by argument.
+- **`clone`** only with the one set of thread flags seen; `clone3` answers `ENOSYS` as
+  today, so glibc falls back. **`tgkill`** only on QEMU itself. **`madvise`** only
+  `MADV_DONTNEED` (and `MADV_FREE`). **`fcntl`** only `F_SETFL`, `F_GETFL`, `F_OFD_SETLK`,
+  `F_OFD_GETLK`.
+- **`openat`** was seen only on the run's own output disk, read-only. Paths are Landlock's
+  to check, as today; the filter adds that nothing is opened for writing or created.
+- Not in the list, among what QEMU does while starting: `execve`, `socket`, `bind`,
+  `listen`, `accept4`, `prctl`, `seccomp`, `memfd_create`, `io_uring_setup`, `signalfd4`,
+  `epoll_create1`, `prlimit64`, `rt_sigaction`.
+
 ## Open
 
-- Whether QEMU under KVM maps anything executable after the guest starts (measured with
-  the corpus; if it does, `PROT_EXEC` is refused by address range or not at all).
 - The cost per run on the Pi (the filter runs on every call; `ioctl` is tested first).
+- The calls added by reasoning are a judgment. The staged rollout is their test: a call
+  outside the list kills the run, visibly, on the Pi's suites before the flag's default
+  changes.
