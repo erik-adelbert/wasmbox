@@ -13,6 +13,14 @@ through QEMU the host kernel's system calls and KVM. Three measurements, none ne
    guest code has run. Under TCG there is no such call and nothing is split. What is seen is
    what these workloads make QEMU do, a lower bound on what a guest can make it do; the
    filters (QEMU's -sandbox, wbjail's) are denylists, and what they leave open is in `policy`.
+   Then the same over the rare paths (`rare_workloads`, #212): a timeout's kill, an idle
+   guest, a refused module, the memory limit and a heap exhausted, large memory, output and
+   stdin, a grant over its cap; under `rare`, with the calls and ioctl requests the common
+   workloads did not show (`new_calls`, in the phase the guest runs in where the trace is
+   split, else over the whole run; `new_ioctl_requests`, over the whole run). Each run's exit
+   code, output size and grant error are kept, to show it took its path. Not covered: a host I/O error
+   on a disk, and QEMU's own handling of a signal (the launcher and the pool end it with
+   SIGKILL).
 2. devices: one QEMU started as the CLI starts it (wbcli.qemu_command, in its jail), stopped
    before any guest code (-S), asked over QMP for its device tree (info qtree) and its flat
    memory map (info mtree -f): the devices on the machine and the regions QEMU emulates
@@ -67,6 +75,28 @@ WORKLOADS = {
     "trap": ("oob.wasm", [], [], "trap", False),
     "cpu_limit": ("loop.wasm", ["--cpu-ms", "1000"], [], "cpu-limit", False),
 }
+# The rare paths (#212): what QEMU does when a run ends another way, idles, or moves much
+# data. Same shape, plus the run's stdin; kept apart from WORKLOADS so that table's numbers
+# stay comparable. "bad.wasm" is written here, not a test module.
+MiB = 1 << 20
+RARE = {
+    "timeout": ("loop.wasm", ["--timeout", "3"], [], "timeout", False),
+    "sleep": ("io_sleep.wasm", [], ["1"], "exit", False),
+    "exit_code": ("exit3.wasm", [], [], "exit", False),
+    "recursion": ("recurse.wasm", [], [], "trap", False),
+    "bad_module": ("bad.wasm", [], [], "refused", False),
+    "memory_limit": ("mem_limit.wasm", ["--memory", "16M"], [str(16 * MiB)], "exit", False),
+    "heap_exhausted": ("heapoom.wasm", ["--memory", "16M"], [], "exit", False),
+    "large_memory": ("mem_limit.wasm", ["--memory", "256M"], [str(256 * MiB)], "exit", False),
+    "large_output": ("io_flood.wasm", ["--max-output", str(32 * MiB)], [str(24 * MiB)], "exit",
+                     False),
+    "large_stdin": ("io_echo.wasm", ["--max-output", str(2 * MiB)], [], "exit", False,
+                    bytes(range(256)) * 4096),
+    "grant_over_cap": ("fs_probe.wasm", ["--dir-out-max", "1M"], ["big", "/g/big", "2"], "exit",
+                       True),
+}
+INTERP_ONLY = ("bad_module",)  # wamrc refuses it on the host: no QEMU under --aot
+BAD_MODULE = b"\0asm\1\0\0\0\xff\xff garbage"
 EXIT_WORKLOADS = ("hello", "compute", "output_limit")  # for kvm_exits: no grant, they end alone
 LINE = re.compile(r"^(\d+)\s+(?:(\w+)\(|<\.\.\. (\w+) resumed>)(.*)$")
 REFUSED = re.compile(r"= -1 (EPERM|EACCES|ENOSYS)\b")
@@ -165,13 +195,19 @@ def merge(a, b):
     return a
 
 
-def run_args(scratch, name, mods, mode, extra=()):
+def run_args(scratch, name, mods, mode, extra=(), table=None):
     """The `wasmbox run` arguments for a workload, and the JSON it writes."""
-    mod, flags, argv, _, grant = WORKLOADS[name]
+    w = (table or WORKLOADS)[name]
+    mod, flags, argv, _, grant = w[:5]
     path = os.path.join(scratch, mod)
     if not os.path.exists(path):
         with open(path, "wb") as f:
-            f.write(mods[mod])
+            f.write(BAD_MODULE if mod == "bad.wasm" else mods[mod])
+    if len(w) > 5:
+        stdin = os.path.join(scratch, "stdin")
+        with open(stdin, "wb") as f:
+            f.write(w[5])
+        flags = flags + ["--stdin", stdin]
     j = os.path.join(scratch, "r.json")
     if os.path.exists(j):
         os.remove(j)
@@ -186,47 +222,60 @@ def run_args(scratch, name, mods, mode, extra=()):
             j)
 
 
-def check(name, mode, j, p):
+def check(name, mode, j, p, table=None):
     try:
         with open(j) as f:
             r = json.load(f)
     except (OSError, ValueError):
         m1.die("%s %s: no result: %s" % (name, mode, m1.public(
             p.stderr.decode(errors="replace")[-400:])))
-    if r.get("status") != WORKLOADS[name][3] or r.get("mode") != mode:
+    if r.get("status") != (table or WORKLOADS)[name][3] or r.get("mode") != mode:
         m1.die("%s %s: %s" % (name, mode, {k: r.get(k) for k in (
             "status", "mode", "error", "path")}))
     return r
 
 
-def cold(scratch, mods, mode, env):
+def seen(r):
+    """What shows that a run took the path it was meant to: its code, its output's size, and
+    the grant's error if it had one."""
+    d = {"accel": r.get("accel"), "code": r.get("code"), "stdout_bytes": r.get("stdout_bytes")}
+    err = [g.get("error") for g in r.get("grants") or [] if g.get("error")]
+    if err:
+        d["grant_error"] = err[0]
+    return d
+
+
+def cold(scratch, mods, mode, env, table=None):
     total, per = None, {}
-    for name in WORKLOADS:
-        cmd, j = run_args(scratch, name, mods, mode, ["--thp", "off"])
+    for name in table or WORKLOADS:
+        cmd, j = run_args(scratch, name, mods, mode, ["--thp", "off"], table)
         trace = os.path.join(scratch, "trace")
         p = subprocess.run(["strace", "-f", "-qq", "-o", trace] + cmd, capture_output=True,
                            timeout=1200, env=env)
-        r = check(name, mode, j, p)
+        r = check(name, mode, j, p, table)
         if r.get("path") != "cold" or not r.get("confined"):
             m1.die("%s %s: not a confined cold run: %s" % (name, mode, r))
         note_pending(trace)
         t = parse_trace(trace)
         if t["qemu_processes"] != 1:
             m1.die("%s %s: %d QEMUs in the trace" % (name, mode, t["qemu_processes"]))
-        per[name] = {"calls": sum(t["guest_running"].values()) or sum(
-            t["before_guest"].values()), "accel": r.get("accel")}
+        per[name] = dict(seen(r), calls=sum(t["guest_running"].values()) or sum(
+            t["before_guest"].values()))
         total = merge(total, t)
     total["workloads"] = per
     return total
 
 
-def pooled(scratch, mods, mode, env, accel):
+def pooled(scratch, mods, mode, env, accel, table=None):
     """A pool of one slot under strace, a run of each workload through it."""
-    d = os.path.join(scratch, "pool-" + mode)
+    d = os.path.join(scratch, "pool-%s%s" % (mode, "-rare" if table else ""))
     os.mkdir(d, 0o700)
     trace = os.path.join(scratch, "trace-pool")
     cmd = ["strace", "-f", "-qq", "-o", trace, sys.executable, WASMBOX, "pool", "--dir", d,
-           "--size", "1", "--cgroup", "none", "--accel", accel, "--dir-out-max", "64K"] + (
+           "--size", "1", "--cgroup", "none", "--accel", accel] + (
+               # slots large enough for the rare paths' largest runs
+               ["--dir-out-max", "1M", "--memory", "256M", "--max-output", str(32 * MiB),
+                "--guest-ram", "560"] if table else ["--dir-out-max", "64K"]) + (
                ["--aot"] if mode == "aot" else [])
     pool = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                             stderr=subprocess.PIPE, env=env, start_new_session=True)
@@ -239,9 +288,10 @@ def pooled(scratch, mods, mode, env, accel):
                 m1.die("the pool didn't start: %s" % m1.public(
                     pool.stderr.read().decode(errors="replace")[-400:]))
             time.sleep(0.1)
-        for name in WORKLOADS:
+        for name in table or WORKLOADS:
             for _ in range(600):  # until the slot is paused and ready again
-                cmd, j = run_args(scratch, name, mods, mode, ["--pool", sock])  # a fresh grant
+                cmd, j = run_args(scratch, name, mods, mode, ["--pool", sock],
+                                  table)  # a fresh grant
                 p = subprocess.run(cmd, capture_output=True, timeout=1200, env=env)
                 try:
                     with open(j) as f:
@@ -251,10 +301,10 @@ def pooled(scratch, mods, mode, env, accel):
                 if r.get("path") == "pooled":
                     break
                 time.sleep(0.2)
-            r = check(name, mode, j, p)
+            r = check(name, mode, j, p, table)
             if r.get("path") != "pooled":
                 m1.die("%s %s: not a pooled run: %s" % (name, mode, r))
-            per[name] = {"accel": r.get("accel")}
+            per[name] = seen(r)
     finally:
         try:
             os.killpg(pool.pid, signal.SIGTERM)
@@ -266,7 +316,7 @@ def pooled(scratch, mods, mode, env, accel):
             pool.wait()
     note_pending(trace)
     t = parse_trace(trace)
-    if t["qemu_processes"] < len(WORKLOADS):
+    if t["qemu_processes"] < len(table or WORKLOADS):
         m1.die("pooled %s: %d QEMUs in the trace" % (mode, t["qemu_processes"]))
     t["workloads"] = per
     return t
@@ -450,7 +500,7 @@ def main():
     m1.scrub(scratch, "$TMP")
     env = dict(os.environ, PYTHONDONTWRITEBYTECODE="1",
                WASMBOX_AOT_CACHE=os.path.join(scratch, "aotcache"))
-    res = {"cold": {}, "pooled": {}, "kvm_exits": {}}
+    res = {"cold": {}, "pooled": {}, "rare": {"cold": {}, "pooled": {}}, "kvm_exits": {}}
     try:
         for mode in ("interp", "aot"):
             for name in WORKLOADS:  # compile each module once, outside the traces
@@ -464,6 +514,24 @@ def main():
                             len(res["cold"][mode]["before_guest"]),
                             len(res["pooled"][mode]["guest_running"]),
                             len(res["pooled"][mode]["before_guest"])), file=sys.stderr)
+            rare = {k: v for k, v in RARE.items() if mode == "interp" or k not in INTERP_ONLY}
+            for name in rare:
+                cmd, j = run_args(scratch, name, mods, mode, table=rare)
+                check(name, mode, j, subprocess.run(cmd, capture_output=True, timeout=1200,
+                                                    env=env), rare)
+            res["rare"]["cold"][mode] = cold(scratch, mods, mode, env, rare)
+            res["rare"]["pooled"][mode] = pooled(scratch, mods, mode, env, accel, rare)
+            for path in ("cold", "pooled"):
+                phase = "guest_running" if res[path][mode]["split_at_kvm_run"] else \
+                    "before_guest"
+                r = res["rare"][path][mode]
+                r["new_calls"] = sorted(set(r[phase]) - set(res[path][mode][phase]))
+                r["new_ioctl_requests"] = sorted(set(r["ioctl_requests"]) -
+                                                 set(res[path][mode]["ioctl_requests"]))
+                print("bench: %-6s %s, the rare paths: %d syscalls, new: %s; new ioctl "
+                      "requests: %s" % (mode, path, len(r[phase]), ", ".join(r["new_calls"]) or
+                                        "none", ", ".join(r["new_ioctl_requests"]) or "none"),
+                      file=sys.stderr)
         hello = os.path.join(scratch, "hello.wasm")
         try:
             res["devices"] = devices(scratch, accel, kernels["interp"], hello)
@@ -516,6 +584,10 @@ def main():
         "method": __doc__,
         "workloads": {k: {"module": v[0], "flags": v[1], "args": v[2], "status": v[3],
                           "rw_grant": v[4]} for k, v in WORKLOADS.items()},
+        "rare_workloads": {k: {"module": v[0], "flags": v[1], "args": v[2], "status": v[3],
+                               "rw_grant": v[4], "stdin_bytes": len(v[5]) if len(v) > 5 else 0,
+                               "modes": ["interp"] if k in INTERP_ONLY else ["interp", "aot"]}
+                           for k, v in RARE.items()},
         "policy": {
             "qemu_sandbox": wbcli.SANDBOX[1],
             "jail_seccomp": {"EACCES": list(wbjail.EACCES_CALLS),

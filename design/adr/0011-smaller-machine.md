@@ -1,0 +1,92 @@
+# ADR 0011: a smaller machine for the guest
+
+- Status: proposed
+- Date: 2026-12-23
+- Deciders: Erika
+- Issue: #213 (milestone M3.5)
+- Evidence: `bench/results/m3-surface-20261222T201138Z-c74f70a12a62.json` (the Pi, KVM, QEMU
+  8.2.2); two measurements in the development sandbox (QEMU 10.0.13, emulation), below.
+
+## Context
+
+QEMU's `virt` machine puts 46 devices and 47 emulated regions in the guest's reach. The
+product uses two virtio disks, a serial port, the interrupt controller, the timer and PSCI.
+Every region is a way into QEMU's code for a guest that has escaped WAMR, whether or not the
+guest's own kernel has a driver for it: hostile code at the guest's kernel level can read
+and write any address.
+
+## What a run touches
+
+A boot and a `hello` run on the product kernel, with QEMU logging every access to an
+emulated region (emulation, so the interrupt controller is QEMU's too):
+
+| Region | Reads | Writes | Used by the product |
+|---|---|---|---|
+| `gic_dist`, `gic_cpu` | 47 | 215 | yes (in the kernel under KVM, not in QEMU) |
+| `pl011` (serial) | 203 | 206 | yes |
+| `virtio-mmio`, all 32 slots | 151 | 39 | 2 slots; the other 30 are read once each, to probe |
+| `pl031` (clock) | 2 | 1 | read at boot |
+| `fw_cfg` (3 regions) | 0 | 0 | no |
+| `gicv2m` | 0 | 0 | no |
+| PCIe host bridge (config space, two MMIO windows, I/O window) | 0 | 0 | no |
+| `pl061` (GPIO, the power button) | 0 | 0 | no |
+
+So four kinds of device are never touched, and 30 of 32 virtio slots hold no device. The two
+flash banks are a fifth: reading them is reading memory, a write goes to QEMU's flash code,
+and the run wrote none.
+
+## What `virt` lets us remove
+
+Counted with the product's machine options and no disk:
+
+| Machine options | Devices | Emulated regions |
+|---|---|---|
+| `virt` (today) | 44 | 45 |
+| `virt,acpi=off` | 44 | 45 |
+| `virt,highmem=off` | 44 | 44 |
+| `virt,acpi=off,highmem=off,ras=off` | 44 | 44 |
+
+(Against the Pi's 46 devices and 47 regions: the devices here are without the two disks, the
+regions without the two flash banks.) One PCIe window goes with
+`highmem=off`; nothing else. `virt` builds its flash, `fw_cfg`, PCIe bridge, GPIO, clock and
+32 virtio slots unconditionally, and QEMU has no other machine type meant for KVM guests on
+arm64.
+
+## Options
+
+**A. Keep `virt`, with `highmem=off`.** One region fewer. Record that stock QEMU offers no
+smaller arm64 machine, and say in the threat model which regions are unused and what stands
+behind each (an empty virtio slot answers a probe with zeros; the PCIe bridge has no device
+behind it).
+
+**B. Our own QEMU**, built from pinned source with a machine type that has only what the
+product uses. Removes about 40 devices. It also ends "the host's packaged QEMU": we would
+ship, pin and update a QEMU, and carry a patch across its releases. (Such a build could
+install its own system-call allowlist, which would replace ADR 0010's preloaded library.)
+
+**C. Firecracker as the monitor on KVM hosts.** Its machine is a serial port, a clock, and
+one virtio slot per device configured; it runs under a system-call allowlist and a jailer
+already. It would answer #212, #213 and #214 together. Costs: it has no emulation mode, so
+nothing on that path can run in the sandbox or on hosted CI, only on the Pi; QEMU stays for
+every test under emulation and for macOS, so there are two monitors to keep; the guest needs
+Unikraft's Firecracker platform; the pool (paused QEMUs driven over QMP) has to be redone on
+Firecracker's API. The Pi already runs Firecracker for a baseline.
+
+## Decision (proposed)
+
+Option A now, and a spike of option C before anything is built for it.
+
+1. `highmem=off` on the product's command line, after the suites pass with it on the Pi.
+2. The unused regions listed in the threat model, by name, as residual surface.
+3. A spike, one or two days: does the product kernel boot and finish a run under Firecracker
+   on the Pi, with the two disks and the console? Its result decides whether option C
+   becomes a milestone of its own. ADR 0010's allowlist goes ahead meanwhile: it protects
+   every QEMU run, which option C would not replace under emulation or on macOS.
+4. Option B is not taken: a QEMU of our own is a larger trusted change than the devices it
+   removes.
+
+## Consequences
+
+- #213's acceptance criterion "the chosen trim, with counts before and after" is met by one
+  region. The measured answer is that `virt` cannot be trimmed from outside.
+- The attack-surface table's device row stays about where it is until option C is decided.
