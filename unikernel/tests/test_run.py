@@ -214,7 +214,12 @@ check("timeout: a short sleep within the deadline exits", r["status"] == "exit" 
 # #41: host memory follows the cap, not what the module tries to write. Control first: the
 # measure must see output it holds (a 32 MiB cap, filled), else the comparison proves nothing.
 MiB = 1 << 20  # io_flood writes 4 KiB at a time: 8 bytes of header each
-p, small = run("io_flood.wasm", str(MiB // 4), flags=["--max-output", str(MiB)])
+# The comparison's control fills the cap too (255 writes, the last that fit): wasmbox then
+# holds as much output in both runs, and the difference is the flood's alone. (It used to
+# hold a quarter of the cap, which left the 2 MiB bound under 1 MiB of margin: the Pi
+# measured 2056 KiB once.)
+FILL = 255 * 4096
+p, small = run("io_flood.wasm", str(FILL), flags=["--max-output", str(MiB)])
 p, big = run("io_flood.wasm", str(256 * MiB), flags=["--max-output", str(MiB)])
 p, held = run("io_flood.wasm", str(24 * MiB), flags=["--max-output", str(32 * MiB)])
 rss = [x.get("host_peak_rss_kib", 0) for x in (small, big, held)]
@@ -222,7 +227,8 @@ check("output: control: wasmbox's peak RSS grows with output it holds (24 MiB)",
       held["status"] == "exit" and held["stdout_bytes"] == 24 * MiB and
       rss[2] - rss[0] > 16 * 1024, (rss, held["status"]))
 check("output: a 256 MiB flood at a 1 MiB cap costs wasmbox no more than the cap",
-      small["status"] == "exit" and big["status"] == "output-limit" and
+      small["status"] == "exit" and small["stdout_bytes"] == FILL and
+      big["status"] == "output-limit" and
       MiB - 4096 < big["stdout_bytes"] < MiB and abs(rss[1] - rss[0]) < 2048,
       (rss, big["status"], big["stdout_bytes"]))
 if "qemu_peak_rss_kib" in big:  # host QEMU (Linux) only
