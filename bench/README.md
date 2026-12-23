@@ -285,6 +285,49 @@ cgroups, no pooled run fell back cold) and `m2-cpu-20261219T034611Z-c00fba83bfa6
   quartiles don't overlap; for pooled they do (host 255–263, off 260–269 ms).
 - Making `off` the default is ADR 0008 (proposed).
 
+## M3.5: the first run under QEMU's allowlist, and what a run costs (#212)
+
+CI run 51418381733 (manual, the Pi under KVM, main at `365101d`) is the first whose benches
+ran with QEMU's system-call allowlist on (ADR 0010; `qemu_filter_cli` is `["on"]` in each
+result, and `["off", "on"]` in `m2-mem`, whose emulation arms the list doesn't apply to).
+The same run passed the host-call corpus under the list, 840/840. Its files:
+`m1-20261223T204129Z-365101d5c7e3.json`, `m2-mem-20261223T204238Z-365101d5c7e3.json`,
+`m2-cpu-20261223T204612Z-365101d5c7e3.json`, `m2-coldstart-20261223T204749Z-365101d5c7e3.json`,
+`aot-20261223T205635Z-365101d5c7e3.json`, `m3-limits-20261223T210115Z-365101d5c7e3.json`.
+
+`wasmbox run` hello, end to end, against the last cold-start result
+(`m2-coldstart-20261219T034749Z-c00fba83bfa6.json`, four days and many changes earlier).
+**This is not a controlled comparison**: the two runs differ by everything merged between
+them, not by the list alone.
+
+| THP host, medians of 15 | 19 Dec | 23 Dec, list on | change |
+|---|---|---|---|
+| cold `wasmbox run` hello | 429.6 ms | 457.8 ms | +28.2 ms |
+| pooled `wasmbox run` hello | 257.3 ms | 284.4 ms | +27.1 ms |
+| the CLI's imports (`python_start` to `imported`) | 81.0 ms | 103.0 ms | +22 ms |
+| cold: the spawn (`cold_spawn` to `cold_spawned`) | 2.8 ms | 16.0 ms | +13 ms |
+| cold: while QEMU lives (`cold_spawned` to `cold_reaped`) | 260.5 ms | 252.5 ms | −8 ms |
+| pooled: go to exit (`pool_cont` to `pool_reaped`) | 90.5 ms | 96.3 ms | +6 ms |
+| `base` variant (QEMU started by the bench, no list; its command changed too), spawn to exit | 261.2 ms | 255.2 ms | −6 ms |
+
+- **Most of the difference is not the list.** About 22 ms is the CLI's imports, the same
+  cold and pooled, list or no list. Under `python3 -X importtime` in the development
+  sandbox the CLI's own modules that are new since 19 December are `wbaot` (the AOT path:
+  `ctypes`, `hashlib`) and what it loads; not measured on the Pi. It is tracked apart from
+  the list.
+- **What could be the list's:** the cold spawn's +13 ms (a cold QEMU is now started through a
+  Python `preexec_fn`, its jail's, which predates the list; #105 measured such a step at
+  about 7 ms. The list's program is built inside that interval too), and +6 ms from go to exit on the pooled path. `base`,
+  which no list covers, is 6 ms quicker, but it is no control either: its command gained
+  `highmem=off` and QEMU's `-sandbox` between the two runs. The cpufreq read after the `cli`
+  section was 1.5 GHz then and 1.8 GHz now, and the sections ran in the opposite order.
+- **A same-commit number is still to measure.** `m2_coldstart.py` now runs a third CLI
+  section where the list is the default, `cli_filter_off`: the `cli` section again with
+  `--qemu-filter off` for the pool and the CLI, the three sections in a seeded random order.
+  The next manual run gives the difference between `cli` and `cli_filter_off` on one day,
+  one commit. The sections run one after the other, so a difference of a few ms (the size
+  expected on the pooled path) will sit within the drift between sections, as #105's did.
+
 ## AOT: what wamrc costs, and large modules (#121)
 
 For ADR 0009's question, whether AOT should be the default, `bench/aot.py` measures on the Pi:
