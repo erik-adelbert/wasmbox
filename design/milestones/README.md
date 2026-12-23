@@ -66,6 +66,15 @@ accepted on 2026-12-21, is in `m3-proposal.md`. Its issues are #179–#189.
 - Continuous fuzzing of the host interface (WASI shims, loader) with crash triage.
 - Comparison table of attack surface (syscalls or hypercalls reachable) against the baselines.
 
+## M3.5: a smaller host surface (order decided by Erika, 2026-12-23; plan not yet written)
+
+Goal: close the widest gaps the M3 attack-surface table showed, in this order
+(`report/wasmbox-tr.md` section 7).
+
+- An allowlist of system calls for QEMU once the guest runs, `ioctl` by request (#212).
+- A smaller machine: fewer devices in the guest's reach (#213).
+- G2 tier 2: a uid or namespaces per slot (#214), after the two above.
+
 ## M4: Confidential WASM execution with attestation (proposed)
 
 Goal: run modules in a confidential VM and prove which code ran.
