@@ -401,6 +401,33 @@ minute. As your admin user, like 6e. The only step that needs root is installing
 - [x] Copy `~/m3-surface.json` into this repo's `bench/results/` on your Mac and tell Claude,
   who commits it and fills the table.
 
+## 6i. Pi: the surface script again, with QEMU's rare paths (#212)
+
+The same script as 6h now also traces eleven rarer runs (a timeout's kill, an idle guest, a
+refused module, the memory limits, large memory, output and stdin, a grant over its cap):
+the allowlist of ADR 0010 is drawn from what they show. Several minutes (not measured on the
+Pi). As your admin user.
+
+- [ ] On the Pi, in one go (the same lines as 6h; `strace` is already there):
+  ```bash
+  cd ~
+  R=erik-adelbert/wasmbox
+  read -r RUN SHA < <(gh run list -R $R -w unikernel -b main -s success -L 1 --json databaseId,headSha -q '.[0]|"\(.databaseId) \(.headSha)"')
+  rm -rf ~/wb-surface ~/wb-surface-work && git clone -q https://github.com/$R ~/wb-surface && git -C ~/wb-surface checkout -q "$SHA"
+  gh run download "$RUN" -R $R -n uk-m1 -D ~/wb-surface-work/out
+  gh run download "$RUN" -R $R -n uk-aot -D ~/wb-surface-work/out
+  chmod 755 ~/wb-surface-work/out/wamrc/lib/ld-linux-aarch64.so.1
+  cd ~/wb-surface && git fetch -q origin main && git checkout -q origin/main -- bench/m3_surface.py
+  grep -q '^RARE = ' bench/m3_surface.py || echo "STOP: the script on main is too old, tell Claude"
+  sudo sysctl -w kernel.yama.ptrace_scope=1
+  WASMBOX_WORK=~/wb-surface-work bench/m3_surface.py --out ~/m3-surface-rare.json; sudo sysctl -w kernel.yama.ptrace_scope=2
+  ```
+  It prints, per mode, a line for the common workloads and two for the rare paths (the calls
+  they add), then the devices and the exit counters. The last line must read
+  `kernel.yama.ptrace_scope = 2`.
+- [ ] Copy `~/m3-surface-rare.json` into this repo's `bench/results/` on your Mac and tell
+  Claude.
+
 ## 7. Your recurring role
 
 - Sign PRs labeled `harness`. Claude pushes them with a stale `harness.lock` (the hooks only warn),

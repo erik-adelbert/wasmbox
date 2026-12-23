@@ -36,7 +36,10 @@ TCG, `-cpu cortex-a72`:
 **M3.5 (a smaller host surface) started 2026-12-23** on Erika's word, before M3's sign-off
 (the report, #189, still awaits his review). Plan: `design/milestones/README.md`. #212: ADR
 0010 proposed (a preloaded library installs QEMU's allowlist at the first `KVM_RUN`; a spike
-works under emulation), waiting for Erika; next the rare-path corpus in `bench/m3_surface.py`.
+works under emulation), waiting for Erika. The rare-path corpus is in `bench/m3_surface.py`
+(under emulation it shows one call the common workloads don't, `pwritev`); it awaits one run
+on the Pi (`design/erika.md` 6i). #213: ADR 0011 proposed (stock `virt` can't be trimmed:
+one region; Firecracker spike proposed), waiting for Erika.
 
 - `main` is pushed and Erika's signing key is the trusted signer. The repo is **public**, with the
   `main` ruleset (Terraform), fork-PR approval required, and a fine-grained, repo-scoped token in

@@ -85,8 +85,9 @@ Goal: close the widest gaps the M3 attack-surface table showed, in this order
 
 - What a boot touches: Unikraft's probes on the board, mapped from the guest's source and
   from a trace of the regions a boot reads and writes.
-- ADR 0011 (proposed): `virt` with options, or another machine type; what each removes.
-- The trim, with device and region counts before and after, and cold start and memory.
+- ADR 0011 (proposed): `virt`'s options remove one region; a QEMU of our own or Firecracker
+  would remove the rest. Proposed: `highmem=off`, the unused regions named as residue, and
+  a spike of Firecracker on the Pi before deciding more.
 
 **3. G2 tier 2: a uid or namespaces per slot (#214)**, after the two above.
 
