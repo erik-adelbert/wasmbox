@@ -43,8 +43,10 @@ on `run` and `pool`, off by default (#222); nothing of it has run under KVM. Its
 (`tests/security/qemu/test_filter.py`, 100 checks under emulation) and CI steps are in a
 protected tree (#223). Under KVM on the Pi, twice (main at `5680038` and `157cbe3`):
 `test_filter` 126/126, cold and pooled, interpreted and AOT, QEMU 8.2 inside the list.
-Next: a few hundred iterations on the Pi for the start-up-tail race, then on by default,
-the suites again, the cost.
+Next, as the ADR's decision 6 stages it: the Pi's `kvm` job runs every suite both ways
+(a `harness` PR: a matrix on `WASMBOX_QEMU_FILTER`; several hundred cold runs under the
+list, which also covers the start-up-tail race); then on by default (a second `harness`
+PR: the test asserts the default), the matrix removed, the cost.
 **#213:** `highmem=off` is on the product's command line (guests up to 3 GiB; checked in `test_run.py`; the Pi's suites pass with it under KVM, main at `157cbe3`) and the residue is named in the threat model. Left: the Firecracker spike on the Pi.
 
 - `main` is pushed and Erika's signing key is the trusted signer. The repo is **public**, with the

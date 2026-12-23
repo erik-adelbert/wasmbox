@@ -169,7 +169,8 @@ def qemu_seccomp(pid, parent):
     end, n = time.monotonic() + 2, base
     while time.monotonic() < end:
         n = int(status_field(pid, "Seccomp_filters"))
-        if n == base + 2 and status_field(pid, "Seccomp") == "2":
+        # a third from its first KVM_RUN where its allowlist is on (ADR 0010)
+        if n in (base + 2, base + 3) and status_field(pid, "Seccomp") == "2":
             return "ok"
         time.sleep(0.01)
     return "filters %d, its parent's %d" % (n, base)
