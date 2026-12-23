@@ -77,7 +77,11 @@ Firecracker's API. The Pi already runs Firecracker for a baseline.
 Option A now, and a spike of option C before anything is built for it.
 
 1. `highmem=off` on the product's command line, after the suites pass with it on the Pi.
-2. The unused regions listed in the threat model, by name, as residual surface.
+   (Done in #213's first PR, for guests up to 3 GiB of RAM: the option leaves no room for
+   more, so a larger guest keeps the high window. `unikernel/tests/test_run.py` checks the
+   command line.)
+2. The unused regions listed in the threat model, by name, as residual surface. (Done in
+   the same PR: `design/threat-model.md`, "What was trimmed, and what stays".)
 3. A spike, one or two days: does the product kernel boot and finish a run under Firecracker
    on the Pi, with the two disks and the console? Its result decides whether option C
    becomes a milestone of its own. ADR 0010's allowlist goes ahead meanwhile: it protects

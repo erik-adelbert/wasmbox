@@ -11,6 +11,7 @@ import os
 import subprocess
 import sys
 import tempfile
+import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 WASMBOX = os.path.join(os.path.dirname(HERE), "host", "wasmbox")
@@ -141,6 +142,47 @@ p, r = run("io_spin.wasm", flags=["--timeout", "8"])
 check("timeout keeps the output written before it", p.returncode == 124 and
       p.stdout == b"started\n" and r["stderr_bytes"] == 9 and
       p.stderr.startswith(b"spinning\nwasmbox: timeout"), (p.stdout, p.stderr, r))
+
+
+
+def machine_of(*flags):
+    """The -machine argument of the QEMU a spinning run starts, or None (QEMU in a
+    container isn't this process's grandchild)."""
+    spin = subprocess.Popen([sys.executable, WASMBOX, "run", "--timeout", "5"] + list(flags) +
+                            [os.path.join(MODS, "io_spin.wasm")],
+                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    found = None
+    while found is None and spin.poll() is None:
+        for pid in [d for d in os.listdir("/proc") if d.isdigit()]:
+            try:
+                with open("/proc/%s/stat" % pid) as f:
+                    ppid = int(f.read().rsplit(")", 1)[1].split()[1])
+                with open("/proc/%s/cmdline" % pid, "rb") as f:
+                    cmd = f.read().split(b"\0")
+            except (OSError, ValueError, IndexError):
+                continue
+            if ppid == spin.pid and b"-machine" in cmd:
+                found = cmd[cmd.index(b"-machine") + 1].decode()
+        time.sleep(0.02)
+    spin.wait()
+    return found
+
+
+# ADR 0011: the machine has no PCIe window above 4 GiB, unless the guest's RAM needs the room.
+if not os.path.isdir("/proc/self"):
+    print("  skip  the machine is virt with highmem=off: no /proc here")
+else:
+    m = machine_of()
+    if m is None:
+        print("  skip  the machine is virt with highmem=off: QEMU isn't a child here")
+    else:
+        check("the machine is virt with highmem=off", m.split(",")[0] == "virt" and
+              "highmem=off" in m.split(","), m)
+        m = machine_of("--guest-ram", "3072")
+        check("at 3 GiB of guest RAM too", m is None or "highmem=off" in m.split(","), m)
+        m = machine_of("--guest-ram", "3073")
+        check("above 3 GiB the high window stays (the RAM wouldn't fit under it)",
+              m is None or "highmem=off" not in m.split(","), m)
 
 p, r = run("io_reactor.wasm")
 check("no _start: refused", p.returncode == 126 and r["status"] == "refused", r)

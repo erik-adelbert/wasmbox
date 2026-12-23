@@ -53,8 +53,10 @@ if [[ -z "$accel" ]]; then
 fi
 case "$accel" in
   # gic-version=host follows the host's interrupt controller (GICv2 on the Pi 4).
-  kvm) machine=(-machine "virt,gic-version=host" -accel kvm -cpu host); limit="${limit:-60}" ;;
-  tcg) machine=(-machine virt -cpu cortex-a72); limit="${limit:-300}" ;;
+  # highmem=off: as the product (ADR 0011).
+  kvm) machine=(-machine "virt,gic-version=host,highmem=off" -accel kvm -cpu host)
+       limit="${limit:-60}" ;;
+  tcg) machine=(-machine "virt,highmem=off" -cpu cortex-a72); limit="${limit:-300}" ;;
   *) echo "accel must be kvm or tcg" >&2; exit 2 ;;
 esac
 if command -v timeout >/dev/null; then to=(timeout "$limit")

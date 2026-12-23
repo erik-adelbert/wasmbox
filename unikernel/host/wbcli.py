@@ -395,15 +395,22 @@ def host_ram_mib():
 SANDBOX = ["-sandbox", "on,obsolete=deny,elevateprivileges=deny,spawn=deny,resourcecontrol=deny"]
 
 
+HIGHMEM_OFF_MAX_MIB = 3072  # virt's RAM below 4 GiB starts at 1 GiB
+
+
 def qemu_command(accel, kernel, rootfs, tmp, timeout, tag, ram_mib, memory, fuel=None,
                  cpu_limit=None, max_output=0, tree_cap=0):
     """The QEMU command (a list) and the container name, if it runs in one."""
+    # highmem=off (ADR 0011): no PCIe window above 4 GiB, one emulated region fewer in the
+    # guest's reach. It is all `virt` lets us remove. It leaves 3 GiB for RAM: a guest
+    # larger than that (--memory near 4G) keeps the high window.
+    low = ",highmem=off" if ram_mib <= HIGHMEM_OFF_MAX_MIB else ""
     if accel == "kvm":
-        machine = ["-machine", "virt,gic-version=host", "-accel", "kvm", "-cpu", "host"]
+        machine = ["-machine", "virt,gic-version=host" + low, "-accel", "kvm", "-cpu", "host"]
     else:
         # tb-size: TCG's code buffer, 1 GiB by default; 128 MiB keeps QEMU inside a pool slot's
         # memory.max (guest RAM + --memory-overhead).
-        machine = ["-machine", "virt", "-accel", "tcg,tb-size=128", "-cpu", "cortex-a72"]
+        machine = ["-machine", "virt" + low, "-accel", "tcg,tb-size=128", "-cpu", "cortex-a72"]
     fstab = 'vfs.fstab=[ "none:/:ramfs" "initrd0:/:extract" "none:/dev:devfs" ]'
 
     def args(k, r, d, linux):

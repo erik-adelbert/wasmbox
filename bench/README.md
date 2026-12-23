@@ -68,7 +68,7 @@ Without KVM, `m1.py` refuses; `--allow-tcg` exists for development only and mark
 - guest RAM: 64 MiB, 1 GiB or 4 GiB;
 - no virtio-blk disks (M1's initrd path);
 - M1's `-nographic` console;
-- `highmem=off` or `acpi=off`;
+- `acpi=off`, or the machine without `highmem=off` (the product has had it since ADR 0011; runs before that have a `highmem-off` variant instead);
 - `-no-user-config`;
 - the kernel `Image` padded to 16 MiB.
 
