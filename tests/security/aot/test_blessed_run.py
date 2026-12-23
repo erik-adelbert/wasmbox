@@ -115,6 +115,8 @@ def run(scratch, qjs, wasm):
             os.makedirs(os.path.join(w, "out", k))
             shutil.copy(os.path.join(OUT, k, "wasmbox_qemu-arm64"), os.path.join(w, "out", k))
         shutil.copy(os.path.join(OUT, "hello.wasm"), os.path.join(w, "out"))
+        if os.path.isdir(os.path.join(OUT, "shim")):  # QEMU's allowlist library (ADR 0010)
+            shutil.copytree(os.path.join(OUT, "shim"), os.path.join(w, "out", "shim"))
         os.makedirs(os.path.join(w, "out", "blessed"))
         if aot:
             shutil.copy(wbblessed.aot_file(WORK, qjs), wbblessed.aot_file(w, qjs))
