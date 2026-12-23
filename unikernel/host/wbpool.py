@@ -297,6 +297,23 @@ def thp_off_self():
         raise OSError(ctypes.get_errno(), "prctl(PR_SET_THP_DISABLE) failed")
 
 
+# QEMU's allowlist (ADR 0010; wbjail.run_program): wbjail's filter, QEMU's own, and the list.
+RUN_FILTERS = 3
+UNFILTERED = "the guest ran without QEMU's system-call allowlist (ADR 0010)"
+FILTER_GRACE = 0.5  # seconds a running slot's QEMU may show too few filters
+
+
+def _seccomp_filters(pid):
+    """How many seccomp filters the process has (Linux 5.9+), or None."""
+    try:
+        for line in _read("/proc/%d/status" % pid).splitlines():
+            if line.startswith("Seccomp_filters:"):
+                return int(line.split()[1])
+    except (OSError, ValueError, IndexError):
+        pass
+    return None
+
+
 def _slot_child(parent, cgroup_procs, thp="host", jail=None):
     """In the QEMU child, before exec: into the slot's cgroup first (everything after is
     accounted there), no core dump of guest RAM, preferred by the OOM killer, killed if the
@@ -431,6 +448,8 @@ class Slot:
             raise
         os.set_blocking(self.proc.stdout.fileno(), False)
         self.state = "spawned"
+        self.filter_checked = False
+        self.filter_seen = None  # when the count was first found short
         self.born = time.monotonic()
         self.paused_at = None
         self.taken_at = None
@@ -471,8 +490,13 @@ class Pool:
 
     def __init__(self, root, size, make_cmd, make_output, limits, kernel, accel,
                  max_age=3600.0, log=None, cgroup=None, memory_overhead=256 << 20, thp="host",
-                 confine=None):
+                 confine=None, qemu_filter=False):
         self.root = root
+        # The slots' QEMUs get their allowlist at the first KVM_RUN (ADR 0010; confine sets
+        # it up): checked on each run when the guest first prints.
+        self.qemu_filter = bool(qemu_filter)
+        # Above the pool's own count: a filter the pool runs under is inherited by QEMU.
+        self.filters_needed = (_seccomp_filters(os.getpid()) or 0) + RUN_FILTERS
         self.confine = confine  # confine(slot_dir): the slot's QEMU's jail (wbjail), or None
         self.cgroup_path = cgroup  # a delegated cgroup v2 directory, or None: no cgroups
         self.cgroups = None
@@ -714,6 +738,7 @@ class Pool:
             s.error = "no go within %ds of take" % self.take_timeout
             self.kill_proc(s)
         elif s.state == "running" and not s.killed:
+            self.filter_ok(s)
             if now >= s.deadline:
                 s.stopped = s.stopped or "timeout"
                 self.kill_proc(s)
@@ -862,6 +887,7 @@ class Pool:
                 states = [s.state for s in self.slots]
                 st = {k: states.count(k) for k in ("spawned", "paused", "taken", "running")}
                 st.update(accel=self.accel, thp=self.thp, kernel_sha256=self.kernel_sha256,
+                          qemu_filter="on" if self.qemu_filter else "off",
                           cgroup=self.cgroups.path if self.cgroups else None,
                           slot_memory_max=self.slot_memory_max if self.cgroups else None,
                           limits=self.limits)
@@ -886,6 +912,11 @@ class Pool:
         if "thp" in match and match["thp"] != self.thp:
             self.send(c, jframe({"ok": False, "error": "the pool runs THP %s" % self.thp}))
             return
+        mine = "on" if self.qemu_filter else "off"
+        if match.get("qemu_filter", mine) != mine:
+            self.send(c, jframe({"ok": False,
+                                 "error": "the pool runs QEMU's allowlist %s" % mine}))
+            return
         want = match.get("kernel_sha256", self.kernel_sha256)
         if want is None and self.kernel_stat is not None and \
                 match.get("kernel_stat") == self.kernel_stat:
@@ -906,7 +937,7 @@ class Pool:
             fds = [os.open(s.in_path, os.O_RDWR | os.O_CLOEXEC),
                    os.open(s.out_path, os.O_RDWR | os.O_CLOEXEC)]
             msg = jframe({"ok": True, "slot": s.id, "limits": self.limits, "accel": self.accel,
-                          "thp": self.thp,
+                          "thp": self.thp, "qemu_filter": "on" if self.qemu_filter else "off",
                           "kernel": os.path.basename(os.path.dirname(self.kernel)),
                           "kernel_sha256": s.kernel_sha256,
                           "cgroup": bool(self.cgroups),
@@ -1021,11 +1052,33 @@ class Pool:
             self.sel.unregister(s.proc.stdout)
             s.eof = True
             return
+        if s.state == "running" and not self.filter_ok(s):
+            return
         if s.state == "running" and s.client is not None:
             self.send(s.client, frame(b"C", data), console=True)
         elif s.state in ("spawned", "paused", "taken"):
             s.pre += data
             del s.pre[:-PRE_RUN_KEEP]
+
+    def filter_ok(self, s):
+        """A running slot's QEMU is under its allowlist, or not yet known not to be. Called
+        on every console read and tick until the count is there. Console bytes mean the
+        guest printed, so KVM_RUN has happened; but QEMU's own words can come first (its
+        stderr is on this pipe), so the count may be short for FILTER_GRACE from the first
+        look. Past that the slot is killed, and False returned."""
+        if not self.qemu_filter or s.filter_checked or s.killed:
+            return True
+        n = _seccomp_filters(s.proc.pid)
+        now = time.monotonic()
+        if n is not None and n >= self.filters_needed:
+            s.filter_checked = True
+        elif s.filter_seen is None:
+            s.filter_seen = now
+        elif now - s.filter_seen > FILTER_GRACE:
+            s.error = UNFILTERED
+            self.kill_proc(s)
+            return False
+        return True
 
     def kill_proc(self, s):
         """SIGKILL, the whole slot's cgroup too; never waits: tick() reaps and finishes it."""
@@ -1069,6 +1122,8 @@ class Pool:
                 pass
             s.qmp.close()
             s.qmp = None
+        if was == "running" and self.qemu_filter and not s.filter_checked and not s.error:
+            s.error = UNFILTERED  # gone before its filters were ever seen: not vouched for
         oom = self.cgroups.oom(s.id) if self.cgroups else None
         if oom and not (s.killed and s.stopped):  # the cause: what followed (QMP closed) isn't
             s.error = ("QEMU passed the slot's memory limit (%d MiB)" % (

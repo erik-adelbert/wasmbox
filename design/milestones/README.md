@@ -66,14 +66,14 @@ accepted on 2026-12-21, is in `m3-proposal.md`. Its issues are #179–#189.
 - Continuous fuzzing of the host interface (WASI shims, loader) with crash triage.
 - Comparison table of attack surface (syscalls or hypercalls reachable) against the baselines.
 
-## M3.5: a smaller host surface (order decided by Erika, 2026-12-23; plan proposed)
+## M3.5: a smaller host surface (order decided by Erika, 2026-12-23)
 
 Goal: close the widest gaps the M3 attack-surface table showed, in this order
 (`report/wasmbox-tr.md` section 7).
 
 **1. An allowlist of system calls for QEMU once the guest runs (#212).**
 
-- ADR 0010 (proposed): a preloaded library installs the list at the first `KVM_RUN`.
+- ADR 0010 (accepted): a preloaded library installs the list at the first `KVM_RUN`.
 - A corpus of QEMU's rare paths, added to `bench/m3_surface.py`: errors, a full output
   disk, each limit's kill, the pool's handoff and reset, a slot that exits by itself. One
   run on the Pi by Erika (`strace` needs him there).
@@ -85,8 +85,8 @@ Goal: close the widest gaps the M3 attack-surface table showed, in this order
 
 - What a boot touches: Unikraft's probes on the board, mapped from the guest's source and
   from a trace of the regions a boot reads and writes.
-- ADR 0011 (proposed): `virt`'s options remove one region; a QEMU of our own or Firecracker
-  would remove the rest. Proposed: `highmem=off`, the unused regions named as residue, and
+- ADR 0011 (accepted): `virt`'s options remove one region; a QEMU of our own or Firecracker
+  would remove the rest. Decided: `highmem=off`, the unused regions named as residue, and
   a spike of Firecracker on the Pi before deciding more.
 
 **3. G2 tier 2: a uid or namespaces per slot (#214)**, after the two above.

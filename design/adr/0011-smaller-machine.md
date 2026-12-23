@@ -1,6 +1,6 @@
 # ADR 0011: a smaller machine for the guest
 
-- Status: proposed
+- Status: accepted (Erika, 2026-12-23: "adr 11: ok")
 - Date: 2026-12-23
 - Deciders: Erika
 - Issue: #213 (milestone M3.5)
@@ -72,7 +72,7 @@ every test under emulation and for macOS, so there are two monitors to keep; the
 Unikraft's Firecracker platform; the pool (paused QEMUs driven over QMP) has to be redone on
 Firecracker's API. The Pi already runs Firecracker for a baseline.
 
-## Decision (proposed)
+## Decision
 
 Option A now, and a spike of option C before anything is built for it.
 

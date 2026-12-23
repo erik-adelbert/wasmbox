@@ -1,6 +1,6 @@
 # ADR 0010: an allowlist of system calls for QEMU once the guest runs
 
-- Status: proposed
+- Status: accepted (Erika, 2026-12-23: "adr 10: yes")
 - Date: 2026-12-23
 - Deciders: Erika
 - Issue: #212 (milestone M3.5)
@@ -77,7 +77,7 @@ read-only). No KVM here, so the trigger was the first console write instead.
 Not shown by the spike: anything under KVM, the pool, `ioctl` by request, `PROT_EXEC`
 refused, the cost.
 
-## Decision (proposed)
+## Decision
 
 Option B.
 
@@ -126,11 +126,14 @@ the last with arguments (`bench/README.md`, "Attack surface").
   `pwritev` with large output; `munmap` once). So the list is this union plus what the same
   code paths imply and no trace happened to show: a thread's exit and its stack's release
   are in; `restart_syscall`, `sigaltstack`, `gettid`, `nanosleep`, `sched_yield`,
-  `getrandom`, `brk`, `lseek`, `fstat`, `pwritev2`, `preadv2`, `fsync`, `fallocate` (QEMU's
-  block layer and glibc under other timings) are proposed too. About 47 calls.
+  `getrandom`, `brk`, `lseek`, `fstat` (and `newfstatat` on a descriptor, an older glibc's
+  `fstat`), `pwritev2`, `preadv2`, `fsync`, `clock_gettime` (QEMU's block layer and glibc
+  under other timings and versions) are added too. 48 calls.
 - **`ioctl`: 11 requests** of the 27 of QEMU's life: seven KVM requests on the vCPU and the
-  VM, the two vCPU-events requests, and `TCGETS` and `TCSETS` on the console. Nothing else
-  passes.
+  VM, the two vCPU-events requests, and `TCGETS` and `TCSETS` on the console. Added by
+  reasoning, for hosts unlike the Pi: the four terminal requests glibc 2.42 uses instead,
+  and `KVM_SET_DEVICE_ATTR`, with which QEMU saves a GICv3's tables when the VM stops.
+  Nothing else passes.
 - **No executable mapping, and no file mapping.** `mmap` and `mprotect` only with
   `PROT_NONE` or `PROT_READ|PROT_WRITE`; `mmap` only private and anonymous. Both are
   enforced by argument.
@@ -143,6 +146,23 @@ the last with arguments (`bench/README.md`, "Attack surface").
 - Not in the list, among what QEMU does while starting: `execve`, `socket`, `bind`,
   `listen`, `accept4`, `prctl`, `seccomp`, `memfd_create`, `io_uring_setup`, `signalfd4`,
   `epoll_create1`, `prlimit64`, `rt_sigaction`.
+
+## Implementation (first stage, behind the flag)
+
+`unikernel/host/wbshim.c` is the library; `unikernel/build.sh` builds it to
+`out/shim/wbshim.so` with its checksum. `wbjail.run_program` writes the list (181 BPF
+instructions) and `wbjail.Jail(shim=...)` hands it to QEMU in the environment, in hex: no
+extra file, no extra descriptor. `wasmbox run` and `wasmbox pool` take `--qemu-filter on|off`
+(default `$WASMBOX_QEMU_FILTER` where it applies, else off) and report `qemu_filter` in every
+result. When the guest first prints, the launcher or the pool reads QEMU's filter count from
+`/proc`; fewer than three above its own is a `host-error` and the run is killed. That check
+is the guard of decision 5, not the library: the loader only warns about a preload it cannot
+load, and a QEMU that is a wrapper script would shed it. A QEMU killed by the list
+(SIGSYS) is a `host-error` that says so, and `qemu_filter_kill` is set in the result.
+
+Under emulation in the sandbox: the list's decisions checked with a BPF interpreter; a run
+forced through the library without KVM is refused as unfiltered, as it should be. Under KVM:
+not yet run.
 
 ## Open
 
