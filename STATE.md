@@ -39,8 +39,10 @@ and ADR 0011 accepted by Erika the same day. **#212:** the list is drawn from th
 on the Pi (`bench/README.md`, "Attack surface": 34 calls with the guest running, 11 `ioctl`
 requests, nothing executable mapped) plus 13 calls added by reasoning. First stage in the
 tree: `wbshim.c` (built to `out/shim/wbshim.so`), `wbjail.run_program`, `--qemu-filter on|off`
-on `run` and `pool`, off by default; nothing of it has run under KVM. Next: its tests and
-CI steps (a `harness` PR), the Pi's suites with it on, then on by default, then the cost.
+on `run` and `pool`, off by default (#222); nothing of it has run under KVM. Its tests
+(`tests/security/qemu/test_filter.py`, 100 checks under emulation) and CI steps are in a
+`harness` PR awaiting Erika's signature; the Pi's `kvm` job is where the list first meets
+KVM. Then: on by default, the suites again, the cost.
 **#213:** `highmem=off` and the residue list to do; then the Firecracker spike on the Pi.
 
 - `main` is pushed and Erika's signing key is the trusted signer. The repo is **public**, with the
