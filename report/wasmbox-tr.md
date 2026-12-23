@@ -340,8 +340,8 @@ that something else matters more. In order of what each buys for its cost:
 3. **Tier 2 itself.** Worth having after the two above, and it needs root to set up, which
    changes how WasmBox is installed.
 
-**Recommendation to the owner:** keep tier 2 out of this milestone, as decided; open the
-next one with items 1 and 2, and take tier 2 after them. None of the three is built or
+**Decision** (the owner, 2026-12-23): tier 2 stays out of this milestone; the next one opens
+with items 1 and 2 (#212, #213), and tier 2 follows them (#214). None of the three is built or
 measured: this is an order of work argued from counts, not a result.
 
 ## 8. Answer to the question, so far

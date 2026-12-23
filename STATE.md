@@ -74,8 +74,9 @@ TCG, `-cpu cortex-a72`:
   (`design/erika.md` 6h). The baselines' rows by
   policy, read from Firecracker's and gVisor's sources, are in the threat model's section 9;
   they are not measured (#187 closed on Erika's decision, 2026-12-22). The G2 tier 2
-  assessment (#188) is in the report's section 7: tier 2 stays out; an allowlist for QEMU
-  and a smaller machine are recommended ahead of it, for Erika to accept or not.
+  assessment (#188) is in the report's section 7: tier 2 stays out of M3. Erika, 2026-12-23: the next
+  milestone (M3.5, a smaller host surface) opens with an allowlist for QEMU (#212) and a
+  smaller machine (#213); tier 2 after them (#214).
 
 ## Next (agent)
 
