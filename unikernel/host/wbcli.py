@@ -646,14 +646,15 @@ def finish(opts, result, out_path, out_size, proc, container, stopped, console, 
         (not container and (rc == -signal.SIGXCPU or (
             rc == -signal.SIGKILL and backstop_s is not None and
             result.get("qemu_cpu_ms", 0) >= backstop_s * 1000))))
-    if rc == -signal.SIGSYS:  # recorded whatever the status: the list missed a call
-        result["qemu_filter_kill"] = True
     if stopped == "unfiltered":
         result.update(status="host-error", error=UNFILTERED)
+    elif rc == -signal.SIGSYS:
+        # Whatever the module had time to say (ADR 0010, decision 4): a QEMU that left its
+        # list isn't vouched for, and a call the list misses must not pass unseen.
+        result.update(status="host-error", error=FILTER_KILL, console_tail=console.text(),
+                      qemu_filter_kill=True)
     elif out.status:  # the module finished: a limit that fired during shutdown doesn't count
         result.update(status=out.status[0], code=out.status[1])
-    elif rc == -signal.SIGSYS:
-        result.update(status="host-error", error=FILTER_KILL, console_tail=console.text())
     elif stopped == "timeout":
         result.update(status="timeout", error="no result within %ss" % opts.timeout)
     elif stopped == "cpu-limit" or rlimit_hit:
