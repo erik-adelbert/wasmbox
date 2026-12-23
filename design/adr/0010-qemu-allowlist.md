@@ -170,3 +170,18 @@ not yet run.
 - The calls added by reasoning are a judgment. The staged rollout is their test: a call
   outside the list kills the run, visibly, on the Pi's suites before the flag's default
   changes.
+
+## Staging notes (2026-12-23)
+
+- **A kill is a `host-error` whatever the module said.** The first stage kept the module's
+  status when QEMU was killed after the guest's status record and only set
+  `qemu_filter_kill`; no suite but `test_filter.py` reads that field, so a call the list
+  misses late in a run would have passed unseen. Decision 4 as written: the run's status
+  says so.
+- **The Pi's `kvm` job runs every suite both ways** (decision 6) through a matrix on
+  `WASMBOX_QEMU_FILTER`, until the list is on by default.
+- **A guest can make QEMU leave the list, and so end its own run.** Read from QEMU's
+  source, not tried: a write to the flash region turns the device to I/O mode, which is
+  `KVM_SET_USER_MEMORY_REGION`, outside the list. Without the list the write is absorbed;
+  with it QEMU is killed and the run is a `host-error`. The guest loses only its own run,
+  which it could always end. A test for it belongs with the on-by-default PR.
