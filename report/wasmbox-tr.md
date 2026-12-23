@@ -211,7 +211,8 @@ suites, which made CPython follow a stray pointer and asserted a trap, ended as 
 in one of three local runs under emulation (#199). The read stayed inside the module's own
 memory, where a stray pointer can happen to be usable: with CPython's hash seed fixed the case
 exited cleanly 40 times in 40. That is a wrong assumption in the test, not an escape. The
-case now reads 2 GiB away, outside linear memory, and trapped 160 times in 160.
+case now reads 2 GiB away, outside linear memory, and trapped 160 times in 160 under
+emulation and in its first run under KVM on the Pi.
 
 **Limit latency** (how far a module gets past each limit; Pi, KVM, 20 cold runs each,
 `bench/results/m3-limits-20261222T224144Z-5f6617818e57.json`):
@@ -248,8 +249,14 @@ host's Python.
 **The budgets are minutes.** The plan asked for a week of nightly runs, 5 to 20 minutes a
 target each night. "Nothing" means no crash and no failed check; UBSan recorded
 undefined-behaviour sites in both WAMR loaders, and those are not triaged. "Nothing found" in
-five minutes is weak evidence; the nightly job (an hour a night) is written and not yet running. This
-is the evaluation's thinnest part.
+five minutes is weak evidence. This is the evaluation's thinnest part.
+
+**The nightly job has run once.** It gives every target 57 minutes in all each night on a
+hosted arm64 runner (the WAMR interpreter loader 20, the AOT loader 10, the output parser 7,
+the others 5 each) and keeps the corpora from one night to the next. Its first scheduled run,
+on 2026-12-23, found nothing in any target: no crash, no failed check. UBSan recorded 3
+undefined-behaviour sites in the interpreter loader and 10 in the AOT loader, untriaged as
+before. One night is not the week the plan asked for.
 
 **What the targets check beyond memory errors.** The guest targets run the guest's own source
 files unchanged over a stand-in for Unikraft's interfaces and check that the output log is
@@ -368,12 +375,12 @@ measured: this is an order of work argued from counts, not a result.
 - **One machine.** Every performance number is from one Raspberry Pi 4, mostly one run per
   result; the fuzzing figures are from the development sandbox. No
   x86, no server-class ARM, no GICv3.
-- **Fuzzing time** is minutes per target. The week of nightly runs the plan set has
-  not started.
+- **Fuzzing time** is minutes per target, plus one nightly run of 57 minutes. The week of
+  nightly runs the plan set has only begun.
 - **Not attempted:** a VM escape, attacks on KVM or the host kernel, side channels (the
   guest's clock resolves about 18 ns), speculative execution, denial of service against the
   host beyond the stated limits.
-- **Not finished:** anything measured for the baselines' attack surface; the nightly fuzzing job.
+- **Not finished:** anything measured for the baselines' attack surface; the week of nightly fuzzing.
 - **The threat model is a draft**, with fifteen stated gaps, most of them open.
 - **Trusted without test:** the host kernel, KVM, firmware, the host's QEMU build (not
   pinned on the Pi), the user's own account.

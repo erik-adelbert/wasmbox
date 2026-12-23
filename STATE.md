@@ -55,7 +55,8 @@ TCG, `-cpu cortex-a72`:
   cache, each cleaned of inputs that reach an undefined-behavior site). The log has counts
   only and the issues name the target and the run; inputs and logs are uploaded only
   encrypted to the key in the repository variable `FUZZ_AGE_RECIPIENT`, which is Erika's to
-  set (`design/erika.md` 6g, optional). `bench/m3_limits.py` (#181) is a step of the Pi's
+  set (`design/erika.md` 6g, done). First scheduled run 2026-12-23: nothing found in any
+  target; 3 and 10 undefined-behavior sites in WAMR's two loaders. `bench/m3_limits.py` (#181) is a step of the Pi's
   `aot` bench job, on manual and weekly runs; first run 2026-12-22
   (`bench/results/m3-limits-20261222T224144Z-5f6617818e57.json`): at most 17 ms past
   `--timeout`, 48 ms of CPU past `--cpu-ms`, output and memory exact. Bounds agreed by Erika (100 ms each) and asserted under KVM in

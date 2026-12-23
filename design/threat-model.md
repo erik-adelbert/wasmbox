@@ -314,8 +314,8 @@ contained only by the checks compiled into that fixed code. The other points app
 - **G9. The parsers of attacker bytes are fuzzed only briefly** (M3, `fuzz/README.md`).
   Targets exist for WAMR's two loaders, the guest's input-disk parser and grant unpacker, and
   the host's output parser and copy-back extractor. Budgets so far are five to thirty
-  minutes a target; the nightly job (#185, not yet running) is what turns that into continuous
-  running.
+  minutes a target; the nightly job (#185, 57 minutes a night, first run 2026-12-23, nothing
+  found) is what turns that into continuous running.
   Found: seven unchecked fields in WAMR's AOT loader, one of them a write past a table's
   storage at instantiation. No attacker reaches that loader (the host compiles, the file is pinned, or it comes from the
   per-user cache, re-hashed on read: ADR 0009), so the seven checks WasmBox now carries
