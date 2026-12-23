@@ -47,7 +47,7 @@ From the module outward.
 | L1 | **WAMR's fast interpreter** (default) | wasm semantics: bounds-checked linear memory, typed calls, no access to native memory | WAMR 2.4.6, pinned (`unikernel/pins.sh`); behaviour tests (`unikernel/tests/`) |
 | L2 | **The guest** (Unikraft, one address space, EL1) | the import allowlist; grants in ramfs; output only through framed records; `--memory`; fuel; W^X on WAMR's mappings | ADR 0004, 0005, 0007; `tests/security/wasi/`, `runio/`, `wx/`; `unikernel/tests/test_run.py` |
 | L3 | **The VM** (KVM or TCG, QEMU's `virt` board) | the guest reaches only the board's devices (below), no network | ADR 0004; `wbcli.py` `qemu_command`; `tests/security/wasi/test_wasi.py` (no NIC) |
-| L4 | **QEMU on the host** | seccomp on Linux (#126); on a Linux host, a Landlock and seccomp jail: a filesystem allowlist, no network, Unix connects or ptrace (#135); under KVM on arm64 Linux, from the guest's first instruction, a system-call allowlist that kills QEMU on anything else (#212, ADR 0010). Pool slots also get a cgroup (unless `--cgroup none`). Cold runs get `RLIMIT_CPU` and no core dump only with `--cpu-ms` | ADR 0006; `wbcli.py`, `wbjail.py`; `unikernel/tests/test_pool.py`, `tests/security/qemu/test_confine.py`, `tests/security/qemu/test_filter.py` |
+| L4 | **QEMU on the host** | seccomp on Linux (#126); on a Linux host, a Landlock and seccomp jail: a filesystem allowlist, no network, Unix connects or ptrace (#135); under KVM on arm64 Linux, from the guest's first instruction, a system-call allowlist that kills QEMU on a call outside it (#212, ADR 0010). Pool slots also get a cgroup (unless `--cgroup none`). Cold runs get `RLIMIT_CPU` and no core dump only with `--cpu-ms` | ADR 0006; `wbcli.py`, `wbjail.py`; `unikernel/tests/test_pool.py`, `tests/security/qemu/test_confine.py`, `tests/security/qemu/test_filter.py` |
 | L5 | **Host-side limits and parsing** | `--timeout`, `--cpu-ms` (polled), the output disk's size; parse the output disk; validate copy-back | ADR 0004, 0005, 0007; `tests/security/runio/`, `limits/`, `wasi/test_grants.py` |
 
 **Each layer and what breaking it gives.** Breaking L1 (a memory-safety bug in WAMR's
@@ -472,11 +472,11 @@ only: none of these rows is measured yet, and a filter's length is not its stren
   `ioctl` limited to the requests seen, is the follow-up this table argues for.
 - **Since (#212, ADR 0010):** that allowlist is built and on by default where it applies
   (host QEMU under KVM on arm64 Linux): the calls of three traced Pi runs, rare paths
-  included, with their arguments, plus 13 added by reasoning. Every suite the Pi runs on a
+  included, with their arguments, plus 14 calls and five `ioctl` requests added by reasoning. Every suite the Pi runs on a
   push passed both ways, without it and under it (main at `b7a7038`). What it does not
   cover: QEMU's set-up, before the first `KVM_RUN`, still runs under the denylists alone;
-  emulation and macOS have no such filter; the manual and weekly host-call corpus has not
-  yet run under it; and the row above is read from the code, not yet re-measured by the
+  emulation and macOS have no such filter; the manual and weekly host-call corpus and bench jobs have
+  not yet run under it; and the row above is read from the code, not yet re-measured by the
   surface script.
 - **Not compared:** the devices and exits the baselines give their guests, and anything
   observed. gVisor has no VM devices at all; Firecracker's device set is small by design;

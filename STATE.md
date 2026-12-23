@@ -45,9 +45,12 @@ protected tree (#223). Under KVM on the Pi, twice (main at `5680038` and `157cbe
 `test_filter` 126/126, cold and pooled, interpreted and AOT, QEMU 8.2 inside the list.
 Every suite of a push ran both ways on the Pi, green (main at `b7a7038`), and the list
 is on by default where it applies (the second `harness` PR; `--qemu-filter off` for
-diagnosis). Left: the host-call corpus under it (the next manual or weekly run), the
-surface script's policy row re-measured, the cold-start cost (Erika starts the bench), a
-test for a guest that writes to flash, and the report.
+diagnosis). Left: the host-call corpus and the `bench` and `aot` jobs under it (the next manual or
+weekly run; never run filtered so far); the benches record `qemu_filter`, and
+`bench/m3_surface.py` says what it traces (its policy text still says two denylists; a
+discovery trace needs `--qemu-filter off`); then the policy row re-measured and the
+cold-start cost (Erika starts the bench); a test for a guest that writes to flash (#227); the
+report.
 **#213:** `highmem=off` is on the product's command line (guests up to 3 GiB; checked in `test_run.py`; the Pi's suites pass with it under KVM, main at `157cbe3`) and the residue is named in the threat model. Left: the Firecracker spike on the Pi.
 
 - `main` is pushed and Erika's signing key is the trusted signer. The repo is **public**, with the

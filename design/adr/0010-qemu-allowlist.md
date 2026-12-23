@@ -128,7 +128,8 @@ the last with arguments (`bench/README.md`, "Attack surface").
   are in; `restart_syscall`, `sigaltstack`, `gettid`, `nanosleep`, `sched_yield`,
   `getrandom`, `brk`, `lseek`, `fstat` (and `newfstatat` on a descriptor, an older glibc's
   `fstat`), `pwritev2`, `preadv2`, `fsync`, `clock_gettime` (QEMU's block layer and glibc
-  under other timings and versions) are added too. 48 calls.
+  under other timings and versions) are added too. 49 calls named: 47 allowed, and two
+  answered with an error number (`clone3`, `unlinkat`).
 - **`ioctl`: 11 requests** of the 27 of QEMU's life: seven KVM requests on the vCPU and the
   VM, the two vCPU-events requests, and `TCGETS` and `TCSETS` on the console. Added by
   reasoning, for hosts unlike the Pi: the four terminal requests glibc 2.42 uses instead,
@@ -153,7 +154,7 @@ the last with arguments (`bench/README.md`, "Attack surface").
 `out/shim/wbshim.so` with its checksum. `wbjail.run_program` writes the list (181 BPF
 instructions) and `wbjail.Jail(shim=...)` hands it to QEMU in the environment, in hex: no
 extra file, no extra descriptor. `wasmbox run` and `wasmbox pool` take `--qemu-filter on|off`
-(default `$WASMBOX_QEMU_FILTER` where it applies, else off) and report `qemu_filter` in every
+(off by default in this first stage; on by default since, see the staging notes) and report `qemu_filter` in every
 result. When the guest first prints, the launcher or the pool reads QEMU's filter count from
 `/proc`; fewer than three above its own is a `host-error` and the run is killed. That check
 is the guard of decision 5, not the library: the loader only warns about a preload it cannot
@@ -183,9 +184,12 @@ not yet run.
   `test_run` 87, `test_grants` 166, `test_traps` 188, `test_filter` 126), with no QEMU
   killed by the list. **The list is now on by default** where it applies, the matrix is
   gone, and `--qemu-filter off` or `WASMBOX_QEMU_FILTER=off` remain for diagnosis. Not yet
-  run under the list: the host-call corpus, which only manual and weekly runs include.
+  run under the list: what only manual and weekly runs include, the host-call corpus and
+  the `bench` and `aot` jobs (their launches through `wasmbox` are filtered from now on;
+  the benches don't record that yet).
 - **A guest can make QEMU leave the list, and so end its own run.** Read from QEMU's
   source, not tried: a write to the flash region turns the device to I/O mode, which is
   `KVM_SET_USER_MEMORY_REGION`, outside the list. Without the list the write is absorbed;
   with it QEMU is killed and the run is a `host-error`. The guest loses only its own run,
-  which it could always end. A test for it belongs with the on-by-default PR.
+  which it could always end. Not tested: it takes a kernel of the test's own that writes
+  there, and KVM; #227.

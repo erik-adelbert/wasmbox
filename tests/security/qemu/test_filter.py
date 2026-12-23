@@ -485,6 +485,9 @@ else:
     p, r = run("hello.wasm", flags=["--qemu-filter", "on"], env={"WASMBOX_QEMU_FILTER": "off"})
     check("and the flag wins over the variable", r.get("status") == "exit" and
           r.get("qemu_filter") == "on", r.get("qemu_filter"))
+    p, r = run("hello.wasm", flags=["--qemu-filter", "off"], env={"WASMBOX_QEMU_FILTER": "on"})
+    check("either way", r.get("status") == "exit" and r.get("qemu_filter") == "off",
+          r.get("qemu_filter"))
 
     def qemu_threads(parent, want, wait=60):
         """The seccomp filter counts of every thread of the QEMU that is a child of
@@ -549,8 +552,9 @@ else:
     for mode in ("", "--aot"):
         d = os.path.join(SCRATCH, "pool" + mode)
         pool = subprocess.Popen([sys.executable, WASMBOX, "pool", "--dir", d, "--size", "1",
-                                 "--cgroup", "none", "--qemu-filter", "on"] + (
-                                     [mode] if mode else []),
+                                 "--cgroup", "none"] + (
+                                     # the first pool by its default, the second by the flag
+                                     ["--qemu-filter", "on", mode] if mode else []),
                                 stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                                 stderr=subprocess.PIPE, start_new_session=True)
         sock = os.path.join(d, "pool.sock")
