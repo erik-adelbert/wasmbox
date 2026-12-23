@@ -63,6 +63,10 @@ jobs:
         run: make m1-test
       - name: make m1-run (TCG)
         run: make m1-run
+      # The list's decisions, the kernel enforcing it, the library on two threads; the
+      # product under the list needs KVM (the Pi's job).
+      - name: QEMU allowlist security tests (TCG host, issue 212)
+        run: PYTHONDONTWRITEBYTECODE=1 tests/security/qemu/test_filter.py
       # Benchmark-only inputs (bench/README.md), manual and weekly runs:
       - name: Build the quiet kernel (cold-start bench, issue 43)
         if: env.BENCH == 'true'
@@ -102,6 +106,8 @@ jobs:
           if-no-files-found: error
           path: |
             ${{ runner.temp }}/uk/out/product/wasmbox_qemu-arm64
+            ${{ runner.temp }}/uk/out/shim/wbshim.so
+            ${{ runner.temp }}/uk/out/shim/SHA256SUMS
             ${{ runner.temp }}/uk/out/tight/wasmbox_qemu-arm64
             ${{ runner.temp }}/uk/out/wxprobe/wasmbox_qemu-arm64
             ${{ runner.temp }}/uk/out/fuel/wasmbox_qemu-arm64
@@ -264,6 +270,11 @@ jobs:
         run: |
           chmod 755 "$WASMBOX_WORK/out/wamrc/lib/ld-linux-aarch64.so.1"
           PYTHONDONTWRITEBYTECODE=1 tests/security/aot/test_aot_cli.py
+      - name: QEMU allowlist security tests (KVM, issue 212)
+        if: ${{ !cancelled() }}
+        run: |
+          chmod 755 "$WASMBOX_WORK/out/wamrc/lib/ld-linux-aarch64.so.1"
+          PYTHONDONTWRITEBYTECODE=1 tests/security/qemu/test_filter.py
       - name: wasmbox run --aot through an --aot pool, security tests (KVM, issue 149)
         if: ${{ !cancelled() }}
         run: |
