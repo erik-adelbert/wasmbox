@@ -60,7 +60,9 @@ a native probe kernel:
   without it, cold and pooled, interpreted and AOT; every thread of a running guest's QEMU
   has three filters more than the test, cold and pooled; a library that does not load stops
   the run with a host-error (the launcher's count is the guard); a run that asks for no list
-  does not take a slot that has one. Under emulation the flag is refused and those checks are skipped by name.
+  does not take a slot that has one; the list is on by default, and the flag or the variable turns it off.
+  Under emulation the flag is refused, the default doesn't apply, and those checks are
+  skipped by name.
 - `aot/`: the aot kernel's input rules (#146, ADR 0009 decisions 2 and 3). `test_aot_kernel.py`
   boots `aottest` (the aot kernel's code, built apart: the test launcher never boots crafted
   marked disks on `aot`): a marked disk with a real `.aot` runs; refused, each by its rule, with

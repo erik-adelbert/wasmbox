@@ -187,18 +187,7 @@ jobs:
     needs: [build, build-aot]
     if: vars.KVM_RUNNER == 'true' && github.event_name != 'pull_request'
     runs-on: [self-hosted, linux, arm64, kvm]
-    # Every suite both ways while QEMU's system-call allowlist is staged (ADR 0010, decision
-    # 6): without it, then with it on by the environment's default. One Pi: one at a time.
-    # To go when the list is on by default.
-    strategy:
-      fail-fast: false
-      max-parallel: 1
-      matrix:
-        qemu_filter: ["off", "on"]
-    env:
-      WASMBOX_QEMU_FILTER: ${{ matrix.qemu_filter }}
-    # A push to main takes about 30 minutes each way; manual and weekly runs add the
-    # host-call corpus.
+    # A push to main takes about 30 minutes; manual and weekly runs add the host-call corpus.
     timeout-minutes: 75
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -235,8 +224,7 @@ jobs:
             exit 1
           fi
           echo "+cpu +memory +pids" > "$svc/cgroup.subtree_control"
-          # job-cleanup.sh removes it; one per leg, should the first's still be there
-          pool="$svc/wasmbox-pool-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT-$WASMBOX_QEMU_FILTER"
+          pool="$svc/wasmbox-pool-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"  # job-cleanup.sh removes it
           mkdir "$pool"
           echo "WASMBOX_POOL_CGROUP=$pool" >> "$GITHUB_ENV"
           echo "WASMBOX_POOL_REQUIRE_CGROUP=1" >> "$GITHUB_ENV"
@@ -312,7 +300,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: unikernel-kvm-logs-filter-${{ matrix.qemu_filter }}
+          name: unikernel-kvm-logs
           retention-days: 14
           path: ${{ runner.temp }}/uk/out/tests/*.log
 

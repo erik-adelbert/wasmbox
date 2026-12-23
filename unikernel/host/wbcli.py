@@ -589,9 +589,9 @@ def shim_path():
 
 def qemu_filter(asked, accel, container):
     """Whether QEMU gets its allowlist (ADR 0010): True or False. It applies to host QEMU
-    under KVM on arm64 Linux. Asked for by flag where it can't apply, it is an error; asked
-    for by the environment, it is on where it applies."""
-    want = asked or os.environ.get("WASMBOX_QEMU_FILTER") or "off"
+    under KVM on arm64 Linux, and is on there unless the flag or the environment says off
+    (for diagnosis). Asked for by flag where it can't apply, it is an error."""
+    want = asked or os.environ.get("WASMBOX_QEMU_FILTER") or "on"
     if want not in ("on", "off"):
         raise RuntimeError("WASMBOX_QEMU_FILTER: on or off")
     applies = accel == "kvm" and not container and sys.platform.startswith("linux") and \
@@ -1061,8 +1061,9 @@ def main(start=None, test=False):
                    "match only when this is given")
     r.add_argument("--qemu-filter", choices=["on", "off"],
                    help="QEMU's system-call allowlist from its first KVM_RUN (ADR 0010): KVM "
-                   "on an arm64 Linux host only. Default: $WASMBOX_QEMU_FILTER where it "
-                   "applies, else off; with --pool, a slot must match only when this is given")
+                   "on an arm64 Linux host only, and on there by default "
+                   "($WASMBOX_QEMU_FILTER); off is for diagnosis; with --pool, a slot must "
+                   "match only when this is given")
     r.add_argument("--kernel")
     r.add_argument("--rootfs")
     r.add_argument("--pool", help="a pool's socket: run in one of its paused QEMUs if one "
@@ -1087,8 +1088,9 @@ def main(start=None, test=False):
                    help="the slots' transparent huge pages: off (the default, ADR 0008) or "
                    "the host's setting")
     p.add_argument("--qemu-filter", choices=["on", "off"],
-                   help="the slots' QEMUs under the system-call allowlist (ADR 0010; default "
-                   "$WASMBOX_QEMU_FILTER where it applies, else off)")
+                   help="the slots' QEMUs under the system-call allowlist (ADR 0010; on "
+                   "where it applies, KVM on arm64 Linux, unless $WASMBOX_QEMU_FILTER or "
+                   "this says off)")
     p.add_argument("--aot", action="store_true",
                    help="slots on the aot kernel, for wasmbox run --aot only (ADR 0009 "
                    "decision 2)")
