@@ -675,7 +675,7 @@ protected file changes (`tests/security/qemu/test_filter.py`, and the README bes
   git add harness.lock
   git commit -S -m "chore(harness): lock for Firecracker's filter test"
   git push
-  gh pr merge PRNUM --squash --auto
+  gh pr merge 261 --squash --auto
   ```
 
 ## 7. Your recurring role
