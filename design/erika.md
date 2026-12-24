@@ -485,7 +485,7 @@ the Pi? The Pi has no Docker, so CI builds the kernel and the Pi boots it: a man
 workflow, `fc-spike.yml`. The workflow file is a protected path and my token can't push
 it: it is the last commit on the branch, local in the shared tree; your push carries it.
 
-- [ ] On your Mac, in the repo, once no manual run is going (replace `<N>` by the PR's
+- [x] (Done 2026-12-24, #233.) On your Mac, in the repo, once no manual run is going (replace `<N>` by the PR's
   number, which Claude gives you):
   ```bash
   git fetch origin
@@ -496,12 +496,14 @@ it: it is the last commit on the branch, local in the shared tree; your push car
   git push
   gh pr merge <N> --squash --auto
   ```
-- [ ] After it has merged, start the spike (about 20 minutes; it waits behind a running
+- [x] (Done 2026-12-24: the second run, 51499469611, passed five of five.) After it has merged, start the spike (about 20 minutes; it waits behind a running
   bench):
   ```bash
   gh workflow run fc-spike.yml -R erik-adelbert/wasmbox
   ```
   If it fails, Claude fixes the script (not protected) and asks you for that one line again.
+- [ ] Decide: does Firecracker become a milestone of its own (ADR 0011, decision 3, has the
+  result and what the spike did not cover)? Tell Claude yes, no, or later.
 
 ## 7. Your recurring role
 

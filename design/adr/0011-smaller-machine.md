@@ -87,6 +87,20 @@ Option A now, and a spike of option C before anything is built for it.
    on the Pi, with the two disks and the console? Its result decides whether option C
    becomes a milestone of its own. ADR 0010's allowlist goes ahead meanwhile: it protects
    every QEMU run, which option C would not replace under emulation or on macOS.
+   **Result (2026-12-24, run 51499469611 on the Pi, main at `270d37d`): yes.** The
+   product's code, built for Firecracker (`unikernel/build.sh fc`), boots under Firecracker
+   v1.19.0 with KVM on the Pi's GICv2, reads its input disk and initrd, runs `hello.wasm`,
+   writes the output disk and powers off; five runs of five, each `exit 0` with the
+   expected output (`bench/results/fc-spike-20261224T032225Z-270d37da5544.json`). From
+   starting Firecracker to its exit: 66 to 73 ms (QEMU's `base` variant: about 253 ms);
+   Firecracker's peak RSS 29 MiB (QEMU's: about 69 MiB). Five runs with a 1 ms clock, not
+   the bench's method: sizes, not results to quote. Three changes were needed, all in the
+   build of that variant: the link address (Firecracker loads 2 MiB above Unikraft's
+   assumption), a `console=` argument (no serial device without it), and a one-line fix
+   to Unikraft's memory-region trimming. Not covered by the spike: the pool (QMP today),
+   the jail and the allowlist (Firecracker has its own jailer and filters), limits
+   (`--timeout`, `--cpu-ms`), AOT, the full suites. Whether option C becomes a milestone
+   is Erika's decision.
 4. Option B is not taken: a QEMU of our own is a larger trusted change than the devices it
    removes.
 
