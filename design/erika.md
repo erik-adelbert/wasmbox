@@ -559,7 +559,9 @@ tests, and to take tier 2 with Firecracker's jailer in M3.6.
 You accepted option C. Its probes are written, and they corrected the ADR: `stat` of any
 path is **not** closed by the allowlist (three items closed, not four). The ADR says so now;
 your acceptance was given on the earlier table, so read "Correction after the probes" in
-`design/adr/0012-g2-tier2.md` before signing. No workflow change.
+`design/adr/0012-g2-tier2.md` before signing: it also says a uid of its own would close
+`stat` of your files, which the ADR had denied. Signing keeps option C; say so if you want
+another. No workflow change.
 
 - [ ] On your Mac, in the repo:
   ```bash

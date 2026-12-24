@@ -285,8 +285,8 @@ contained only by the checks compiled into that fixed code. The other points app
   itself), datagrams (no `socket`, no `sendto`), leaving the cgroup (nothing opened for
   writing). **Still open there:** `stat()` of any path (the list lets `newfstatat` with
   `AT_EMPTY_PATH` through for older glibc's `fstat`, and with a path that is a `stat`);
-  reading what Landlock allows (`/etc`, `/sys`, `/usr`, its own disks); the host kernel
-  through the 47 calls allowed. `sendmsg` to a named address would pass the list on a
+  reading what Landlock allows (`/etc`, `/sys`, `/usr`, its own disks), and read locks on
+  those files (`fcntl`); the host kernel through the 47 calls allowed. `sendmsg` to a named address would pass the list on a
   datagram socket: QEMU holds none and can make none. **Open as before** where the list is
   not in force: emulation, and the time before the first `KVM_RUN`. Tier 2 (a uid per slot
   or namespaces, which need root) is not built for QEMU (ADR 0012, accepted 2026-12-24); the

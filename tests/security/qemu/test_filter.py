@@ -36,6 +36,7 @@ Needs the library (unikernel/build.sh); for layer 4 the product and aot kernels,
 modules and the wamrc bundle; for layer 5 the flashprobe kernel.
 """
 import ctypes
+import errno
 import json
 import os
 import platform
@@ -339,6 +340,10 @@ check("statx: killed (SIGSYS)", got == KILLED, got)
 got = under_list(N["newfstatat"], -100, path, STATBUF, 0x1000)
 check("residue, recorded: newfstatat with AT_EMPTY_PATH and a path passes (a stat)",
       got == ("exit", 0), got)
+missing = ctypes.c_char_p((RO + ".missing").encode())
+got = under_list(N["newfstatat"], -100, missing, STATBUF, 0x1000)
+check("and it is the path that is resolved: a missing one answers ENOENT",
+      got == ("exit", errno.ENOENT), got)
 got = under_list(N["ioctl"], 0, 0x5401, 0)  # TCGETS on stdin: passes the list, whatever it says
 check("an ioctl in the list (TCGETS) reaches the kernel", got[0] == "exit", got)
 

@@ -354,8 +354,9 @@ with items 1 and 2 (#212, #213), and tier 2 follows them (#214). When this secti
 written none of the three was built. Items 1 and 2 have been taken up since; 7.1 reports
 them. Tier 2 is not built for QEMU, and will not be (ADR 0012): under the list three of
 the five things it was to close are closed (signals to the user's processes, datagrams,
-leaving the cgroup), `stat` of any path and reading `/etc`, `/sys` and `/usr` are not, and
-a uid would close neither. The question goes to Firecracker's jailer (M3.6).
+leaving the cgroup); `stat` of any path and reading `/etc`, `/sys` and `/usr` are not. A
+uid of its own would close `stat` of the user's files where the home directory is closed
+to others, and nothing else of the two. The question goes to Firecracker's jailer (M3.6).
 
 ### 7.1 After the table: an allowlist, and what a smaller machine would take
 
