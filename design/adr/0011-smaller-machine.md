@@ -99,8 +99,9 @@ Option A now, and a spike of option C before anything is built for it.
    assumption), a `console=` argument (no serial device without it), and a one-line fix
    to Unikraft's memory-region trimming. Not covered by the spike: the pool (QMP today),
    the jail and the allowlist (Firecracker has its own jailer and filters), limits
-   (`--timeout`, `--cpu-ms`), AOT, the full suites. Whether option C becomes a milestone
-   is Erika's decision.
+   (`--timeout`, `--cpu-ms`), AOT, the full suites. **Decided by Erika,
+   2026-12-24: option C becomes a milestone of its own, after M3.5** (M3.6, issues #237
+   to #242; its design is ADR 0013, to be written).
 4. Option B is not taken: a QEMU of our own is a larger trusted change than the devices it
    removes.
 
