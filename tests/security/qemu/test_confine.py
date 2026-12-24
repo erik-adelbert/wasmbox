@@ -22,6 +22,11 @@ and its own /proc entry, write the output disk, bind a Unix socket in the run's 
 That the real QEMU boots and runs under the jail is every other test's job (test_pool.py also
 checks its filters).
 
+No core dump of guest memory (#244): a program started through wbcli.spawn, as a cold QEMU
+is, has a core limit of 0 whatever the run's flags (a pool's slots set the same limit
+themselves), and the container's command sets it too. A host that pipes cores to a handler
+ignores that limit, so QEMU's machine also has dump-guest-core=off, on every path.
+
 Linux only. Needs /usr/bin/python3 (inside the allowlist).
 Usage: tests/security/qemu/test_confine.py
 """
@@ -53,6 +58,21 @@ def check(name, cond, detail=""):
     if not cond:
         failures.append(name)
 
+
+# A fresh process, as `wasmbox run` is: raise its own core limit as far as the host lets it,
+# say how far, then start a program through wbcli.spawn and pass on what it printed.
+CORE = r'''
+import resource, sys
+sys.path.insert(0, %r)
+sys.dont_write_bytecode = True
+import wbcli
+hard = resource.getrlimit(resource.RLIMIT_CORE)[1]
+resource.setrlimit(resource.RLIMIT_CORE, (hard, hard))
+print(hard)
+proc, _ = wbcli.spawn(%r, %s, False)
+sys.stdout.write(proc.stdout.read().decode())
+sys.exit(proc.wait())
+'''
 
 PROBE = r'''
 import ctypes, errno, json, os, signal, socket, subprocess, sys, time
@@ -151,6 +171,25 @@ HOST_POLICY = {"io_uring_setup", "setxattr a file outside", "ptrace attach (own 
                "process_vm_readv (own child)"}
 ALLOWED = ["read the kernel", "read the input disk", "write the output disk",
            "read its own /proc entry", "bind a Unix socket in the run's directory"]
+
+
+def _with_which(found, f):
+    """f() with wbcli seeing (or not) a QEMU on the host, and no image to build."""
+    which, image = wbcli.shutil.which, wbcli.build_image
+    wbcli.shutil.which = lambda prog: ("/usr/bin/" + prog) if found else None
+    wbcli.build_image = lambda: "image"
+    try:
+        return f()
+    finally:
+        wbcli.shutil.which, wbcli.build_image = which, image
+
+
+def on_host(f):
+    return _with_which(True, f)
+
+
+def in_container(f):
+    return _with_which(False, f)
 
 
 def main():
@@ -267,6 +306,37 @@ def main():
             costs.append(time.perf_counter() - t0)
             j.close()
         print("  note  building the jail: %.2f ms (median of 20)" % (sorted(costs)[10] * 1000))
+
+        # No core dump of QEMU (#244): whatever starts through wbcli.spawn, with or without
+        # a CPU limit or a jail, has a core limit of 0, soft and hard, though the process
+        # that called spawn started with one as high as the host allows.
+        for accel in ("kvm", "tcg"):
+            for ram in (256, 4096):
+                host, _ = on_host(lambda: wbcli.qemu_command(accel, "/k", "/r", "/d", 60, "t",
+                                                             ram, 1 << 26))
+                check("QEMU's machine leaves guest RAM out of a core (%s, %d MiB)" % (accel, ram),
+                      "dump-guest-core=off" in host[host.index("-machine") + 1].split(","),
+                      host[:4])
+        cont, name = in_container(lambda: wbcli.qemu_command("tcg", "/k", "/r", "/d", 60, "t",
+                                                             256, 1 << 26))
+        for label, c in (("no CPU limit", cont), ("a CPU limit", in_container(
+                lambda: wbcli.qemu_command("tcg", "/k", "/r", "/d", 60, "t", 256, 1 << 26,
+                                           cpu_limit=5000))[0])):
+            sh = c[c.index("bash") + 2] if "bash" in c else ""
+            check("the container's QEMU starts after `ulimit -c 0`, and with the machine "
+                  "option (%s)" % label,
+                  bool(name) and sh.startswith("ulimit -c 0 && ") and sh.endswith('exec "$@"')
+                  and c.index("bash") < c.index("qemu-system-aarch64") and
+                  "dump-guest-core=off" in c[c.index("-machine") + 1].split(","), c)
+        show = "import resource; print(resource.getrlimit(resource.RLIMIT_CORE))"
+        for label, limit in (("no CPU limit", "None"), ("a CPU limit", "5000")):
+            p = subprocess.run([PY, "-c", CORE % (HOST, [PY, "-c", show], limit)],
+                               capture_output=True, text=True, timeout=60)
+            lines = p.stdout.split("\n")
+            if lines[0] == "0":
+                print("  note  the host's hard core limit is 0: nothing to lower (%s)" % label)
+            check("what wbcli.spawn starts can't dump core (%s)" % label,
+                  p.returncode == 0 and lines[1:2] == ["(0, 0)"], (p.stdout, p.stderr[-300:]))
     finally:
         if sibling:
             sibling.kill()

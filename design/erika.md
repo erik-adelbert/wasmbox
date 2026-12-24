@@ -525,6 +525,24 @@ last commit on the branch, local in the shared tree; your push carries it.
   Nothing to start afterwards: the Pi's job on main runs the test after the merge, and
   Claude reads it.
 
+
+## 6m. No core dump of QEMU: sign it (#244)
+
+A cold QEMU killed by its allowlist could leave a core dump with guest memory in it. The
+fix is one line in the CLI; its test is in a protected path. No workflow change this time.
+
+- [ ] On your Mac, in the repo:
+  ```bash
+  git fetch origin
+  git switch sec/244-no-core
+  git pull
+  make lock
+  git add harness.lock
+  git commit -S -m "chore(harness): lock for the no-core test"
+  git push
+  gh pr merge 247 --squash --auto
+  ```
+
 ## 7. Your recurring role
 
 - Sign PRs labeled `harness`. Claude pushes them with a stale `harness.lock` (the hooks only warn),

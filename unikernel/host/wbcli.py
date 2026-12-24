@@ -404,7 +404,10 @@ def qemu_command(accel, kernel, rootfs, tmp, timeout, tag, ram_mib, memory, fuel
     # highmem=off (ADR 0011): no PCIe window above 4 GiB, one emulated region fewer in the
     # guest's reach. It is all `virt` lets us remove. It leaves 3 GiB for RAM: a guest
     # larger than that (--memory from about 1.5G: RAM is twice the limit and more) keeps it.
-    low = ",highmem=off" if ram_mib <= HIGHMEM_OFF_MAX_MIB else ""
+    # dump-guest-core=off (#244): guest RAM is left out of a core dump of QEMU. A core
+    # limit of 0 (spawn, wbpool) stops a core file, but not a core piped to a handler
+    # (systemd-coredump, apport), which gets the image whatever the limit.
+    low = ",dump-guest-core=off" + (",highmem=off" if ram_mib <= HIGHMEM_OFF_MAX_MIB else "")
     if accel == "kvm":
         machine = ["-machine", "virt,gic-version=host" + low, "-accel", "kvm", "-cpu", "host"]
     else:
@@ -439,10 +442,13 @@ def qemu_command(accel, kernel, rootfs, tmp, timeout, tag, ram_mib, memory, fuel
            "--user", "%d:%d" % (os.getuid(), os.getgid()),
            "-v", "%s:/k:ro" % kd, "-v", "%s:/r:ro" % rd, "-v", "%s:/d" % tmp, img,
            "timeout", "-s", "KILL", str(int(timeout) + 1)]
+    # No core file in the container either (its limits are the daemon's, not this process's).
+    limits = "ulimit -c 0"
+    secs = 0
     if cpu_limit:  # whole seconds in the container: soft < hard, so the kill is SIGXCPU (152)
         secs = -(-cpu_limit // 1000)
-        cmd += ["bash", "-c", 'ulimit -c 0 && ulimit -S -t "$0" && ulimit -H -t "$(($0 + 1))" '
-                '&& exec "$@"', str(secs)]
+        limits += ' && ulimit -S -t "$0" && ulimit -H -t "$(($0 + 1))"'
+    cmd += ["bash", "-c", limits + ' && exec "$@"', str(secs)]
     cmd += ["qemu-system-aarch64"]
     return cmd + args("/k/" + os.path.basename(kernel), "/r/" + os.path.basename(rootfs),
                       "/d", True), name
@@ -553,14 +559,19 @@ def run_ram_mib(opts, module):
 
 def spawn(cmd, cpu_ms_limit, container, jail=None):
     """Start QEMU (or its container) with its console on a pipe. On host QEMU with a CPU
-    limit, the kernel's backstop: RLIMIT_CPU in whole seconds (SIGXCPU), and no core dump.
-    With a jail (wbjail, host QEMU on Linux), QEMU is confined last, just before exec."""
+    limit, the kernel's backstop: RLIMIT_CPU in whole seconds (SIGXCPU).
+    With a jail (wbjail, host QEMU on Linux), QEMU is confined last, just before exec.
+    No core file of QEMU (#244): a signal that kills it (SIGXCPU, its allowlist's SIGSYS, a
+    crash) would write one. The limit is set on this process and inherited, so no
+    preexec_fn is needed for it (a pool's slots set their own, wbpool; the container's is
+    in its command). A host whose core_pattern pipes to a handler ignores the limit: there
+    the machine's dump-guest-core=off keeps guest RAM out (qemu_command)."""
     backstop_s = -(-cpu_ms_limit // 1000) + 1 if cpu_ms_limit else None
+    resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
 
     def setup():
         if cpu_ms_limit:
             resource.setrlimit(resource.RLIMIT_CPU, (backstop_s, backstop_s + 1))
-            resource.setrlimit(resource.RLIMIT_CORE, (0, 0))  # no core of guest RAM
         if jail:
             jail.setup()
 
