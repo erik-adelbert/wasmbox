@@ -582,7 +582,7 @@ KVM, QEMU elsewhere, chosen by `--monitor auto|firecracker|qemu` (opt-in until t
 pass on the Pi); two kernel images; no root (our jail and filters around Firecracker, its
 jailer measured but not adopted); runs are cold, the pool decided later with numbers.
 
-- [ ] Say "adr 13: ok", or what to change. Nothing to type in a terminal.
+- [x] Say "adr 13: ok", or what to change. Nothing to type in a terminal.
 
 ## 7. Your recurring role
 

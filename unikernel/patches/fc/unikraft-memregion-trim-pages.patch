@@ -1,0 +1,17 @@
+A free region starting inside a reserved one was trimmed by the reserved region's byte
+length where the lines below it move its base by whole pages: its length stopped being
+whole pages and uk_paging_init asserted. Reached by Firecracker's layout. fc variant only.
+
+diff --git a/plat/common/memory.c b/plat/common/memory.c
+index 68baf3ef..cff01e78 100644
+--- a/plat/common/memory.c
++++ b/plat/common/memory.c
+@@ -202,7 +202,7 @@ static inline void overlapping_mrd_fixup(struct ukplat_memregion_list *list,
+ 		 * drop that part of the right region only
+ 		 */
+ 		} else {
+-			mr->len -= ml->pbase + ml->len - mr->pbase;
++			mr->len -= ml->pbase + ml->pg_count * UK_PAGING_PAGE_SIZE - mr->pbase;
+ 			mr->pg_count = UK_PAGING_PAGE_COUNT(mr->len);
+ 			mr->pbase = ml->pbase + ml->pg_count * UK_PAGING_PAGE_SIZE;
+ 			mr->vbase = mr->pbase;

@@ -20,8 +20,9 @@
 #   aotdeny  test-only (#111): aot, but no mapping may become executable: an AOT load must fail
 #   flashprobe test-only (#227): tests/security/qemu/flashprobe.c in place of main.c, same
 #            config (a guest kernel that writes to the machine's flash, test_filter.py)
-#   fc       spike (#213, ADR 0011): product's code for Firecracker instead of QEMU (the
-#            Linux boot protocol, an ns16550 console); out/fc/wasmbox_fc-arm64. Not shipped.
+#   fc       product's code for Firecracker instead of QEMU (ADR 0013: the Linux boot
+#            protocol, an ns16550 console, patches/fc/); out/fc/wasmbox_fc-arm64, and the
+#            pinned Firecracker binary in out/firecracker/. Opt-in until its suites pass.
 # Work dir: $WASMBOX_WORK (default ~/.cache/wasmbox/unikernel, outside the repo so make check
 #   doesn't lint the fetched sources): sources, builds, and out/ with
 #   out/<variant>/wasmbox_qemu-arm64, out/hello.wasm and out/hello.cpio.
@@ -58,6 +59,33 @@ if [[ "${1:-}" != --inside ]]; then
     done
     [[ -f "$tgz" ]] || { echo "could not fetch $MUSL_TGZ" >&2; exit 1; }
   fi
+  # Firecracker itself, for the fc variant (ADR 0013, decision 8): the pinned release,
+  # checked, its one binary put beside the kernels. The CLI runs that file and no other.
+  case " $variants " in *" fc "*)
+    fc_tgz="$work/dl/${FIRECRACKER_URL##*/}"
+    if [[ ! -f "$fc_tgz" ]]; then
+      echo "fetching $FIRECRACKER_URL"
+      curl -fsSL --connect-timeout 20 --max-time 300 -o "$fc_tgz.part" "$FIRECRACKER_URL" ||
+        { rm -f "$fc_tgz.part"; echo "could not fetch Firecracker" >&2; exit 1; }
+      mv "$fc_tgz.part" "$fc_tgz"
+    fi
+    echo "$FIRECRACKER_SHA256  $fc_tgz" | "${sum[@]}" -c - >/dev/null ||
+      { echo "$fc_tgz: checksum mismatch, deleted" >&2; rm -f "$fc_tgz"; exit 1; }
+    fc_dir="$work/out/firecracker"
+    rm -rf "$fc_dir" "$fc_dir.part"
+    mkdir -p "$fc_dir.part"
+    tar -xzf "$fc_tgz" -C "$fc_dir.part" \
+      "release-$FIRECRACKER_VERSION-aarch64/firecracker-$FIRECRACKER_VERSION-aarch64"
+    mv "$fc_dir.part/release-$FIRECRACKER_VERSION-aarch64/firecracker-$FIRECRACKER_VERSION-aarch64" \
+      "$fc_dir.part/firecracker"
+    rmdir "$fc_dir.part/release-$FIRECRACKER_VERSION-aarch64"
+    chmod 755 "$fc_dir.part/firecracker"
+    echo "$FIRECRACKER_VERSION" > "$fc_dir.part/VERSION"
+    (cd "$fc_dir.part" && "${sum[@]}" firecracker > SHA256SUMS)
+    mv "$fc_dir.part" "$fc_dir"
+    echo "firecracker: $fc_dir/firecracker ($FIRECRACKER_VERSION)"
+    ;;
+  esac
   echo "$MUSL_SHA256  $tgz" | "${sum[@]}" -c - >/dev/null ||
     { echo "$tgz: checksum mismatch, deleted" >&2; rm -f "$tgz"; exit 1; }
 
@@ -96,6 +124,17 @@ for p in /u/patches/wamr-*.patch; do
   git -C "$W/src/wamr" apply "$p" || { echo "$p does not apply" >&2; exit 1; }
 done
 
+fc_patches() { # fc_patches apply|revert: patches/fc/ on the Unikraft checkout
+  local p
+  for p in /u/patches/fc/unikraft-*.patch; do
+    if [[ "$1" == apply ]]; then
+      git -C "$W/src/unikraft" apply "$p" || { echo "$p does not apply" >&2; exit 1; }
+    else
+      git -C "$W/src/unikraft" apply -R "$p" || { echo "$p does not revert" >&2; exit 1; }
+    fi
+  done
+}
+
 build() { # build <variant>
   local v="$1" app="$W/app-$1" out="$W/build/$1" k lse
   local -a extra=()
@@ -118,24 +157,16 @@ build() { # build <variant>
   if [[ "$v" == fc ]]; then
     printf '%s\n' CONFIG_KVM_VMM_FIRECRACKER=y CONFIG_LIBUKINTCTLR_GICV2=y \
       CONFIG_LIBUKINTCTLR_GICV3=y >> "$app/.config"
-    # Unikraft links the image for a loader at 2 GiB; Firecracker v1.19 keeps the first
-    # 2 MiB of RAM for itself and loads at 2 GiB + 2 MiB. The image isn't position
-    # independent, so link it there. The line is the Firecracker branch's alone: the QEMU
-    # kernels of this same checkout don't see it.
-    h="$W/src/unikraft/plat/kvm/include/kvm-arm64/image.h"
-    sed -i 's/^#define RAM_BASE_ADDR 0x80000000$/#define RAM_BASE_ADDR 0x80200000/' "$h"
-    grep -q '^#define RAM_BASE_ADDR 0x80200000$' "$h" ||
-      { echo "fc: image.h has no Firecracker RAM base to move" >&2; exit 1; }
-    # Unikraft trims a free region that starts inside a reserved one by the reserved
-    # one's byte length, not its pages, and the free region's length stops being whole
-    # pages: uk_paging_init asserts. Firecracker's device tree sits at the start of the
-    # last 2 MiB of RAM and is smaller, so the free region after the initrd meets exactly
-    # that (first Pi run, #213). QEMU's is at the base of RAM and covers its free region
-    # whole. Trim by pages; for this variant only, like the line above.
-    m="$W/src/unikraft/plat/common/memory.c"
-    sed -i 's/^\t\t\tmr->len -= ml->pbase + ml->len - mr->pbase;$/\t\t\tmr->len -= ml->pbase + ml->pg_count * UK_PAGING_PAGE_SIZE - mr->pbase;/' "$m"
-    grep -q 'mr->len -= ml->pbase + ml->pg_count \* UK_PAGING_PAGE_SIZE - mr->pbase;' "$m" ||
-      { echo "fc: memory.c has no free-region trim to fix" >&2; exit 1; }
+    # Two changes to Unikraft for this variant alone (ADR 0013, decision 3), applied to
+    # the shared checkout here and taken back after the build, so the QEMU kernels of the
+    # same run are built from the checkout they were measured with:
+    # - the link address: Unikraft links for a loader at 2 GiB; Firecracker v1.19 keeps the
+    #   first 2 MiB of RAM and loads at 2 GiB + 2 MiB, and the image isn't position
+    #   independent;
+    # - a free region that starts inside a reserved one was trimmed by the reserved one's
+    #   byte length, not its pages, and uk_paging_init asserts. Only Firecracker's layout
+    #   (its device tree in the last 2 MiB of RAM) reaches it (first Pi run, #213).
+    fc_patches apply
   fi
   cp "$W/dl/$MUSL_TGZ" "$out/libmusl/"   # checked on the host; lib-musl skips its download
   uk() {
@@ -157,6 +188,7 @@ build() { # build <variant>
     grep -E ' error:|\*\*\*|undefined reference' "$out.log" | head -20 || true
     exit 1
   }
+  [[ "$v" != fc ]] || fc_patches revert
   k="$out/wasmbox_qemu-arm64"
   [[ "$v" != fc ]] || k="$out/wasmbox_fc-arm64"
   [[ -f "$k" && -f "$k.dbg" ]] || { echo "$v: no kernel image in $out" >&2; exit 1; }
@@ -198,5 +230,7 @@ newest="$(objdump -T "$W/out/shim/wbshim.so" | grep -o 'GLIBC_[0-9.]*' | sort -u
   { echo "wbshim.so needs $newest" >&2; exit 1; }
 (cd "$W/out/shim" && sha256sum wbshim.so > SHA256SUMS)
 dpkg-query -W -f='${Package} ${Version}\n' binutils gcc-14 qemu-system-arm > "$W/out/versions.txt"
+[[ ! -f "$W/out/firecracker/VERSION" ]] ||
+  echo "firecracker $(cat "$W/out/firecracker/VERSION")" >> "$W/out/versions.txt"
 echo "hello: $W/out/hello.wasm"
 echo "shim: $W/out/shim/wbshim.so ($newest)"

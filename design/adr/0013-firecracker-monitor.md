@@ -1,6 +1,6 @@
 # ADR 0013: Firecracker as the monitor on KVM hosts
 
-- Status: proposed
+- Status: accepted (Erika, 2026-12-24: "adr 13: ok")
 - Date: 2026-12-24
 - Deciders: Erika
 - Issue: #237 (milestone M3.6)
@@ -130,7 +130,8 @@ WasmBox's own state (G3). No download at run time.
 
 ## Not known
 
-- Whether the binary is in fact static, and what it opens at start (#239).
+- What the binary opens at start (#239). (That it is static is confirmed: the pinned
+  release's binary has no interpreter and needs no library.)
 - Whether every limit ends a Firecracker run with the status the product promises (#240).
 - AOT under Firecracker: the AOT kernel for this layout has not been built (#240).
 - Cold start and memory by the bench's method (#241). The spike's figures are sizes.
