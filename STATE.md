@@ -52,10 +52,8 @@ list (`--qemu-filter`, `policy.qemu_filter`, `policy.allowlist`). The manual run
 `bench` and `aot` jobs under the list on the Pi, all green; its results are in
 `bench/results/`. `wasmbox run` hello is about 27 ms slower end to end than on 19 December,
 cold and pooled, but that compares two commits: about 22 ms of it is the CLI's imports
-(not the list). `bench/m2_coldstart.py` now measures the list's own cost (`cli_filter_off`
-beside `cli`); the number needs one more manual run (`bench/README.md`). The surface script ran on the Pi under the list (2026-12-23): no call outside it, 32 of its
-49 names seen, 46 emulated regions (47 before `highmem=off`). Left: Erika's last step
-in `design/erika.md` 6j (one more manual run, for the list's cost); a test for a guest that writes to flash (#227); the report.
+(not the list). The list's own cost, measured on one commit (manual run 51477183473, main at `6bba32f`, `cli` against `cli_filter_off`): about 14 ms on a cold run (3%, quartiles apart) and about 7 ms on a pooled one (2.6%, within the drift between sections); no memory cost (`bench/README.md`). The surface script ran on the Pi under the list (2026-12-23): no call outside it, 32 of its
+49 names seen, 46 emulated regions (47 before `highmem=off`). Left: a test for a guest that writes to flash (#227); the report.
 **#213:** `highmem=off` is on the product's command line (guests up to 3 GiB; checked in `test_run.py`; the Pi's suites pass with it under KVM, main at `157cbe3`) and the residue is named in the threat model. The Pi's surface run confirms one region fewer (46, from 47). The Firecracker spike: the product's code builds for Firecracker (`unikernel/build.sh fc`, 1.6 MB, not booted: it needs KVM), and `bench/fc_spike.py` prepares a run as `wasmbox run` does and starts it with the pinned Firecracker; a manual-only workflow, `fc-spike.yml`, builds on GitHub and boots on the Pi (`design/erika.md` 6k). Left: its first run, and what it shows, into ADR 0011.
 
 - `main` is pushed and Erika's signing key is the trusted signer. The repo is **public**, with the

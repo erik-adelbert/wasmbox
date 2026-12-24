@@ -324,9 +324,45 @@ them, not by the list alone.
 - **A same-commit number is still to measure.** `m2_coldstart.py` now runs a third CLI
   section where the list is the default, `cli_filter_off`: the `cli` section again with
   `--qemu-filter off` for the pool and the CLI, the three sections in a seeded random order.
-  The next manual run gives the difference between `cli` and `cli_filter_off` on one day,
-  one commit. The sections run one after the other, so a difference of a few ms (the size
+  The next manual run gave the difference between `cli` and `cli_filter_off` on one day,
+  one commit (below). The sections run one after the other, so a difference of a few ms (the size
   expected on the pooled path) will sit within the drift between sections, as #105's did.
+
+### The list's own cost, one commit, one run
+
+CI run 51477183473 (manual, the Pi under KVM, main at `6bba32f`) ran the `cli` section
+with the list on and again with it off (`cli_filter_off`), 15 runs each
+(`m2-coldstart-20261224T021515Z-6bba32f766af.json`; the run's other files carry the same
+commit in their names). Order of the sections in this run: list off, then the default,
+then THP off.
+
+| `wasmbox run` hello, medians of 15 (quartiles) | list off | list on | difference |
+|---|---|---|---|
+| cold, end to end | 447.3 ms (444.4 to 453.1) | 461.7 ms (456.8 to 463.9) | +14.3 ms |
+| cold: the spawn (`cold_spawn` to `cold_spawned`) | 12.8 ms | 15.9 ms | +3.1 ms |
+| cold: while QEMU lives (`cold_spawned` to `cold_reaped`) | 245.9 ms | 256.1 ms | +10.2 ms |
+| pooled, end to end | 277.0 ms (272.1 to 284.9) | 284.2 ms (280.5 to 290.1) | +7.2 ms |
+| pooled: go to exit (`pool_cont` to `pool_reaped`) | 90.3 ms | 96.8 ms | +6.5 ms |
+| pool refill | 259.4 ms | 264.0 ms | +4.6 ms |
+| QEMU's peak RSS, cold | 70,564 KiB | 70,560 KiB | none |
+
+- **Cold: about 14 ms, 3%.** The quartiles of the two sections don't overlap. About 3 ms is
+  in the spawn (the list's program is built there, and the shim is loaded into QEMU) and
+  about 10 ms while QEMU lives.
+- **Pooled: about 7 ms, 2.6%, and less sure.** The quartiles overlap, and the sections run
+  one after the other, so a few ms is within the drift between sections (#105's caveat).
+  All of it is between go and exit, where a pooled QEMU installs the filter and runs under
+  it; the steps before the go are the same to within 0.5 ms.
+- **The imports are the same with the list on or off** (103 ms both), as expected: that
+  cost is #230's, not the list's.
+- **Memory: no difference** in QEMU's peak RSS or a paused slot's (27,820 against
+  27,784 KiB anonymous).
+- Not measured: where the 10 ms while a cold QEMU lives goes (the filter's per-call cost
+  against the shim's load and the `ioctl` wrapper). The step marks don't divide it.
+
+`highmem=off` (#213), from the same file and the run before it: the `highmem-on` variant
+finishes in 252.9 ms against `base`'s 252.9 ms here, and 252.4 against 255.2 ms on
+23 December. No cost to see.
 
 ## AOT: what wamrc costs, and large modules (#121)
 
