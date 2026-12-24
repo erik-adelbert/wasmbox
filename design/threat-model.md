@@ -291,6 +291,13 @@ contained only by the checks compiled into that fixed code. The other points app
   not in force: emulation, and the time before the first `KVM_RUN`. Tier 2 (a uid per slot
   or namespaces, which need root) is not built for QEMU (ADR 0012, accepted 2026-12-24); the
   question goes to Firecracker's jailer (#239). macOS and the Docker fallback have no jail.
+  **Under Firecracker** (`--monitor firecracker`, ADR 0013; opt-in) the jail is shorter:
+  Firecracker is one static binary, so its Landlock list holds itself, `/dev/kvm`,
+  `/sys/devices/system/cpu`, the kernel, the initrd and the run's directory, and nothing
+  of `/usr`, `/etc` or `/proc` (`tests/security/qemu/test_confine.py` probes it with
+  Firecracker itself). Reading `/etc` and `/usr` is closed there; `stat()` of any path is
+  not. Its system calls are limited by its own default filter under our pre-exec one, not
+  yet by a list of ours (#239).
 - **G3. Grants over WasmBox's own state** (#134). The CLI refuses a `:rw` grant that is, holds
   or lies in WasmBox's code (`unikernel/`), the work directory and the default one, or the
   CLI's bytecode cache if `PYTHONPYCACHEPREFIX` moves it; one that is or holds the kernel's or

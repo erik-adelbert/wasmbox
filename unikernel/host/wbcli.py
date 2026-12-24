@@ -422,6 +422,7 @@ FC_SERIAL = 0x40002000
 FC_KERNEL_ARGS = "console=ttyS0 ns16550.base=%#x" % FC_SERIAL
 # Firecracker catches these signals and exits with a code of its own (src/vmm/src/lib.rs,
 # FcExitCode): its seccomp filter's trap, and the CPU limit's SIGXCPU.
+FC_SYS_CPU = "/sys/devices/system/cpu"  # read while it builds the guest's device tree
 FC_BAD_SYSCALL = 148
 FC_SIGXCPU = 154
 
@@ -684,8 +685,18 @@ def make_jail(files_ro, run_dir, qfilter=False, exe=None):
         return None
     import wbjail  # ctypes: only where it applies
     try:
-        return wbjail.Jail(files_ro, run_dir, shim=shim_path() if qfilter else None,
-                           extra=[(exe, wbjail.FS_READ_FILE | wbjail.FS_EXECUTE)] if exe else ())
+        if exe:
+            # Firecracker is one static binary: nothing of /usr, /etc or /proc. Its jail is
+            # what the Pi's trace saw it open before any guest code (bench/m3_surface_fc.py,
+            # #239): itself, KVM, the CPU's cache description (for the guest's device
+            # tree), the kernel, the initrd and the run's directory. Not /etc/localtime: its
+            # log lines are then in UTC.
+            rw = wbjail.FS_READ_FILE | wbjail.FS_WRITE_FILE
+            extra = [(exe, wbjail.FS_READ_FILE | wbjail.FS_EXECUTE)]
+            extra += [(f, acc) for f, acc in (("/dev/kvm", rw), (FC_SYS_CPU, wbjail.READ))
+                      if os.path.exists(f)]
+            return wbjail.Jail(files_ro, run_dir, system=False, extra=extra)
+        return wbjail.Jail(files_ro, run_dir, shim=shim_path() if qfilter else None)
     except wbjail.Unsupported as e:
         raise RuntimeError(str(e))
 
