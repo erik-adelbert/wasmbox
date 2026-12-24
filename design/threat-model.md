@@ -296,8 +296,13 @@ contained only by the checks compiled into that fixed code. The other points app
   `/sys/devices/system/cpu`, the kernel, the initrd and the run's directory, and nothing
   of `/usr`, `/etc` or `/proc` (`tests/security/qemu/test_confine.py` probes it with
   Firecracker itself). Reading `/etc` and `/usr` is closed there; `stat()` of any path is
-  not. Its system calls are limited by its own default filter under our pre-exec one, not
-  yet by a list of ours (#239).
+  not. Its system calls are limited by a filter of ours in place of its default
+  (`unikernel/fc-seccomp.py`, given with `--seccomp-filter`): Firecracker's own rules for
+  the 25 calls its main thread and the 18 its vCPU thread are left with once the guest
+  runs (those the Pi's trace saw then, and eight reasoned ones), and no other. An escaped guest holding Firecracker can then open no file, make no
+  socket, start no thread or process, map no executable or file-backed memory, and of
+  `ioctl` reach only `KVM_RUN` and the console's size. Firecracker's default allows 59 calls, sockets and `io_uring` among them. Not yet
+  run under KVM, and not yet pinned by a test in `tests/security/` (#239).
 - **G3. Grants over WasmBox's own state** (#134). The CLI refuses a `:rw` grant that is, holds
   or lies in WasmBox's code (`unikernel/`), the work directory and the default one, or the
   CLI's bytecode cache if `PYTHONPYCACHEPREFIX` moves it; one that is or holds the kernel's or
