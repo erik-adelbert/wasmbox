@@ -666,7 +666,7 @@ the vCPU's, against its default's 59. The Pi ran the suite under it, 90/90. This
 the test that pins those lists, so that widening the filter needs your signature. One
 protected file changes (`tests/security/qemu/test_filter.py`, and the README beside it).
 
-- [ ] On your Mac, in the repo:
+- [x] On your Mac, in the repo:
   ```bash
   git fetch origin
   git switch test/239-fc-filter-pin
@@ -677,6 +677,15 @@ protected file changes (`tests/security/qemu/test_filter.py`, and the README bes
   git push
   gh pr merge 261 --squash --auto
   ```
+
+## 6u. Decide: Firecracker without root, or with its jailer (ADR 0014, #239)
+
+Read `design/adr/0014-firecracker-containment.md` (two pages). It lists what holds a
+compromised Firecracker today, the five things left open, and what the jailer would add
+and need (root for each run). Three options; I recommend A: stay without root, and set the
+core limit to 1 so that hosts piping cores to a handler get no guest memory either.
+
+- [ ] Tell Claude: "adr 14: A" (or B, or C). Nothing to run.
 
 ## 7. Your recurring role
 
