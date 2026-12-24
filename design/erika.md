@@ -531,7 +531,7 @@ last commit on the branch, local in the shared tree; your push carries it.
 A cold QEMU killed by its allowlist could leave a core dump with guest memory in it. The
 fix is one line in the CLI; its test is in a protected path. No workflow change this time.
 
-- [ ] On your Mac, in the repo:
+- [x] On your Mac, in the repo:
   ```bash
   git fetch origin
   git switch sec/244-no-core

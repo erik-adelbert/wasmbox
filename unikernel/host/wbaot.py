@@ -27,7 +27,6 @@ magic and version, its code free of LSE atomics (decision 5: they hang the Pi's 
 The caller copies the bytes returned; nothing is renamed into place. The log's tail, in an
 error, has its control characters replaced.
 """
-import ctypes
 import errno
 import hashlib
 import os
@@ -39,8 +38,6 @@ import struct
 import subprocess
 import tempfile
 import time
-
-import wbjail
 
 # Decision 5: fixed. Neither the user nor the module changes them.
 WAMRC_FLAGS = ("--target=aarch64v8", "--cpu=cortex-a72", "--bounds-checks=1",
@@ -192,17 +189,16 @@ def read_module(path, max_bytes=WASM_MAX):
 
 
 PR_SET_PDEATHSIG = 1
-_prctl = ctypes.CDLL(None, use_errno=True).prctl
 
 
-def _child(jail, limits, cgroup_procs, parent):
+def _child(jail, limits, cgroup_procs, parent, prctl):
     """In the child, before exec: its own process group (killed whole on every path; the jail
     then forbids leaving it), death with the CLI (SIGKILL if it dies first), the cgroup,
     rlimits, then the jail (last: its own writes are outside the allowlist). Any failure exits
     126: wamrc never runs unconfined."""
     try:
         os.setpgid(0, 0)
-        if _prctl(PR_SET_PDEATHSIG, signal.SIGKILL, 0, 0, 0) != 0 or os.getppid() != parent:
+        if prctl(PR_SET_PDEATHSIG, signal.SIGKILL, 0, 0, 0) != 0 or os.getppid() != parent:
             os._exit(126)
         if cgroup_procs is not None:
             with open(cgroup_procs, "w") as f:
@@ -241,6 +237,13 @@ def compile(wasm, work, bundle, timeout=TIMEOUT_S, memory=MEMORY, cpu=CPU_S,
     work (a private, empty directory the caller owns and then removes); return the .aot's
     bytes. wamrc: a test's stand-in for the bundle's wamrc (tests/security/aot/), run the same
     way."""
+    # Loaded here, not with the module: every wasmbox run imports this module for its
+    # constants and read_module, and only a compile needs the jail and prctl (#230).
+    try:
+        import ctypes
+        import wbjail
+    except ImportError as e:
+        raise CompileError("wamrc's jail: %s" % e)
     try:
         verify_bundle(bundle)
     except ValueError as e:
@@ -269,6 +272,11 @@ def compile(wasm, work, bundle, timeout=TIMEOUT_S, memory=MEMORY, cpu=CPU_S,
         jail = wbjail.Jail(system=False, devices=(), extra=extra, strict=True)
     except (wbjail.Unsupported, OSError) as e:
         raise CompileError("wamrc's jail: %s" % e)
+    try:  # in the parent: the child only calls it
+        prctl = ctypes.CDLL(None, use_errno=True).prctl
+    except (AttributeError, OSError) as e:
+        jail.close()
+        raise CompileError("wamrc's jail: no prctl: %s" % e)
     # The CPU limit's hard value is 5 s past its soft one: SIGXCPU first, so the error names it
     # (at the hard limit the kernel sends SIGKILL). The output size limit caps the log too.
     limits = [(resource.RLIMIT_FSIZE, out_max, out_max), (resource.RLIMIT_AS, memory, memory),
@@ -282,7 +290,8 @@ def compile(wasm, work, bundle, timeout=TIMEOUT_S, memory=MEMORY, cpu=CPU_S,
     try:
         p = subprocess.Popen(argv, cwd="/", env={}, stdin=subprocess.DEVNULL, stdout=logfd,
                              stderr=logfd, close_fds=True,
-                             preexec_fn=lambda: _child(jail, limits, cgroup_procs, parent))
+                             preexec_fn=lambda: _child(jail, limits, cgroup_procs, parent,
+                                                        prctl))
     except OSError as e:
         raise CompileError("wamrc couldn't start: %s" % e)
     finally:
