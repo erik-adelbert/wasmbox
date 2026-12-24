@@ -59,6 +59,11 @@ jobs:
         run: |
           echo "WASMBOX_WORK=$RUNNER_TEMP/uk" >> "$GITHUB_ENV"
           echo "WASMBOX_ACCEL=tcg" >> "$GITHUB_ENV"
+      # The product's code for Firecracker and the pinned Firecracker itself (ADR 0013). It
+      # has no emulation, so no guest runs under it here (the Pi's job does); m1-test's
+      # confinement test probes its jail with the binary, so it comes first.
+      - name: Build the fc kernel, fetch Firecracker (issue 238)
+        run: unikernel/build.sh fc
       - name: make m1-test (TCG)
         run: make m1-test
       - name: make m1-run (TCG)
@@ -67,10 +72,6 @@ jobs:
       # product under the list needs KVM (the Pi's job).
       - name: QEMU allowlist security tests (TCG host, issue 212)
         run: PYTHONDONTWRITEBYTECODE=1 tests/security/qemu/test_filter.py
-      # The product's code for Firecracker and the pinned Firecracker itself (ADR 0013): it
-      # has no emulation, so nothing of it runs here; the Pi's job does.
-      - name: Build the fc kernel, fetch Firecracker (issue 238)
-        run: unikernel/build.sh fc
       # Benchmark-only inputs (bench/README.md), manual and weekly runs:
       - name: Build the quiet kernel (cold-start bench, issue 43)
         if: env.BENCH == 'true'

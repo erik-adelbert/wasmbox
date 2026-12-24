@@ -640,6 +640,25 @@ runs.
   error, run that last line by hand. Then copy `~/m3-fc.json` into `bench/results/` on
   your Mac and tell Claude.
 
+## 6s. Firecracker's shorter jail: sign it (#239)
+
+Your trace showed Firecracker opens nothing under `/usr` and only `/etc/localtime` under
+`/etc`. Its jail now allows neither, which closes for Firecracker what ADR 0012 left open
+for QEMU. The test is in a protected path, and the workflow builds Firecracker before the
+tests that probe it. The workflow commit is last and local; your push carries it. The
+Pi's job after merge is the first KVM run inside this jail; I fix forward.
+
+- [ ] On your Mac, in the repo:
+  ```bash
+  git fetch origin
+  git switch sec/239-fc-jail
+  make lock
+  git add harness.lock
+  git commit -S -m "chore(harness): lock for Firecracker's jail"
+  git push
+  gh pr merge 259 --squash --auto
+  ```
+
 ## 7. Your recurring role
 
 - Sign PRs labeled `harness`. Claude pushes them with a stale `harness.lock` (the hooks only warn),

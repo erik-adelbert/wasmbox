@@ -33,6 +33,7 @@ Usage: tests/security/qemu/test_confine.py
 import json
 import os
 import platform
+import resource
 import shutil
 import socket
 import subprocess
@@ -298,6 +299,64 @@ def main():
         else:
             print("  note  kill() on a process outside: %s (Landlock ABI %d: signal scoping "
                   "needs 6; tier 2)" % (boxed.get("kill a process outside (signal 0)"), abi))
+
+        # Firecracker's jail (ADR 0013 decision 5, #239): shorter than QEMU's. A static
+        # binary needs nothing of /usr, /etc or /proc, so it gets none (what ADR 0012 left
+        # readable to an escaped QEMU). No Python can run in there: the probe is Firecracker
+        # itself, asked to read a file as its configuration. It says "PermissionDenied" when
+        # it can't open it and "Invalid JSON" when it could.
+        fc = wbcli.fc_binary()
+        if not os.path.isfile(fc):
+            print("  note  no Firecracker in the work directory (unikernel/build.sh fc): its "
+                  "jail isn't probed")
+        elif not os.access(fc, os.X_OK):  # an artifact drops the bit: say so, don't crash
+            check("the Firecracker binary is executable", False, fc)
+        else:
+            inside = os.path.join(run, "not-json")
+            with open(inside, "w") as fh:
+                fh.write("not json\n")
+
+            def reads(path, jail):
+                def pre():  # a denied open makes Firecracker panic (SIGABRT): no core file
+                    resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
+                    if jail:
+                        jail.setup()
+                p = subprocess.run([fc, "--no-api", "--config-file", path], capture_output=True,
+                                   text=True, timeout=60, stdin=subprocess.DEVNULL,
+                                   preexec_fn=pre)
+                text = p.stdout + p.stderr
+                return ("denied" if "PermissionDenied" in text else
+                        "read" if "Invalid JSON" in text else (p.returncode, text[-300:]))
+
+            targets = [("a file outside", secret), ("/etc/passwd", "/etc/passwd"),
+                       ("a file under /usr", "/usr/lib/os-release"),
+                       ("the kernel's neighbour", os.path.join(kdir, "other")),
+                       ("/proc/version", "/proc/version"),
+                       ("a file of /sys outside the CPUs'",
+                        "/sys/kernel/mm/transparent_hugepage/enabled")]
+            with open(targets[3][1], "w") as fh:
+                fh.write("x")
+            targets = [(n, f) for n, f in targets if os.path.isfile(f)]
+            for name, f in targets:
+                got = reads(f, None)
+                check("control: Firecracker unconfined reads %s" % name, got == "read", got)
+            fj = wbcli.make_jail([kernel, rootfs], run, exe=fc)
+            try:
+                check("Firecracker's jail: no system directories, and the seccomp filter",
+                      isinstance(fj, wbjail.Jail) and not fj.system and fj.prog is not None, fj)
+                for name, f in targets:
+                    got = reads(f, fj)
+                    check("Firecracker confined: %s is denied" % name, got == "denied", got)
+                got = reads(inside, fj)
+                check("Firecracker confined: it starts, and reads the run's directory",
+                      got == "read", got)
+                got = reads(kernel, fj)
+                check("Firecracker confined: it can read the kernel", got == "read", got)
+                got = reads(os.path.join(wbcli.FC_SYS_CPU, "online"), fj)
+                check("Firecracker confined: it can read the CPUs' description in /sys",
+                      got == "read", got)
+            finally:
+                fj.close()
 
         costs = []
         for _ in range(20):

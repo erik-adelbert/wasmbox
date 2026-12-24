@@ -39,7 +39,7 @@ a native probe kernel:
   equal, holding or inside, through symlinks on either side (a symlinked kernel or pool socket
   included), with the work directory moved, and before it exists; any grant over the pool's
   directory too. Controls: grants beside the state, and inside the kernel's directory, pass.
-- `qemu/`: QEMU's confinement on a Linux host (#135, threat model G2 tier 1). `test_confine.py`:
+- `qemu/`: QEMU's confinement on a Linux host (#135, threat model G2 tier 1), and Firecracker's (#239: its jail holds no system directory; probed with Firecracker itself, which says whether it could open a file given as its configuration). `test_confine.py`:
   a probe in QEMU's place, under the jail `wasmbox run` builds (Landlock and WasmBox's seccomp
   filter), tries each escape, and each must fail with the errno of the layer meant to stop it:
   reading, listing, writing and executing outside the allowlist and creating files in the run's
