@@ -67,6 +67,10 @@ jobs:
       # product under the list needs KVM (the Pi's job).
       - name: QEMU allowlist security tests (TCG host, issue 212)
         run: PYTHONDONTWRITEBYTECODE=1 tests/security/qemu/test_filter.py
+      # The product's code for Firecracker and the pinned Firecracker itself (ADR 0013): it
+      # has no emulation, so nothing of it runs here; the Pi's job does.
+      - name: Build the fc kernel, fetch Firecracker (issue 238)
+        run: unikernel/build.sh fc
       # Benchmark-only inputs (bench/README.md), manual and weekly runs:
       - name: Build the quiet kernel (cold-start bench, issue 43)
         if: env.BENCH == 'true'
@@ -113,6 +117,8 @@ jobs:
             ${{ runner.temp }}/uk/out/flashprobe/wasmbox_qemu-arm64
             ${{ runner.temp }}/uk/out/fuel/wasmbox_qemu-arm64
             ${{ runner.temp }}/uk/out/quiet/wasmbox_qemu-arm64
+            ${{ runner.temp }}/uk/out/fc/wasmbox_fc-arm64
+            ${{ runner.temp }}/uk/out/firecracker/
             ${{ runner.temp }}/uk/out/hello.cpio
             ${{ runner.temp }}/uk/out/tests/tests.cpio
             ${{ runner.temp }}/uk/out/versions.txt
@@ -231,6 +237,18 @@ jobs:
           echo "WASMBOX_POOL_REQUIRE_CGROUP=1" >> "$GITHUB_ENV"
       - name: Behaviour tests (KVM)
         run: SKIP_MODULE_BUILD=1 unikernel/tests/run-tests.sh
+      # The run suite again with Firecracker as the monitor (ADR 0013): auto, so the cases
+      # Firecracker doesn't do yet (--fuel, --pool, AOT) run under QEMU and say so, and the
+      # suite fails if a plain run falls back on this host. The artifact drops exec bits;
+      # the binary is checked against the digest the build recorded.
+      - name: Run tests under Firecracker (KVM, issue 238)
+        if: ${{ !cancelled() }}
+        run: |
+          (cd "$WASMBOX_WORK/out/firecracker" && sha256sum -c SHA256SUMS)
+          chmod 755 "$WASMBOX_WORK/out/firecracker/firecracker"
+          WASMBOX_MONITOR=auto WASMBOX_EXPECT_MONITOR=firecracker PYTHONDONTWRITEBYTECODE=1 \
+            python3 unikernel/tests/test_run.py "$WASMBOX_WORK/out/tests/rootfs" \
+            "$WASMBOX_WORK/out/tests/tests.cpio"
       - name: W^X security tests (KVM)
         if: ${{ !cancelled() }}
         run: tests/security/wx/test_wx.sh

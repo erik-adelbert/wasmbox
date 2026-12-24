@@ -584,6 +584,27 @@ jailer measured but not adopted); runs are cold, the pool decided later with num
 
 - [x] Say "adr 13: ok", or what to change. Nothing to type in a terminal.
 
+## 6q. The Pi runs the suite under Firecracker: sign the workflow (#238)
+
+`wasmbox run --monitor` is merged (#254) but no guest has run under Firecracker through
+the CLI: the development sandbox has no KVM. This workflow change builds the `fc` kernel,
+ships the pinned Firecracker to the Pi, and runs `test_run.py` there with
+`WASMBOX_MONITOR=auto`. The workflow commit is the last one on the branch, local in the
+shared tree; your push carries it. **The first run on the Pi may fail** (Firecracker has
+never run inside our jail on it); the job's other steps don't depend on the new one, and I
+fix forward.
+
+- [ ] On your Mac, in the repo:
+  ```bash
+  git fetch origin
+  git switch ci/238-fc-pi
+  make lock
+  git add harness.lock
+  git commit -S -m "chore(harness): lock for the Pi's Firecracker run"
+  git push
+  gh pr merge 255 --squash --auto
+  ```
+
 ## 7. Your recurring role
 
 - Sign PRs labeled `harness`. Claude pushes them with a stale `harness.lock` (the hooks only warn),
