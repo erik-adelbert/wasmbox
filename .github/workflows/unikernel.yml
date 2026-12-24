@@ -110,6 +110,7 @@ jobs:
             ${{ runner.temp }}/uk/out/shim/SHA256SUMS
             ${{ runner.temp }}/uk/out/tight/wasmbox_qemu-arm64
             ${{ runner.temp }}/uk/out/wxprobe/wasmbox_qemu-arm64
+            ${{ runner.temp }}/uk/out/flashprobe/wasmbox_qemu-arm64
             ${{ runner.temp }}/uk/out/fuel/wasmbox_qemu-arm64
             ${{ runner.temp }}/uk/out/quiet/wasmbox_qemu-arm64
             ${{ runner.temp }}/uk/out/hello.cpio

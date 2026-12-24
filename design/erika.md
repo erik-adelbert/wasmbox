@@ -505,6 +505,26 @@ it: it is the last commit on the branch, local in the shared tree; your push car
 - [x] (Decided 2026-12-24: yes, after M3.5; milestone M3.6, #237 to #242.) Decide: does Firecracker become a milestone of its own (ADR 0011, decision 3, has the
   result and what the spike did not cover)? Tell Claude yes, no, or later.
 
+
+## 6l. The flash-write test: sign it (#227)
+
+A probe kernel writes to the machine's flash; under KVM with the allowlist on, QEMU should
+be killed there (ADR 0010). The test is in protected paths, and the workflow file is the
+last commit on the branch, local in the shared tree; your push carries it.
+
+- [ ] On your Mac, in the repo:
+  ```bash
+  git fetch origin
+  git switch test/227-flash-write
+  make lock
+  git add harness.lock
+  git commit -S -m "chore(harness): lock for the flash-write test"
+  git push
+  gh pr merge 245 --squash --auto
+  ```
+  Nothing to start afterwards: the Pi's job on main runs the test after the merge, and
+  Claude reads it.
+
 ## 7. Your recurring role
 
 - Sign PRs labeled `harness`. Claude pushes them with a stale `harness.lock` (the hooks only warn),

@@ -22,12 +22,18 @@ kills QEMU. Four layers are tested, the first three on any arm64 Linux, emulated
    The list is on by default there; the flag or WASMBOX_QEMU_FILTER=off turns it off, for
    diagnosis. Under emulation the flag is refused, and the default doesn't apply.
 
+5. A guest kernel that makes QEMU ask KVM for something outside the list (#227): the flash
+   probe kernel (flashprobe.c) writes to the machine's flash, and QEMU must remove a memory
+   slot to emulate it. Under the list QEMU is killed there: the run is a host-error that
+   says so, and the next run is normal. Without the list, and under emulation (the
+   control, on any host), the write reaches the flash and the probe reads its table back.
+
 Fail closed: a missing library is an error before QEMU starts.
 
 Usage: tests/security/qemu/test_filter.py [MODULE_DIR]
 MODULE_DIR defaults to the build's out/tests/rootfs, else the modules of out/tests/tests.cpio.
 Needs the library (unikernel/build.sh); for layer 4 the product and aot kernels, the test
-modules and the wamrc bundle.
+modules and the wamrc bundle; for layer 5 the flashprobe kernel.
 """
 import ctypes
 import json
@@ -613,6 +619,49 @@ else:
                 os.killpg(pool.pid, signal.SIGKILL)
                 pool.wait()
             pool.stderr.close()
+
+# --- 5. a guest kernel that writes to the flash (#227) -------------------------------------
+print("== a guest kernel that writes to the machine's flash")
+PROBE = os.path.join(wbcli.work_dir(), "out", "flashprobe", "wasmbox_qemu-arm64")
+REACHED = "flash: NOT BLOCKED, query table reads QRY"
+
+
+def probe_run(*flags):
+    p, r = run("hello.wasm", flags=["--kernel", PROBE, *flags])
+    return r, r.get("console_tail") or ""
+
+
+if not os.path.isfile(PROBE):
+    check("the flash probe kernel is there (unikernel/build.sh flashprobe)", False, PROBE)
+elif not os.path.isfile(os.path.join(MODS, "hello.wasm")):
+    check("the test modules are there (%s)" % MODS, False)
+else:
+    # The control: without the list the write reaches the device. The probe leaves no
+    # result on the output disk, so the run is a crash; its console tells.
+    r, tail = probe_run(*(["--qemu-filter", "off"] if KVM else []))
+    check("without the list the probe's write reaches the flash (%s)" % ACCEL,
+          r.get("status") == "crash" and r.get("qemu_filter") == "off" and
+          not r.get("qemu_filter_kill") and "flash: attempt" in tail and REACHED in tail and
+          "/flash exited with 0" in tail,
+          {k: r.get(k) for k in ("status", "qemu_filter", "error", "console_tail")})
+    if not KVM:
+        skip("under the list the write kills QEMU, and the next run is normal", "no KVM here")
+    else:
+        r, tail = probe_run()
+        check("under the list the write kills QEMU: a host-error that says so",
+              r.get("status") == "host-error" and r.get("error") == wbcli.FILTER_KILL and
+              r.get("qemu_filter") == "on" and r.get("qemu_filter_kill") is True,
+              {k: r.get(k) for k in ("status", "qemu_filter", "error", "qemu_filter_kill")})
+        # Between the attempt and the read-back: which call killed it isn't shown, only that
+        # one outside the list did (the result's error) and that the write went no further.
+        check("QEMU died at the write: the probe got no further",
+              "flash: attempt" in tail and "NOT BLOCKED" not in tail and
+              "exited with" not in tail, tail[-300:])
+        p, r = run("hello.wasm")
+        check("the next run is normal, under the list",
+              r.get("status") == "exit" and r.get("code") == 0 and
+              r.get("qemu_filter") == "on" and not r.get("qemu_filter_kill"),
+              {k: r.get(k) for k in ("status", "code", "qemu_filter", "error")})
 
 import shutil  # noqa: E402
 shutil.rmtree(SCRATCH, ignore_errors=True)

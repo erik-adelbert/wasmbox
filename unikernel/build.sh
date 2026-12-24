@@ -2,7 +2,7 @@
 # Builds the WasmBox unikernel (Unikraft + musl + WAMR fast interpreter) for QEMU arm64 virt,
 # Cortex-A72, plus the hello module. This is `make m1-build`.
 #
-# Usage: unikernel/build.sh [product|tight|wxprobe|fuel|quiet|aot|aottest|aotdeny|sealprobe|aotsep]...
+# Usage: unikernel/build.sh [product|tight|wxprobe|fuel|quiet|aot|aottest|aotdeny|sealprobe|aotsep|fc|flashprobe]...
 #   (default: product)
 #   product  the image (ADRs 0002, 0003)
 #   tight    test-only variant: WAMR's native stack bound is set 2 KiB below the caller
@@ -18,6 +18,8 @@
 #   aotsep   test-only (#146): aot, but the loader never merges .text with .data
 #            (patches/wamr-test-no-merge.patch): it takes its separate-mapping path
 #   aotdeny  test-only (#111): aot, but no mapping may become executable: an AOT load must fail
+#   flashprobe test-only (#227): tests/security/qemu/flashprobe.c in place of main.c, same
+#            config (a guest kernel that writes to the machine's flash, test_filter.py)
 #   fc       spike (#213, ADR 0011): product's code for Firecracker instead of QEMU (the
 #            Linux boot protocol, an ns16550 console); out/fc/wasmbox_fc-arm64. Not shipped.
 # Work dir: $WASMBOX_WORK (default ~/.cache/wasmbox/unikernel, outside the repo so make check
@@ -35,7 +37,7 @@ if [[ "${1:-}" != --inside ]]; then
   case "$(uname -m)" in arm64 | aarch64) ;; *) echo "arm64 hosts only" >&2; exit 1 ;; esac
   variants="${*:-product}"
   for v in $variants; do
-    case "$v" in product | tight | wxprobe | fuel | quiet | aot | aottest | aotdeny | sealprobe | aotsep | fc) ;; *) echo "unknown variant: $v" >&2; exit 2 ;; esac
+    case "$v" in product | tight | wxprobe | fuel | quiet | aot | aottest | aotdeny | sealprobe | aotsep | fc | flashprobe) ;; *) echo "unknown variant: $v" >&2; exit 2 ;; esac
   done
   work="${WASMBOX_WORK:-${XDG_CACHE_HOME:-$HOME/.cache}/wasmbox/unikernel}"
   mkdir -p "$work/dl"
@@ -65,7 +67,8 @@ if [[ "${1:-}" != --inside ]]; then
   # shellcheck disable=SC2086 # variants are single words, checked above
   exec docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp -e WASMBOX_KEEP_BUILD \
     -v "$here":/u:ro -v "$(cd "$here/../tests/security/wx" && pwd)":/s:ro \
-    -v "$(cd "$here/../tests/security/aot" && pwd)":/sa:ro -v "$work":/w "$image" bash /u/build.sh --inside $variants
+    -v "$(cd "$here/../tests/security/aot" && pwd)":/sa:ro \
+    -v "$(cd "$here/../tests/security/qemu" && pwd)":/sq:ro -v "$work":/w "$image" bash /u/build.sh --inside $variants
 fi
 
 # ---------------------------------------------------------------- inside the build image
@@ -109,6 +112,7 @@ build() { # build <variant>
   cp /u/app/* "$app/"
   [[ "$v" != wxprobe ]] || cp /s/wxprobe.c "$app/main.c"   # the W^X probe replaces the loader
   [[ "$v" != sealprobe ]] || cp /sa/sealprobe.c "$app/main.c" # the sealed exec probe, likewise
+  [[ "$v" != flashprobe ]] || cp /sq/flashprobe.c "$app/main.c" # the flash write probe, likewise
   cp /u/defconfig "$app/.config"
   # The Pi 4 has a GICv2, which Firecracker passes on; Unikraft would pick the v3 driver alone.
   if [[ "$v" == fc ]]; then
