@@ -420,7 +420,7 @@ From the code and from the script's run on the Pi under KVM, 2026-12-22 (QEMU 8.
   them are MMIO exits to QEMU, the ones that reach its device emulation; 250 to 320 are
   MMIO handled in the kernel (the GIC); one is the hypercall that powers the guest off. AOT lowers the totals by 1 to 2%.
 - **Devices:** the product asks for two `virtio-blk` disks and a serial port, with
-  `-nodefaults` and no NIC. The `virt` machine still gives the guest 46 devices and 47
+  `-nodefaults` and no NIC. The `virt` machine still gives the guest 46 devices and, before `highmem=off` (below), 47
   emulated regions (the same counts on the Pi's QEMU 8.2 and the build image's 10.0): 32 `virtio-mmio` transports (30 empty), a PCIe host bridge with its
   configuration space and windows, two flash banks, `fw_cfg`, the PL011 UART, a PL031 clock,
   a PL061 GPIO with its power key, and the GIC. The product needs the disks, the UART
@@ -428,8 +428,8 @@ From the code and from the script's run on the Pi under KVM, 2026-12-22 (QEMU 8.
   QEMU code a hostile guest can drive for nothing in return.
 - **What was trimmed, and what stays (ADR 0011, #213):** `virt`'s options remove one region
   and no device: the product now runs with `highmem=off` (no PCIe window above 4 GiB) for
-  guests up to 3 GiB of RAM (about `--memory` 1.5 GiB), one region fewer under emulation on QEMU 10.0; the Pi's count
-  awaits its next surface run. Stock QEMU builds the rest into the board whatever the
+  guests up to 3 GiB of RAM (about `--memory` 1.5 GiB), one region fewer: 46 where there were 47, measured on the Pi's QEMU 8.2
+  (`bench/results/m3-surface-20261223T214341Z-365101d5c7e3.json`: one `gpex_mmio_window` region, two before) and under emulation on QEMU 10.0. Stock QEMU builds the rest into the board whatever the
   command line says. The residue, by name, none of it needed by a boot and a run (traced
   under emulation): the 30 empty `virtio-mmio` transports (each answers the kernel's probe
   with zeros), the PCIe host bridge (configuration space, a 32-bit window and an I/O
@@ -475,9 +475,16 @@ only: none of these rows is measured yet, and a filter's length is not its stren
   included, with their arguments, plus 14 calls and five `ioctl` requests added by reasoning. Every suite the Pi runs on a
   push passed both ways, without it and under it (main at `b7a7038`). What it does not
   cover: QEMU's set-up, before the first `KVM_RUN`, still runs under the denylists alone;
-  emulation and macOS have no such filter; the manual and weekly host-call corpus and bench jobs have
-  not yet run under it; and the row above is read from the code, not yet re-measured by the
-  surface script.
+  emulation and macOS have no such filter; and three runs' calls are no proof that a fourth shows nothing new.
+- **Measured under it (#212):** the surface script ran on the Pi with the list on
+  (`bench/results/m3-surface-20261223T214341Z-365101d5c7e3.json`, main at `365101d`): every run ended as it
+  should, so no call QEMU made with a guest running was outside the list. 32 of the list's
+  49 names were seen, rare paths included; 17 were never used in those runs (`brk`,
+  `clock_gettime`, `clock_nanosleep`, `clone3`, `fstat`, `fsync`, `getrandom`, `gettid`,
+  `lseek`, `nanosleep`, `newfstatat`, `preadv2`, `pwritev2`, `readv`, `restart_syscall`,
+  `sched_yield`, `sigaltstack`): mostly the ones added by reasoning, kept so that a libc or QEMU
+  path the traces missed does not kill a run. The manual run of the same day put the
+  host-call corpus (840 checks) and the bench jobs under the list, all passing.
 - **Not compared:** the devices and exits the baselines give their guests, and anything
   observed. gVisor has no VM devices at all; Firecracker's device set is small by design;
   neither was counted here.
