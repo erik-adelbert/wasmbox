@@ -658,7 +658,16 @@ only by hand, on the Pi.
 
 ```
 bench/m3_surface.py [--allow-tcg] [--out FILE]
+bench/m3_surface_fc.py [--out FILE]
 ```
+
+`m3_surface_fc.py` (#239) is the same trace for `wasmbox run --monitor firecracker`: the
+common and the rare workloads, cold and interpreted, read with `m3_surface.py`'s parser.
+It adds `against_qemus_list` (the calls and `ioctl` requests Firecracker made with the
+guest running that ADR 0010's list lacks, and the list's that it never made). KVM only.
+Both scripts now record `opened_before_guest`: the files the monitor opened before any
+guest code, which is what its jail must allow. The host's time zone file is recorded as
+`/usr/share/zoneinfo/*`.
 
 - **`results.cold`, `results.pooled`** (each `interp` and `aot`): QEMU's system calls over
   six workloads under `strace -f`: `before_guest` and `guest_running` (split at each QEMU's
