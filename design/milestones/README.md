@@ -101,6 +101,22 @@ and 2 together); start the bench job by hand once per item.
 Rough time: item 1 three to four days, item 2 two to three, item 3 three to four, the Pi
 and the reviews included.
 
+## M3.6: Firecracker as the monitor (decided by Erika, 2026-12-24; after M3.5)
+
+Goal: on KVM hosts, run the unikernel under Firecracker instead of QEMU; keep QEMU where
+there is no KVM. The spike (ADR 0011, decision 3) showed the product's code runs under it
+on the Pi, in about 70 ms from start to exit against 253 ms, behind a handful of devices
+against QEMU's 46.
+
+In order:
+
+1. The design, ADR 0013: which monitor where, one kernel or two, containment, the pool (#237).
+2. `wasmbox run` under Firecracker, the cold path (#238).
+3. Containment of the Firecracker process: jail, system calls, cgroup (#239).
+4. Limits, AOT and the security suites under Firecracker on the Pi (#240).
+5. Benches with the bench's method, and what happens to the pool (#241).
+6. The attack surface under Firecracker, the threat model and the report (#242).
+
 ## M4: Confidential WASM execution with attestation (proposed)
 
 Goal: run modules in a confidential VM and prove which code ran.
