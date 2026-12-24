@@ -420,7 +420,10 @@ MONITORS = ("auto", "qemu", "firecracker")
 FC_SERIAL = 0x40002000
 # console=: on arm64 Firecracker makes a serial device only if the command line asks for one.
 FC_KERNEL_ARGS = "console=ttyS0 ns16550.base=%#x" % FC_SERIAL
-FC_BAD_SYSCALL = 148  # Firecracker's exit code when its own seccomp filter traps a call
+# Firecracker catches these signals and exits with a code of its own (src/vmm/src/lib.rs,
+# FcExitCode): its seccomp filter's trap, and the CPU limit's SIGXCPU.
+FC_BAD_SYSCALL = 148
+FC_SIGXCPU = 154
 
 
 def fc_binary():
@@ -443,8 +446,14 @@ def fc_missing(opts):
     if not kvm_usable():
         return "Firecracker needs KVM (/dev/kvm isn't usable)"
     for f, what in ((fc_binary(), "the Firecracker binary"), (fc_kernel(), "the fc kernel")):
-        if not os.path.isfile(f):
+        # As the build wrote it: a link would name a file outside WasmBox's state (G3).
+        if os.path.islink(f) or not os.path.isfile(f):
             return "%s isn't built (unikernel/build.sh fc): %s" % (what, f)
+    if getattr(opts, "qemu_filter", None) == "on":
+        return "--qemu-filter on is QEMU's: Firecracker runs under its own filters"
+    if getattr(opts, "blessed", None):
+        return "a blessed runtime runs compiled (AOT), not under Firecracker yet: --interp " \
+            "interprets it"
     for on, what in ((opts.kernel, "--kernel"), (opts.pool, "--pool"),
                      (opts.fuel is not None, "--fuel"), (opts.aot, "compiled (AOT) runs")):
         if on:
@@ -743,6 +752,7 @@ def finish(opts, result, out_path, out_size, proc, container, stopped, console, 
     rc = proc.returncode
     rlimit_hit = bool(opts.cpu_ms) and stopped is None and (
         (container and rc == 128 + signal.SIGXCPU) or
+        (result.get("monitor") == "firecracker" and rc == FC_SIGXCPU) or
         (not container and (rc == -signal.SIGXCPU or (
             rc == -signal.SIGKILL and backstop_s is not None and
             result.get("qemu_cpu_ms", 0) >= backstop_s * 1000))))
@@ -954,8 +964,6 @@ def run(opts, module, argv):
         result.update(memory=opts.memory, guest_ram_mib=ram, tree_bytes=len(opts.tree or b""),
                       kernel=os.path.basename(os.path.dirname(opts.kernel)))
         if fc:
-            if opts.qemu_filter == "on":
-                raise RuntimeError("--qemu-filter on is QEMU's: Firecracker runs under its own")
             cmd, container = fc_command(opts.kernel, rootfs, tmp, tag, ram, opts.memory,
                                         opts.max_output, opts.tree_cap), None
             qfilter = False

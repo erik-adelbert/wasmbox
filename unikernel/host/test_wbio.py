@@ -760,6 +760,47 @@ class TestMonitor(Tmp):
                          'wasmbox vfs.fstab=[ "none:/:ramfs" "initrd0:/:extract" '
                          '"none:/dev:devfs" ] -- -t t -m 65536 -o 10 -f 7')
 
+    @unittest.skipUnless(os.uname().machine == "aarch64", "arm64 only")
+    def test_qemus_filter_asked_for_and_a_blessed_runtime(self):
+        got = self.pick(qemu_filter="on")
+        self.assertEqual(got[0], "qemu")
+        self.assertIn("--qemu-filter on", got[1])
+        self.opts = self.fresh()
+        got = self.pick(aot=True, blessed={"name": "x"})
+        self.assertIn("--interp", got[1])
+
+    @unittest.skipUnless(os.uname().machine == "aarch64", "arm64 only")
+    def test_a_link_in_place_of_the_binary_is_not_the_binary(self):
+        f = os.path.join(self.work, "out", "firecracker", "firecracker")
+        os.remove(f)
+        os.symlink("/bin/true", f)
+        self.assertIn("the Firecracker binary isn't built", self.pick()[1])
+
+    def finish(self, rc, cpu_ms=None, stopped=None, booted=True):
+        """finish() on an output disk the guest never wrote."""
+        import argparse
+        import types
+        out = self.path("out-%d.img" % rc)
+        size = wbio.make_output(out, 4096)
+        opts = argparse.Namespace(rw=[], max_output=4096, cpu_ms=cpu_ms, timeout=1)
+        console = types.SimpleNamespace(booted=booted, text=lambda: "tail")
+        result = {"monitor": "firecracker", "confined": True}
+        return self.wb.finish(opts, result, out, size, self.wb._Gone(rc), None, stopped,
+                              console, 2 if cpu_ms else None)[0]
+
+    def test_firecrackers_exit_codes(self):
+        r = self.finish(148)
+        self.assertEqual((r["status"], r["error"], r.get("monitor_filter_kill")),
+                         ("host-error", self.wb.FC_FILTER_KILL, True))
+        r = self.finish(154, cpu_ms=1000)
+        self.assertEqual(r["status"], "cpu-limit")
+        self.assertIn("Firecracker used more", r["error"])
+        self.assertEqual(self.finish(154)["status"], "crash")   # no CPU limit was set
+        self.assertEqual(self.finish(0)["status"], "crash")     # it ended without a result
+        r = self.finish(1, booted=False)
+        self.assertEqual(r["status"], "host-error")
+        self.assertIn("Firecracker exit 1", r["error"])
+
     def test_a_forced_firecracker_that_cannot_run_is_a_usage_error(self):
         import subprocess
         self.module()
