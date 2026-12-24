@@ -62,7 +62,11 @@ a native probe kernel:
   the run with a host-error (the launcher's count is the guard); a run that asks for no list
   does not take a slot that has one; the list is on by default, and the flag or the variable turns it off.
   Under emulation the flag is refused, the default doesn't apply, and those checks are
-  skipped by name.
+  skipped by name. A guest kernel that leaves the list (#227): `flashprobe.c` replaces the
+  unikernel's `main.c` (`unikernel/build.sh flashprobe`) and writes to the machine's flash,
+  for which QEMU must ask KVM to remove a memory slot. Without the list, on any host, the
+  write reaches the flash (the control); under KVM with the list, QEMU is killed at the
+  write, the run is a host-error that says so, and the next run is normal.
 - `aot/`: the aot kernel's input rules (#146, ADR 0009 decisions 2 and 3). `test_aot_kernel.py`
   boots `aottest` (the aot kernel's code, built apart: the test launcher never boots crafted
   marked disks on `aot`): a marked disk with a real `.aot` runs; refused, each by its rule, with
