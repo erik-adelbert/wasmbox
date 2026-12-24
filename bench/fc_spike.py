@@ -40,6 +40,7 @@ MEMORY = 64 << 20      # the module's linear-memory limit, as a default `wasmbox
 MAX_OUTPUT = 1 << 20
 GUEST_MIB = 161        # what wasmbox gives hello at that limit (m2_coldstart's base)
 TIMEOUT_S = 30
+SERIAL = 0x40002000    # Firecracker v1.19, arch/aarch64/layout.rs: SERIAL_MEM_START
 FSTAB = 'vfs.fstab=[ "none:/:ramfs" "initrd0:/:extract" "none:/dev:devfs" ]'
 
 
@@ -70,9 +71,13 @@ def one(fc, kernel, hello, tmp, n):
                      wbio.pack_params(tag, MEMORY, MAX_OUTPUT, 0, 0, aot=False))
     out_size = wbio.make_output(out_path, MAX_OUTPUT)
     wbio.write_rootfs(rootfs)
-    # The product's command line, as wbcli.qemu_command writes it. Firecracker adds pci=off
-    # to the part before "--" (its builder does when PCI is off).
-    args = "wasmbox %s -- -t %s -m %d -o %d" % (FSTAB, tag, MEMORY, MAX_OUTPUT)
+    # The product's command line, as wbcli.qemu_command writes it, plus two things for
+    # Firecracker. console=: on arm64 it makes a serial device only when the command line
+    # asks for one (at SERIAL, its layout's address). ns16550.base=: Unikraft's early
+    # console, as Firecracker's device tree names no stdout-path. Firecracker then adds
+    # earlycon= and pci=off before the "--"; Unikraft skips arguments without a dot.
+    args = "wasmbox %s console=ttyS0 ns16550.base=%#x -- -t %s -m %d -o %d" % (
+        FSTAB, SERIAL, tag, MEMORY, MAX_OUTPUT)
     with open(cfg, "w") as f:
         json.dump({"boot-source": {"kernel_image_path": kernel, "initrd_path": rootfs,
                                    "boot_args": args},
@@ -96,17 +101,22 @@ def one(fc, kernel, hello, tmp, n):
     res = {"firecracker_exit": p.returncode, "timed_out": timed_out,
            "seconds": round(seconds, 3), "console_bytes": len(console),
            "console_has_tag": ("wamr[%s]:" % tag).encode() in console,
-           "console_tail": console[-1500:].decode("utf-8", "replace")}
+           "console_tail": m1.public(console[-1500:].decode("utf-8", "replace"))}
     try:
         out = wbio.parse_output(out_path, out_size, MAX_OUTPUT)
-        res.update(status=out.status, stdout=bytes(out.stdout).decode("utf-8", "replace"),
+        res.update(status=out.status, output_error=out.error, stdout=bytes(out.stdout).decode("utf-8", "replace"),
                    stderr_bytes=len(out.stderr), truncated=out.truncated)
     except Exception as e:  # noqa: BLE001  (a spike: whatever the disk holds is a finding)
         res.update(status=None, output_error="%s: %s" % (type(e).__name__, e))
     with open(in_path, "rb") as f:
         res["input_bytes"] = len(f.read())
-    res["ok"] = (not timed_out and res.get("stdout") == "hello from wasm\n"
-                 and res.get("status") is not None and "output_error" not in res)
+    # the question has three parts: it boots (the console shows the run's tag), the two
+    # disks work (hello's line comes back through the output disk), and the run finishes
+    # (the guest's status record says exit 0, and Firecracker ends by itself)
+    res["ok"] = (not timed_out and res["console_has_tag"]
+                 and res.get("stdout") == "hello from wasm\n"
+                 and tuple(res.get("status") or ()) == ("exit", 0)
+                 and not res.get("output_error"))
     return res
 
 
@@ -123,17 +133,25 @@ def main():
     for f in (a.kernel, hello):
         if not os.path.isfile(f):
             m1.die("missing %s (unikernel/build.sh fc)" % f)
+    m1.scrub(work(), "$WASMBOX_WORK")
+    m1.scrub(ROOT, "$REPO")
+    if os.environ.get("RUNNER_TEMP"):
+        m1.scrub(os.environ["RUNNER_TEMP"], "$RUNNER_TEMP")
+    m1.scrub(a.cache, "$CACHE")
+    m1.scrub(os.path.expanduser("~"), "~")
     fc, version = firecracker(a.cache)
     runs = []
     with tempfile.TemporaryDirectory(prefix="fc-spike.") as tmp:
+        m1.scrub(tmp, "$TMP")
         for n in range(a.runs):
             r = one(fc, a.kernel, hello, tmp, n)
             runs.append(r)
             print("spike: run %d: %s, firecracker exit %s, %.0f ms, status %r, stdout %r" % (
                 n, "ok" if r["ok"] else "FAILED", r["firecracker_exit"], r["seconds"] * 1000,
                 r.get("status"), r.get("stdout")), file=sys.stderr)
-            if not r["ok"]:
+            if n == 0 or not r["ok"]:  # the guest's console, once, and at a failure
                 print("spike: console tail:\n%s" % r["console_tail"], file=sys.stderr)
+            if not r["ok"]:
                 break  # the first failure says what to fix
     ok = len(runs) == a.runs and all(r["ok"] for r in runs)
     commit = m1.sh(["git", "-C", ROOT, "rev-parse", "HEAD"]) or os.environ.get("GITHUB_SHA")

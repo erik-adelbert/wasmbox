@@ -111,8 +111,18 @@ build() { # build <variant>
   [[ "$v" != sealprobe ]] || cp /sa/sealprobe.c "$app/main.c" # the sealed exec probe, likewise
   cp /u/defconfig "$app/.config"
   # The Pi 4 has a GICv2, which Firecracker passes on; Unikraft would pick the v3 driver alone.
-  [[ "$v" != fc ]] || printf '%s\n' CONFIG_KVM_VMM_FIRECRACKER=y CONFIG_LIBUKINTCTLR_GICV2=y \
-    CONFIG_LIBUKINTCTLR_GICV3=y >> "$app/.config"
+  if [[ "$v" == fc ]]; then
+    printf '%s\n' CONFIG_KVM_VMM_FIRECRACKER=y CONFIG_LIBUKINTCTLR_GICV2=y \
+      CONFIG_LIBUKINTCTLR_GICV3=y >> "$app/.config"
+    # Unikraft links the image for a loader at 2 GiB; Firecracker v1.19 keeps the first
+    # 2 MiB of RAM for itself and loads at 2 GiB + 2 MiB. The image isn't position
+    # independent, so link it there. The line is the Firecracker branch's alone: the QEMU
+    # kernels of this same checkout don't see it.
+    h="$W/src/unikraft/plat/kvm/include/kvm-arm64/image.h"
+    sed -i 's/^#define RAM_BASE_ADDR 0x80000000$/#define RAM_BASE_ADDR 0x80200000/' "$h"
+    grep -q '^#define RAM_BASE_ADDR 0x80200000$' "$h" ||
+      { echo "fc: image.h has no Firecracker RAM base to move" >&2; exit 1; }
+  fi
   cp "$W/dl/$MUSL_TGZ" "$out/libmusl/"   # checked on the host; lib-musl skips its download
   uk() {
     make -C "$W/src/unikraft" A="$app" L="$W/src/libs/musl" O="$out" APPWAMR_WAMR="$W/src/wamr" \
@@ -136,6 +146,15 @@ build() { # build <variant>
   k="$out/wasmbox_qemu-arm64"
   [[ "$v" != fc ]] || k="$out/wasmbox_fc-arm64"
   [[ -f "$k" && -f "$k.dbg" ]] || { echo "$v: no kernel image in $out" >&2; exit 1; }
+  if [[ "$v" == fc ]]; then
+    # Loaded where it is linked? The Linux header's text_offset (8 bytes at 8) and the
+    # 64-byte header come before the first segment; Firecracker loads at 2 GiB + 2 MiB.
+    local first off
+    first=$(readelf -lW "$k.dbg" | awk '$1 == "LOAD" { print $3; exit }')
+    off=$(od -An -tu8 -j8 -N8 "$k" | tr -d ' ')
+    (( first - off - 64 == 0x80200000 )) ||
+      { echo "fc: linked at $first with text_offset $off: not where Firecracker loads it" >&2; exit 1; }
+  fi
   # The Pi 4's Cortex-A72 is ARMv8.0: an LSE atomic would hang it silently.
   objdump -d "$k.dbg" > "$out.dis"
   lse=$(grep -cE '\s(cas|swp|ld(add|clr|eor|set|smax|smin|umax|umin)|st(add|clr|eor|set|smax|smin|umax|umin))[a-z]*\s' "$out.dis" || true)
