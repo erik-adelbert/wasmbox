@@ -57,6 +57,10 @@ Usage: wasmbox run [options] MODULE.wasm [ARG...]
   --json FILE          write the result as JSON ('-' = stderr)
   --console FILE       save the guest's console log
   --accel kvm|tcg      default: kvm if /dev/kvm is usable, else tcg ($WASMBOX_ACCEL overrides)
+  --monitor M          qemu (default), firecracker, or auto ($WASMBOX_MONITOR; ADR 0013).
+                       Firecracker: arm64 Linux with KVM, built by unikernel/build.sh fc,
+                       interpreted cold runs only for now. The result's "monitor" says
+                       which ran, and "monitor_fallback" why auto took QEMU.
   --kernel FILE        default: $WASMBOX_WORK/out/product/wasmbox_qemu-arm64
   --rootfs FILE        default: a generated initrd holding only /dev and /tmp
   --pool SOCKET        run in a paused QEMU from `wasmbox pool` (ADR 0006): the result comes
@@ -398,6 +402,98 @@ SANDBOX = ["-sandbox", "on,obsolete=deny,elevateprivileges=deny,spawn=deny,resou
 HIGHMEM_OFF_MAX_MIB = 3072  # virt's RAM below 4 GiB starts at 1 GiB
 
 
+FSTAB = 'vfs.fstab=[ "none:/:ramfs" "initrd0:/:extract" "none:/dev:devfs" ]'
+
+
+def guest_args(tag, memory, max_output, fuel=None, tree_cap=0, kernel_args=""):
+    """The guest's command line: Unikraft's part, then the application's after "--".
+    kernel_args: what a monitor needs in Unikraft's part (Firecracker's console)."""
+    return "wasmbox %s%s -- -t %s -m %d -o %d%s%s" % (
+        FSTAB, " " + kernel_args if kernel_args else "", tag, memory, max_output,
+        " -f %d" % fuel if fuel else "", " -T %d" % tree_cap if tree_cap else "")
+
+
+# --- Firecracker (ADR 0013) --------------------------------------------------------------
+MONITORS = ("auto", "qemu", "firecracker")
+# Firecracker v1.19, arch/aarch64/layout.rs, SERIAL_MEM_START: its device tree names no
+# stdout-path, so Unikraft's early console is told where the serial port is.
+FC_SERIAL = 0x40002000
+# console=: on arm64 Firecracker makes a serial device only if the command line asks for one.
+FC_KERNEL_ARGS = "console=ttyS0 ns16550.base=%#x" % FC_SERIAL
+# Firecracker catches these signals and exits with a code of its own (src/vmm/src/lib.rs,
+# FcExitCode): its seccomp filter's trap, and the CPU limit's SIGXCPU.
+FC_BAD_SYSCALL = 148
+FC_SIGXCPU = 154
+
+
+def fc_binary():
+    """The pinned Firecracker, as unikernel/build.sh fc put it. This file and no other: never
+    one from PATH (ADR 0013, decision 8)."""
+    return os.path.join(work_dir(), "out", "firecracker", "firecracker")
+
+
+def fc_kernel():
+    return os.path.join(work_dir(), "out", "fc", "wasmbox_fc-arm64")
+
+
+def fc_missing(opts):
+    """Why this run can't go under Firecracker: a sentence, or None if it can. The host first,
+    then what Firecracker runs don't do yet (#240, #241)."""
+    if not sys.platform.startswith("linux") or os.uname().machine != "aarch64":
+        return "Firecracker needs an arm64 Linux host"
+    if opts.accel == "tcg":
+        return "Firecracker has no emulation (--accel tcg)"
+    if not kvm_usable():
+        return "Firecracker needs KVM (/dev/kvm isn't usable)"
+    for f, what in ((fc_binary(), "the Firecracker binary"), (fc_kernel(), "the fc kernel")):
+        # As the build wrote it: a link would name a file outside WasmBox's state (G3).
+        if os.path.islink(f) or not os.path.isfile(f):
+            return "%s isn't built (unikernel/build.sh fc): %s" % (what, f)
+    if getattr(opts, "qemu_filter", None) == "on":
+        return "--qemu-filter on is QEMU's: Firecracker runs under its own filters"
+    if getattr(opts, "blessed", None):
+        return "a blessed runtime runs compiled (AOT), not under Firecracker yet: --interp " \
+            "interprets it"
+    for on, what in ((opts.kernel, "--kernel"), (opts.pool, "--pool"),
+                     (opts.fuel is not None, "--fuel"), (opts.aot, "compiled (AOT) runs")):
+        if on:
+            return "%s: not under Firecracker yet" % what
+    return None
+
+
+def pick_monitor(opts):
+    """(monitor, why not Firecracker or None). qemu: as asked. firecracker: it or an error.
+    auto: Firecracker where it can run, else QEMU with the reason."""
+    if opts.monitor == "qemu":
+        return "qemu", None
+    why = fc_missing(opts)
+    if why is None:
+        return "firecracker", None
+    if opts.monitor == "firecracker":
+        raise RuntimeError("--monitor firecracker: %s" % why)
+    return "qemu", why
+
+
+def fc_command(kernel, rootfs, tmp, tag, ram_mib, memory, max_output=0, tree_cap=0):
+    """Firecracker's command, and its configuration written in the run's directory. One
+    process per run and no API socket (ADR 0013, decision 4); its own seccomp filter stays
+    on (no --no-seccomp, ever)."""
+    cfg = os.path.join(tmp, "fc.json")
+    conf = {
+        "boot-source": {"kernel_image_path": kernel, "initrd_path": rootfs,
+                        "boot_args": guest_args(tag, memory, max_output, None, tree_cap,
+                                                FC_KERNEL_ARGS)},
+        "drives": [{"drive_id": "in", "path_on_host": os.path.join(tmp, "in.img"),
+                    "is_root_device": False, "is_read_only": True},
+                   {"drive_id": "out", "path_on_host": os.path.join(tmp, "out.img"),
+                    "is_root_device": False, "is_read_only": False}],
+        "machine-config": {"vcpu_count": 1, "mem_size_mib": ram_mib}}
+    fd = os.open(cfg, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_CLOEXEC, 0o600)
+    with os.fdopen(fd, "w") as f:
+        json.dump(conf, f)
+    return [fc_binary(), "--no-api", "--config-file", cfg, "--level", "Warning"]
+
+
 def qemu_command(accel, kernel, rootfs, tmp, timeout, tag, ram_mib, memory, fuel=None,
                  cpu_limit=None, max_output=0, tree_cap=0):
     """The QEMU command (a list) and the container name, if it runs in one."""
@@ -414,7 +510,6 @@ def qemu_command(accel, kernel, rootfs, tmp, timeout, tag, ram_mib, memory, fuel
         # tb-size: TCG's code buffer, 1 GiB by default; 128 MiB keeps QEMU inside a pool slot's
         # memory.max (guest RAM + --memory-overhead).
         machine = ["-machine", "virt" + low, "-accel", "tcg,tb-size=128", "-cpu", "cortex-a72"]
-    fstab = 'vfs.fstab=[ "none:/:ramfs" "initrd0:/:extract" "none:/dev:devfs" ]'
 
     def args(k, r, d, linux):
         return machine + [
@@ -425,9 +520,7 @@ def qemu_command(accel, kernel, rootfs, tmp, timeout, tag, ram_mib, memory, fuel
             "-device", "virtio-blk-device,drive=in,discard=off,write-zeroes=off",
             "-drive", "file=%s/out.img,if=none,id=out,format=raw" % d,
             "-device", "virtio-blk-device,drive=out,discard=off,write-zeroes=off",
-            "-append", "wasmbox %s -- -t %s -m %d -o %d%s%s" % (
-                fstab, tag, memory, max_output, " -f %d" % fuel if fuel else "",
-                " -T %d" % tree_cap if tree_cap else "")]
+            "-append", guest_args(tag, memory, max_output, fuel, tree_cap)]
 
     if shutil.which("qemu-system-aarch64"):
         return ["qemu-system-aarch64"] + args(kernel, rootfs, tmp,
@@ -582,14 +675,17 @@ def spawn(cmd, cpu_ms_limit, container, jail=None):
     return proc, backstop_s
 
 
-def make_jail(files_ro, run_dir, qfilter=False):
-    """QEMU's confinement where it runs on a Linux host (threat model G2, #135), else None.
-    qfilter: with its allowlist from the first KVM_RUN (ADR 0010)."""
+def make_jail(files_ro, run_dir, qfilter=False, exe=None):
+    """The monitor's confinement where it runs on a Linux host (threat model G2, #135), else
+    None. qfilter: QEMU, with its allowlist from the first KVM_RUN (ADR 0010).
+    exe: a monitor outside the system's directories (Firecracker, in the work directory),
+    which the jail must let the child execute."""
     if not sys.platform.startswith("linux"):
         return None
     import wbjail  # ctypes: only where it applies
     try:
-        return wbjail.Jail(files_ro, run_dir, shim=shim_path() if qfilter else None)
+        return wbjail.Jail(files_ro, run_dir, shim=shim_path() if qfilter else None,
+                           extra=[(exe, wbjail.FS_READ_FILE | wbjail.FS_EXECUTE)] if exe else ())
     except wbjail.Unsupported as e:
         raise RuntimeError(str(e))
 
@@ -621,8 +717,10 @@ def filter_missing(pid):
     return n is None or n < (wbjail.filters(os.getpid()) or 0) + wbjail.RUN_FILTERS
 
 
+MONITOR_NAME = {"qemu": "QEMU", "firecracker": "Firecracker"}
 UNFILTERED = "the guest ran without QEMU's system-call allowlist (ADR 0010)"
 FILTER_KILL = "QEMU made a system call outside its allowlist and was killed (ADR 0010)"
+FC_FILTER_KILL = "Firecracker made a system call outside its filters and was stopped (ADR 0013)"
 
 
 def finish(opts, result, out_path, out_size, proc, container, stopped, console, backstop_s):
@@ -654,11 +752,17 @@ def finish(opts, result, out_path, out_size, proc, container, stopped, console, 
     rc = proc.returncode
     rlimit_hit = bool(opts.cpu_ms) and stopped is None and (
         (container and rc == 128 + signal.SIGXCPU) or
+        (result.get("monitor") == "firecracker" and rc == FC_SIGXCPU) or
         (not container and (rc == -signal.SIGXCPU or (
             rc == -signal.SIGKILL and backstop_s is not None and
             result.get("qemu_cpu_ms", 0) >= backstop_s * 1000))))
     if stopped == "unfiltered":
         result.update(status="host-error", error=UNFILTERED)
+    elif result.get("monitor") == "firecracker" and (rc == FC_BAD_SYSCALL or
+                                                     rc == -signal.SIGSYS):
+        # Its own filter (exit 148, from its SIGSYS handler) or ours under it: as below.
+        result.update(status="host-error", error=FC_FILTER_KILL, console_tail=console.text(),
+                      monitor_filter_kill=True)
     elif rc == -signal.SIGSYS:
         # Whatever the module had time to say (ADR 0010, decision 4): a QEMU that left its
         # list isn't vouched for, and a call the list misses must not pass unseen.
@@ -669,10 +773,12 @@ def finish(opts, result, out_path, out_size, proc, container, stopped, console, 
     elif stopped == "timeout":
         result.update(status="timeout", error="no result within %ss" % opts.timeout)
     elif stopped == "cpu-limit" or rlimit_hit:
-        result.update(status="cpu-limit", error="QEMU used more than %d ms of CPU" % opts.cpu_ms)
+        result.update(status="cpu-limit", error="%s used more than %d ms of CPU" % (
+            MONITOR_NAME.get(result.get("monitor"), "QEMU"), opts.cpu_ms))
     elif not console.booted:
         result.update(status="host-error", console_tail=console.text(),
-                      error="the guest never started (QEMU exit %s%s)" % (
+                      error="the guest never started (%s exit %s%s)" % (
+                          MONITOR_NAME.get(result.get("monitor"), "QEMU"),
                           rc, ": its jail couldn't be applied" if rc == 126 and
                           result.get("confined") and not console.text() else ""))
     else:
@@ -781,6 +887,7 @@ def run_pooled(opts, module, argv):
         mark("pool_input")
         result = {"status": "host-error", "code": None, "stdout_bytes": 0, "stderr_bytes": 0,
                   "truncated": False, "error": None, "accel": desc["accel"], "path": "pooled",
+                  "monitor": "qemu",
                   "thp": desc.get("thp", "host"), "qemu_filter": desc.get("qemu_filter", "off"),
                   "slot": desc["slot"], "slot_age_ms": desc["age_ms"], "memory": opts.memory,
                   "guest_ram_mib": lim["guest_ram_mib"], "tree_bytes": len(opts.tree or b""),
@@ -834,7 +941,11 @@ def run_pooled(opts, module, argv):
 def run(opts, module, argv):
     """The cold path: a fresh QEMU for this run, in its own 0700 directory."""
     result = {"status": "host-error", "code": None, "stdout_bytes": 0, "stderr_bytes": 0,
-              "truncated": False, "error": None, "accel": opts.accel, "path": "cold"}
+              "truncated": False, "error": None, "accel": opts.accel, "path": "cold",
+              "monitor": opts.monitor_used}
+    if opts.monitor_why:
+        result["monitor_fallback"] = opts.monitor_why
+    fc = opts.monitor_used == "firecracker"
     tag = os.urandom(8).hex()
     with tempfile.TemporaryDirectory(prefix="wasmbox.") as tmp:  # 0700
         in_path, out_path = os.path.join(tmp, "in.img"), os.path.join(tmp, "out.img")
@@ -852,10 +963,15 @@ def run(opts, module, argv):
         ram = run_ram_mib(opts, module)
         result.update(memory=opts.memory, guest_ram_mib=ram, tree_bytes=len(opts.tree or b""),
                       kernel=os.path.basename(os.path.dirname(opts.kernel)))
-        cmd, container = qemu_command(opts.accel, opts.kernel, rootfs, tmp, opts.timeout, tag,
-                                      ram, opts.memory, opts.fuel, opts.cpu_ms,
-                                      opts.max_output, opts.tree_cap)
-        qfilter = qemu_filter(opts.qemu_filter, opts.accel, container)
+        if fc:
+            cmd, container = fc_command(opts.kernel, rootfs, tmp, tag, ram, opts.memory,
+                                        opts.max_output, opts.tree_cap), None
+            qfilter = False
+        else:
+            cmd, container = qemu_command(opts.accel, opts.kernel, rootfs, tmp, opts.timeout,
+                                          tag, ram, opts.memory, opts.fuel, opts.cpu_ms,
+                                          opts.max_output, opts.tree_cap)
+            qfilter = qemu_filter(opts.qemu_filter, opts.accel, container)
         result["qemu_filter"] = "on" if qfilter else "off"
         # ADR 0008: off by default where it applies (host QEMU on Linux), else the host's. Set
         # in this process before the spawn: QEMU inherits it (the jail's preexec_fn, on Linux,
@@ -877,7 +993,8 @@ def run(opts, module, argv):
         console = Console(opts.console, tag)
         start = time.monotonic()
         mark("cold_spawn", start)  # the spawn begins
-        jail = None if container else make_jail([opts.kernel, rootfs], tmp, qfilter)
+        jail = None if container else make_jail([opts.kernel, rootfs], tmp, qfilter,
+                                                fc_binary() if fc else None)
         result["confined"] = jail is not None
         try:
             proc, backstop_s = spawn(cmd, opts.cpu_ms, container, jail)
@@ -1075,6 +1192,12 @@ def main(start=None, test=False):
                    "on an arm64 Linux host only, and on there by default "
                    "($WASMBOX_QEMU_FILTER); off is for diagnosis; with --pool, a slot must "
                    "match only when this is given")
+    r.add_argument("--monitor", choices=MONITORS,
+                   default=os.environ.get("WASMBOX_MONITOR") or "qemu",
+                   help="what runs the guest (ADR 0013): qemu (the default for now), "
+                   "firecracker (arm64 Linux with KVM, after unikernel/build.sh fc; an error "
+                   "where it can't run), or auto (Firecracker where it can run, else QEMU, the "
+                   "result saying why)")
     r.add_argument("--kernel")
     r.add_argument("--rootfs")
     r.add_argument("--pool", help="a pool's socket: run in one of its paused QEMUs if one "
@@ -1150,6 +1273,14 @@ def main(start=None, test=False):
     # --fuel needs WAMR's instruction metering: the fuel kernel (ADR 0005); --aot the aot
     # kernel (ADR 0009 decision 2).
     # (The pool compares the two: an --aot pool runs the aot kernel, decision 2.)
+    if opts.monitor not in MONITORS:
+        r.error("WASMBOX_MONITOR: one of %s" % ", ".join(MONITORS))
+    try:
+        opts.monitor_used, opts.monitor_why = pick_monitor(opts)
+    except RuntimeError as e:
+        r.error(str(e))
+    if opts.monitor_used == "firecracker":
+        opts.kernel = fc_kernel()
     opts.default_kernel = os.path.abspath(os.path.join(
         out, "aot" if opts.aot else "product", "wasmbox_qemu-arm64"))
     opts.kernel = os.path.abspath(opts.kernel or os.path.join(
@@ -1171,6 +1302,8 @@ def main(start=None, test=False):
                     "test kernel (%s), not %s (ADR 0009 decision 4)"
                     % (", ".join(MARK_KERNELS), opts.kernel))
     opts.accel = opts.accel or ("kvm" if kvm_usable() else "tcg")
+    if opts.monitor_used == "firecracker" and opts.accel != "kvm":
+        r.error("--monitor firecracker: KVM only")
     if opts.timeout is None:
         opts.timeout = 60.0 if opts.accel == "kvm" else 300.0
     if not 0 <= opts.max_output <= MAX_OUTPUT or opts.timeout <= 0:
@@ -1246,6 +1379,9 @@ def main(start=None, test=False):
     finally:
         if aot_dir:
             shutil.rmtree(aot_dir, ignore_errors=True)
+    result.setdefault("monitor", opts.monitor_used)
+    if opts.monitor_why:
+        result.setdefault("monitor_fallback", opts.monitor_why)
     result["mode"] = "aot-blessed" if opts.blessed else "aot" if opts.aot else "interp"
     result.update(opts.aot_info)
     if blessed_note:
