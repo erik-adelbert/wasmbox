@@ -122,6 +122,16 @@ build() { # build <variant>
     sed -i 's/^#define RAM_BASE_ADDR 0x80000000$/#define RAM_BASE_ADDR 0x80200000/' "$h"
     grep -q '^#define RAM_BASE_ADDR 0x80200000$' "$h" ||
       { echo "fc: image.h has no Firecracker RAM base to move" >&2; exit 1; }
+    # Unikraft trims a free region that starts inside a reserved one by the reserved
+    # one's byte length, not its pages, and the free region's length stops being whole
+    # pages: uk_paging_init asserts. Firecracker's device tree sits at the start of the
+    # last 2 MiB of RAM and is smaller, so the free region after the initrd meets exactly
+    # that (first Pi run, #213). QEMU's is at the base of RAM and covers its free region
+    # whole. Trim by pages; for this variant only, like the line above.
+    m="$W/src/unikraft/plat/common/memory.c"
+    sed -i 's/^\t\t\tmr->len -= ml->pbase + ml->len - mr->pbase;$/\t\t\tmr->len -= ml->pbase + ml->pg_count * UK_PAGING_PAGE_SIZE - mr->pbase;/' "$m"
+    grep -q 'mr->len -= ml->pbase + ml->pg_count \* UK_PAGING_PAGE_SIZE - mr->pbase;' "$m" ||
+      { echo "fc: memory.c has no free-region trim to fix" >&2; exit 1; }
   fi
   cp "$W/dl/$MUSL_TGZ" "$out/libmusl/"   # checked on the host; lib-musl skips its download
   uk() {
