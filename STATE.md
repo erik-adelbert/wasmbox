@@ -85,7 +85,7 @@ cold and pooled, but that compares two commits: about 22 ms of it is the CLI's i
   `--timeout`, 48 ms of CPU past `--cpu-ms`, output and memory exact. Bounds agreed by Erika (100 ms each) and asserted under KVM in
   `tests/security/limits/test_cpu.py` (#181).
 - The technical report (#189): a first draft is `report/wasmbox-tr.md`, for Erika's review
-  (draft due 2026-12-31, the report 2027-01-03). The
+  (draft due 2026-12-31, the report 2027-01-03). Its section 7.1 (2026-12-24) reports M3.5 so far: the allowlist, its cost, the flash test, core dumps, `highmem=off`, the Firecracker spike; #212 and #213 are closed with it. The
   host-call corpus passed under KVM on the manual run of 2026-12-22 (840 checks). Nothing in
   the report is pending a measurement; what isn't finished is in its section 9.
 - Attack surface (#186): the method is `design/threat-model.md` section 9, and
