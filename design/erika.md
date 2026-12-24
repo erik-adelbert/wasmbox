@@ -612,11 +612,11 @@ as 6h to 6j did for QEMU. It needs `ptrace` relaxed for a few minutes, which onl
 do. **Wait until I say the script is on main and its run is green.** Not while a bench
 runs.
 
-- [ ] On the Pi, as your admin user. First, alone:
+- [x] On the Pi, as your admin user. First, alone:
   ```bash
   sudo -v
   ```
-- [ ] Then this block (a few minutes; each line is short on purpose):
+- [x] Then this block (a few minutes; each line is short on purpose):
   ```bash
   cd ~
   R=erik-adelbert/wasmbox
