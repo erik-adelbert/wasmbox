@@ -47,7 +47,10 @@ a native probe kernel:
   its own child, and chmod, chown, utime, setxattr and truncate outside (seccomp); TCP (Landlock
   alone, ABI 4+); kill() outside (ABI 6+). It can still read the kernel, the input disk and its
   own /proc entry, write the output disk and bind a socket in the run's directory. Unconfined,
-  the same probe reaches every target (the control).
+  the same probe reaches every target (the control). No core dump of guest memory
+  (#244): whatever `wbcli.spawn` starts, as it starts a cold QEMU, has a core limit of 0,
+  with or without a CPU limit; the container's command sets it too; and QEMU's machine has
+  `dump-guest-core=off` on every path, for hosts that pipe cores to a handler.
   `test_filter.py` (#212, ADR 0010): QEMU's system-call allowlist once the guest runs. The
   list's decisions, one by one and as a whole (exactly 47 calls allowed, two answered with an
   error number, every other killed; `ioctl` by request, no
