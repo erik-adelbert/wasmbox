@@ -543,6 +543,17 @@ fix is one line in the CLI; its test is in a protected path. No workflow change 
   gh pr merge 247 --squash --auto
   ```
 
+## 6n. Tier 2: accept, edit or redirect ADR 0012 (#214)
+
+`design/adr/0012-g2-tier2.md` (proposed). In short: the allowlist already closed four of
+the five things tier 2 was meant to close (signals to your processes, datagrams, `stat` of
+any path, leaving the cgroup), without root. What is left is reading `/etc`, `/sys` and
+`/usr`. The ADR proposes not to build a uid or namespaces for QEMU, to add the missing
+tests, and to take tier 2 with Firecracker's jailer in M3.6.
+
+- [ ] Say one of: "adr 12: ok" (option C), "adr 12: namespaces" (B), "adr 12: uid" (A), or
+  what to change. Nothing to type in a terminal.
+
 ## 7. Your recurring role
 
 - Sign PRs labeled `harness`. Claude pushes them with a stale `harness.lock` (the hooks only warn),
