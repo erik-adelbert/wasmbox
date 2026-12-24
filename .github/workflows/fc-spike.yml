@@ -1,0 +1,62 @@
+name: fc-spike
+
+# The Firecracker spike of ADR 0011, decision 3 (#213): build the product's code for
+# Firecracker on a GitHub arm64 runner (the Pi has no Docker), then boot it under Firecracker
+# on the Pi (KVM) with the product's two disks and a console: bench/fc_spike.py. By hand
+# only. To be removed with the spike.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# One at a time with the benchmarks (unikernel.yml's manual and weekly runs): a later one waits.
+concurrency:
+  group: unikernel-bench
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build the fc kernel and hello.wasm
+        run: |
+          echo "WASMBOX_WORK=$RUNNER_TEMP/uk" >> "$GITHUB_ENV"
+          WASMBOX_WORK="$RUNNER_TEMP/uk" unikernel/build.sh fc
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: uk-fc
+          retention-days: 7
+          if-no-files-found: error
+          path: |
+            ${{ runner.temp }}/uk/out/fc/wasmbox_fc-arm64
+            ${{ runner.temp }}/uk/out/hello.wasm
+
+  spike:
+    needs: build
+    if: vars.KVM_RUNNER == 'true'
+    runs-on: [self-hosted, linux, arm64, kvm]
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: uk-fc
+          path: ${{ runner.temp }}/uk/out
+      - name: Boot it under Firecracker (KVM)
+        env:
+          WASMBOX_WORK: ${{ runner.temp }}/uk
+        run: PYTHONDONTWRITEBYTECODE=1 bench/fc_spike.py --out "$RUNNER_TEMP/fc-spike.json"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: fc-spike
+          retention-days: 14
+          if-no-files-found: warn
+          path: ${{ runner.temp }}/fc-spike.json
