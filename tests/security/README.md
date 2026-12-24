@@ -56,7 +56,10 @@ a native probe kernel:
   error number, every other killed; `ioctl` by request, no
   executable or file mapping, `clone` only for a thread, `tgkill` only on itself, nothing
   opened for writing), with a BPF interpreter; the kernel enforcing it on a child process
-  (calls inside pass, calls outside die of SIGSYS); the library `wbshim.so` loaded into a
+  (calls inside pass, calls outside die of SIGSYS; G2's residue tried as an escaped QEMU
+  would, ADR 0012: a datagram by `sendto` and a `stat` by `statx` or plain `newfstatat` die,
+  and two things that pass are recorded as residue: `sendmsg` to an address on a datagram
+  socket, `newfstatat` with `AT_EMPTY_PATH` and a path); the library `wbshim.so` loaded into a
   program (no filter or a malformed one: exit 125; with one, nothing filtered until an
   `ioctl(KVM_RUN)`, then every thread); a library that is missing or whose path the loader
   would split is an error before QEMU starts. Under KVM only: runs under the list end as

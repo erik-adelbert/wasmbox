@@ -36,10 +36,12 @@ Needs the library (unikernel/build.sh); for layer 4 the product and aot kernels,
 modules and the wamrc bundle; for layer 5 the flashprobe kernel.
 """
 import ctypes
+import errno
 import json
 import os
 import platform
 import signal
+import socket
 import struct
 import subprocess
 import sys
@@ -230,13 +232,16 @@ with open(RO, "w") as f:
     f.write("x")
 
 
-def under_list(nr, *args):
+def under_list(nr, *args, before=None):
     """A child installs the list, makes the call, and exits with 0 (the call succeeded) or
-    its errno. Returns ("exit", code) or ("signal", number)."""
-    args = [ctypes.c_long(a) if isinstance(a, int) else a for a in args]
+    its errno. Returns ("exit", code) or ("signal", number). before: run in the child ahead
+    of the list (what QEMU would hold already); it returns the call's arguments."""
     pid = os.fork()
     if pid == 0:
         try:
+            if before:
+                args = before()
+            args = [ctypes.c_long(a) if isinstance(a, int) else a for a in args]
             prog = ctypes.create_string_buffer(wbjail.run_program(os.getpid()))
             fprog = ctypes.create_string_buffer(
                 struct.pack("=HxxxxxxQ", len(prog.raw) // 8, ctypes.addressof(prog)), 16)
@@ -282,6 +287,63 @@ for name, (call, *args), want in PROBES:
     got = under_list(NR_PROBE[call], *args)
     check("%s: %s" % (name, "killed (SIGSYS)" if want == KILLED else
                       "passes" if want == ("exit", 0) else "refused"), got == want, got)
+# G2's residue, as an escaped QEMU would try it (ADR 0012). A datagram needs a socket: none
+# can be made under the list, so these give the child one first, which QEMU doesn't hold.
+DGRAM = os.path.join(SCRATCH, "dgram")
+receiver = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM)
+receiver.bind(DGRAM)
+receiver.setblocking(False)
+KEEP = []  # what the child's raw calls point at
+
+
+def dgram(call):
+    def before():
+        s = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM)
+        addr = ctypes.create_string_buffer(struct.pack("=H", socket.AF_UNIX) + DGRAM.encode(), 110)
+        data = ctypes.create_string_buffer(b"x")
+        KEEP.extend((s, addr, data))
+        if call == "sendto":
+            return (s.fileno(), data, 1, 0, addr, 110)
+        iov = ctypes.create_string_buffer(struct.pack("=QQ", ctypes.addressof(data), 1), 16)
+        msg = ctypes.create_string_buffer(
+            struct.pack("=QIxxxxQQQQIxxxx", ctypes.addressof(addr), 110,
+                        ctypes.addressof(iov), 1, 0, 0, 0), 56)
+        KEEP.extend((iov, msg))
+        return (s.fileno(), msg, 0)
+    return before
+
+
+def arrived():
+    try:
+        return receiver.recv(16)
+    except BlockingIOError:
+        return None
+
+
+got = under_list(206, before=dgram("sendto"))
+check("a datagram by sendto, on a socket held from before: killed (SIGSYS), nothing arrives",
+      got == KILLED and arrived() is None, got)
+# sendmsg is in the list (the pool's control connection, a stream socket). The filter sees
+# no socket's type and no destination: on a datagram socket it would deliver. QEMU holds
+# none and can make none under the list; this records that the list alone doesn't stop it.
+got = under_list(N["sendmsg"], before=dgram("sendmsg"))
+check("residue, recorded: sendmsg with a destination passes the list on a datagram socket",
+      got == ("exit", 0) and arrived() == b"x", got)
+receiver.close()
+STATBUF = ctypes.create_string_buffer(256)
+got = under_list(N["newfstatat"], -100, path, STATBUF, 0)
+check("stat of a path (newfstatat, no flag): killed (SIGSYS)", got == KILLED, got)
+got = under_list(291, -100, path, 0, 0x7ff, STATBUF)
+check("statx: killed (SIGSYS)", got == KILLED, got)
+# The fstat of glibc 2.34 to 2.38 is newfstatat(fd, "", buf, AT_EMPTY_PATH). The filter
+# sees the flag, not the string: with a path the same call is a stat.
+got = under_list(N["newfstatat"], -100, path, STATBUF, 0x1000)
+check("residue, recorded: newfstatat with AT_EMPTY_PATH and a path passes (a stat)",
+      got == ("exit", 0), got)
+missing = ctypes.c_char_p((RO + ".missing").encode())
+got = under_list(N["newfstatat"], -100, missing, STATBUF, 0x1000)
+check("and it is the path that is resolved: a missing one answers ENOENT",
+      got == ("exit", errno.ENOENT), got)
 got = under_list(N["ioctl"], 0, 0x5401, 0)  # TCGETS on stdin: passes the list, whatever it says
 check("an ioctl in the list (TCGETS) reaches the kernel", got[0] == "exit", got)
 

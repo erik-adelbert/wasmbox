@@ -352,7 +352,11 @@ that something else matters more. In order of what each buys for its cost:
 **Decision** (the owner, 2026-12-23): tier 2 stays out of this milestone; the next one opens
 with items 1 and 2 (#212, #213), and tier 2 follows them (#214). When this section was
 written none of the three was built. Items 1 and 2 have been taken up since; 7.1 reports
-them. Tier 2 is not built.
+them. Tier 2 is not built for QEMU, and will not be (ADR 0012): under the list three of
+the five things it was to close are closed (signals to the user's processes, datagrams,
+leaving the cgroup); `stat` of any path and reading `/etc`, `/sys` and `/usr` are not. A
+uid of its own would close `stat` of the user's files where the home directory is closed
+to others, and nothing else of the two. The question goes to Firecracker's jailer (M3.6).
 
 ### 7.1 After the table: an allowlist, and what a smaller machine would take
 
@@ -460,7 +464,7 @@ next milestone (M3.6), after tier 2.
 
 | Claim | Evidence |
 |---|---|
-| Design decisions | `design/adr/0001` to `0011` |
+| Design decisions | `design/adr/0001` to `0012` |
 | Threat model, gaps | `design/threat-model.md` |
 | Performance | `bench/README.md`, `bench/results/*.json` |
 | Corpora | `tests/security/traps/`, `tests/security/README.md` |

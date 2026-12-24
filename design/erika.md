@@ -551,8 +551,29 @@ any path, leaving the cgroup), without root. What is left is reading `/etc`, `/s
 `/usr`. The ADR proposes not to build a uid or namespaces for QEMU, to add the missing
 tests, and to take tier 2 with Firecracker's jailer in M3.6.
 
-- [ ] Say one of: "adr 12: ok" (option C), "adr 12: namespaces" (B), "adr 12: uid" (A), or
+- [x] Say one of: "adr 12: ok" (option C), "adr 12: namespaces" (B), "adr 12: uid" (A), or
   what to change. Nothing to type in a terminal.
+
+## 6o. Tier 2's probes: sign them (#214)
+
+You accepted option C. Its probes are written, and they corrected the ADR: `stat` of any
+path is **not** closed by the allowlist (three items closed, not four). The ADR says so now;
+your acceptance was given on the earlier table, so read "Correction after the probes" in
+`design/adr/0012-g2-tier2.md` before signing: it also says a uid of its own would close
+`stat` of your files, which the ADR had denied. You confirmed option C after the correction
+("yes correct evrything and proceed with option c"). No workflow change.
+
+- [ ] On your Mac, in the repo:
+  ```bash
+  git fetch origin
+  git switch sec/214-tier2-probes
+  git pull
+  make lock
+  git add harness.lock
+  git commit -S -m "chore(harness): lock for tier 2's probes"
+  git push
+  gh pr merge 251 --squash --auto
+  ```
 
 ## 7. Your recurring role
 

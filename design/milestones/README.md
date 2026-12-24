@@ -91,9 +91,9 @@ Goal: close the widest gaps the M3 attack-surface table showed, in this order
 
 **3. G2 tier 2: a uid or namespaces per slot (#214)**, after the two above.
 
-- ADR 0012 (proposed): a uid per slot against user namespaces; what needs root, and when.
-  It proposes neither for QEMU: the allowlist closed most of the residue, and tier 2
-  proper goes with Firecracker's jailer in M3.6. Waiting for Erika.
+- ADR 0012: a uid per slot against user namespaces; what needs root, and when.
+  Accepted (2026-12-24) as neither for QEMU: the allowlist closed three of the five
+  residue items, and tier 2 proper goes with Firecracker's jailer in M3.6.
 - Erika's steps in `design/erika.md`; tests for each item of G2's residue it closes.
 
 Erika's part, kept small: accept or edit each ADR; sign the `harness` PRs (one per item at
