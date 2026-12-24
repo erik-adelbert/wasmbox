@@ -638,5 +638,20 @@ class Reap(unittest.TestCase):
         self.wb.stop(p, None)  # already gone: nothing to kill
 
 
+class TestImports(unittest.TestCase):
+    """What every wasmbox run pays before it starts: the CLI's imports (#83, #230)."""
+
+    def test_the_cli_loads_no_jail_at_import(self):
+        import subprocess
+        # Against what the bare interpreter already holds (a site hook may load some).
+        code = ("import sys; sys.path.insert(0, %r); had = set(sys.modules); import wbcli; "
+                "print(' '.join(m for m in ('ctypes', 'wbjail', 'platform', 'secrets') "
+                "if m in sys.modules and m not in had))"
+                % os.path.dirname(os.path.abspath(__file__)))
+        r = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(r.stdout.strip(), "", "loaded with the CLI, before any run needs it")
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=1)

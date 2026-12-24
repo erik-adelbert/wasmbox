@@ -27,7 +27,6 @@ the pool runs threads.
 import ctypes
 import errno
 import os
-import platform
 import struct
 
 # Landlock (include/uapi/linux/landlock.h); the syscall numbers are the generic ones.
@@ -248,7 +247,7 @@ def seccomp_program(machine=None):
     """The BPF program: a foreign syscall ABI (and x32) is killed; the calls above fail with
     their errno; socket() fails unless AF_UNIX; everything else is allowed (QEMU's own filter
     comes after)."""
-    m = machine or platform.machine()
+    m = machine or os.uname().machine
     if m not in ARCHES:
         raise Unsupported("no seccomp filter for %s" % m)
     audit, nr = ARCHES[m]
@@ -273,8 +272,8 @@ def seccomp_program(machine=None):
 
 def strict_program(pid):
     """wamrc's BPF program (the allowlist above), for the process whose pid is given."""
-    if platform.machine() != "aarch64":
-        raise Unsupported("no strict seccomp filter for %s" % platform.machine())
+    if os.uname().machine != "aarch64":
+        raise Unsupported("no strict seccomp filter for %s" % os.uname().machine)
     if not 0 < pid < X32_BIT:
         raise ValueError("pid")
     nr = STRICT_NR
@@ -317,8 +316,8 @@ def strict_program(pid):
 def run_program(pid):
     """QEMU's BPF program once the guest runs (the allowlist above), for the process whose
     pid is given. Every return is inline: no jump is longer than a rule."""
-    if platform.machine() != "aarch64":
-        raise Unsupported("no allowlist for QEMU on %s" % platform.machine())
+    if os.uname().machine != "aarch64":
+        raise Unsupported("no allowlist for QEMU on %s" % os.uname().machine)
     if not 0 < pid < X32_BIT:
         raise ValueError("pid")
     nr = RUN_NR
