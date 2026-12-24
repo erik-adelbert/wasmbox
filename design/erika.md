@@ -656,7 +656,7 @@ Pi's job after merge is the first KVM run inside this jail; I fix forward.
   git add harness.lock
   git commit -S -m "chore(harness): lock for Firecracker's jail"
   git push
-  gh pr merge PRNUM --squash --auto
+  gh pr merge 259 --squash --auto
   ```
 
 ## 7. Your recurring role
