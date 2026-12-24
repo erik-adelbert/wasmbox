@@ -478,6 +478,31 @@ urgent; both are wanted before #212 closes.
   gh workflow run unikernel.yml -R erik-adelbert/wasmbox
   ```
 
+## 6k. The Firecracker spike: sign its workflow, then start it (#213)
+
+ADR 0011, decision 3: does the product's code boot and finish a run under Firecracker on
+the Pi? The Pi has no Docker, so CI builds the kernel and the Pi boots it: a manual-only
+workflow, `fc-spike.yml`. The workflow file is a protected path and my token can't push
+it: it is the last commit on the branch, local in the shared tree; your push carries it.
+
+- [ ] On your Mac, in the repo, once no manual run is going (replace `<N>` by the PR's
+  number, which Claude gives you):
+  ```bash
+  git fetch origin
+  git switch spike/213-firecracker
+  make lock
+  git add harness.lock
+  git commit -S -m "chore(harness): lock for the Firecracker spike"
+  git push
+  gh pr merge <N> --squash --auto
+  ```
+- [ ] After it has merged, start the spike (about 20 minutes; it waits behind a running
+  bench):
+  ```bash
+  gh workflow run fc-spike.yml -R erik-adelbert/wasmbox
+  ```
+  If it fails, Claude fixes the script (not protected) and asks you for that one line again.
+
 ## 7. Your recurring role
 
 - Sign PRs labeled `harness`. Claude pushes them with a stale `harness.lock` (the hooks only warn),
