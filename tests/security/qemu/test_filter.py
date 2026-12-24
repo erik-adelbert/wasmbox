@@ -37,6 +37,7 @@ modules and the wamrc bundle; for layer 5 the flashprobe kernel.
 """
 import ctypes
 import errno
+import hashlib
 import json
 import os
 import platform
@@ -232,17 +233,18 @@ with open(RO, "w") as f:
     f.write("x")
 
 
-def under_list(nr, *args, before=None):
+def under_list(nr, *args, before=None, program=None):
     """A child installs the list, makes the call, and exits with 0 (the call succeeded) or
     its errno. Returns ("exit", code) or ("signal", number). before: run in the child ahead
-    of the list (what QEMU would hold already); it returns the call's arguments."""
+    of the list (what QEMU would hold already); it returns the call's arguments.
+    program: another filter than QEMU's list (Firecracker's, section 2b)."""
     pid = os.fork()
     if pid == 0:
         try:
             if before:
                 args = before()
             args = [ctypes.c_long(a) if isinstance(a, int) else a for a in args]
-            prog = ctypes.create_string_buffer(wbjail.run_program(os.getpid()))
+            prog = ctypes.create_string_buffer(program or wbjail.run_program(os.getpid()))
             fprog = ctypes.create_string_buffer(
                 struct.pack("=HxxxxxxQ", len(prog.raw) // 8, ctypes.addressof(prog)), 16)
             if libc.prctl(wbjail.PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) != 0 or \
@@ -346,6 +348,151 @@ check("and it is the path that is resolved: a missing one answers ENOENT",
       got == ("exit", errno.ENOENT), got)
 got = under_list(N["ioctl"], 0, 0x5401, 0)  # TCGETS on stdin: passes the list, whatever it says
 check("an ioctl in the list (TCGETS) reaches the kernel", got[0] == "exit", got)
+
+# ---------------------------------------------------------------- 2b. Firecracker's filter
+# ADR 0013 decision 5, #239. Firecracker runs under a filter WasmBox derives from its own
+# (unikernel/fc-seccomp.py, not a protected file): the filter is pinned here, so that a
+# wider one needs this file changed. The build leaves the compiled filter Firecracker
+# loads (seccomp.bpf) and the same programs one file a thread, as the kernel takes them.
+print("Firecracker's filter")
+FC_DIR = os.path.dirname(wbcli.fc_filter())
+FC_ALLOW, FC_TRAP = 0x7FFF0000, 0x00030000
+FC_NR = dict(epoll_ctl=21, epoll_pwait=22, ioctl=29, close=57, read=63, write=64, pread64=67,
+             pwrite64=68, fsync=82, timerfd_settime=86, exit=93, exit_group=94, futex=98,
+             clock_gettime=113, sched_yield=124, restart_syscall=128, tkill=130,
+             sigaltstack=132, rt_sigprocmask=135, rt_sigreturn=139, brk=214, munmap=215,
+             mremap=216, mmap=222, madvise=233)
+FC_COMMON = """close write exit exit_group clock_gettime sched_yield restart_syscall sigaltstack
+rt_sigprocmask rt_sigreturn brk munmap mremap""".split()
+# thread: (allowed whatever the arguments, allowed for some arguments only)
+FC_LISTS = {
+    "api": ([], []),
+    "vcpu": (FC_COMMON, "ioctl futex tkill mmap madvise".split()),
+    "vmm": (FC_COMMON + "epoll_ctl epoll_pwait read pread64 pwrite64 fsync madvise".split(),
+            "ioctl timerfd_settime futex tkill mmap".split()),
+}
+KVM_RUN_, TIOCGWINSZ_ = 0xAE80, 0x5413
+FC_GRID = [0, 1, 3, 4, 6, 35, 0x22, 128, 129, 137, TIOCGWINSZ_, KVM_RUN_, 0x4010AEAB, 0x4010AEAC,
+           0x8004AE98, 0xAE01]
+# The pin itself: the compiled programs, byte for byte (the release's compiler is
+# deterministic). The lists below can't see every argument a rule may test; these can't miss
+# one. They change with the generator's lists or with Firecracker's version, and then this
+# file does. FC_VERSION: the release they were compiled from and by.
+FC_VERSION = "v1.19.0"
+# As sha256sum prints them.
+FC_SHA256 = dict(reversed(line.split()) for line in """
+105eb86c58abb87a806cfd154bbc21ba04a318546db7f9382718adb136cdd245  seccomp.bpf
+d55190fa640718eff36a4ce19274bd402d9ed966880694591868f2624c995801  seccomp-api.bpf
+908aab11e55d3a33359bbbf9e07a894692bad24065870ac5bb77e828e441536d  seccomp-vcpu.bpf
+55526910d23f170d6e62b7f3592ba2f47c7949e236ee6fb2905d1662d8355b2e  seccomp-vmm.bpf
+""".splitlines() if line)
+fc_files = {}
+for name in FC_SHA256:
+    try:
+        with open(os.path.join(FC_DIR, name), "rb") as f:
+            fc_files[name] = f.read()
+    except OSError:
+        pass
+if not fc_files and not os.path.isfile(wbcli.fc_binary()):
+    print("  note  no Firecracker in the work directory (unikernel/build.sh fc): its filter "
+          "isn't checked")
+elif len(fc_files) != len(FC_SHA256):
+    check("Firecracker is built with its filter and the filter's programs", False,
+          sorted(set(FC_SHA256) - set(fc_files)))
+else:
+    with open(os.path.join(FC_DIR, "VERSION")) as f:
+        check("the filter was compiled for Firecracker %s" % FC_VERSION,
+              f.read().strip() == FC_VERSION)
+    for name in sorted(FC_SHA256):
+        got = hashlib.sha256(fc_files[name]).hexdigest()
+        check("%s is the pinned one, byte for byte" % name, got == FC_SHA256[name], got)
+    progs = {t: fc_files["seccomp-%s.bpf" % t] for t in ("api", "vcpu", "vmm")}
+    loaded = fc_files["seccomp.bpf"]
+    body = progs["api"] + progs["vcpu"] + progs["vmm"]
+    check("the filter Firecracker loads is these three programs and a short header",
+          loaded.endswith(body) and len(loaded) - len(body) == 18 and
+          loaded[3:13] == b"apivcpuvmm", len(loaded) - len(body))
+    for t in ("api", "vcpu", "vmm"):
+        always, some, odd = [], [], set()
+        for nr in range(0, 600):
+            res = {decide(nr, (0, a1, a2, a3), prog=progs[t])
+                   for a1 in FC_GRID for a2 in (0, 3, 4, 5, 7) for a3 in (0, 1, 0x22, 0x32)}
+            odd |= res - {FC_ALLOW, FC_TRAP}
+            if res == {FC_ALLOW}:
+                always.append(nr)
+            elif FC_ALLOW in res:
+                some.append(nr)
+        want_always, want_some = (sorted(FC_NR[n] for n in names) for names in FC_LISTS[t])
+        check("%s: it allows or traps, nothing else" % t, not odd, odd)
+        check("%s: %d calls pass whatever their arguments, and no other" % (t, len(want_always)),
+              always == want_always, always)
+        check("%s: %d calls pass for some arguments, and no other" % (t, len(want_some)),
+              some == want_some, some)
+        check("%s: another architecture's call is killed" % t,
+              decide(FC_NR["write"], arch=0xC000003E, prog=progs[t]) == 0, t)
+    A, T = FC_ALLOW, FC_TRAP
+    FC_CASES = [
+        ("vcpu", "ioctl KVM_RUN", "ioctl", (5, KVM_RUN_), A),
+        ("vcpu", "ioctl KVM_SET_ONE_REG", "ioctl", (5, 0x4010AEAC), T),
+        ("vcpu", "ioctl KVM_CREATE_VM", "ioctl", (5, 0xAE01), T),
+        ("vcpu", "ioctl TIOCGWINSZ", "ioctl", (1, TIOCGWINSZ_), T),
+        ("vcpu", "a read", "read", (0, 0, 1), T),
+        ("vcpu", "a write to a disk", "pwrite64", (3, 0, 1, 0), T),
+        ("vcpu", "madvise MADV_DONTNEED", "madvise", (0, 4096, 4), A),
+        ("vcpu", "madvise MADV_HUGEPAGE", "madvise", (0, 4096, 14), T),
+        ("vcpu", "anonymous read-write memory", "mmap", (0, 4096, 3, 0x22, -1, 0), A),
+        ("vcpu", "anonymous read-only memory", "mmap", (0, 4096, 1, 0x22, -1, 0), T),
+        ("vmm", "ioctl TIOCGWINSZ", "ioctl", (1, TIOCGWINSZ_), A),
+        ("vmm", "ioctl KVM_RUN", "ioctl", (5, KVM_RUN_), T),
+        ("vmm", "ioctl TCSETS", "ioctl", (1, 0x5402), T),
+        ("vmm", "ioctl KVM_SET_USER_MEMORY_REGION", "ioctl", (4, 0x4020AE46), T),
+        ("vmm", "anonymous read-write memory", "mmap", (0, 4096, 3, 0x22, -1, 0), A),
+        ("vmm", "anonymous executable memory", "mmap", (0, 4096, 7, 0x22, -1, 0), T),
+        ("vmm", "a shared file mapping", "mmap", (0, 4096, 1, 0x01, 3, 0), T),
+        ("vmm", "a fixed mapping", "mmap", (0, 4096, 3, 0x32, -1, 0), T),
+        ("vmm", "tkill with SIGABRT", "tkill", (1, 6), A),
+        ("vmm", "tkill with SIGKILL", "tkill", (1, 9), T),
+        ("vmm", "futex FUTEX_WAKE_PRIVATE", "futex", (0, 129), A),
+        ("vmm", "futex FUTEX_LOCK_PI", "futex", (0, 6), T),
+        ("vmm", "timerfd_settime, relative", "timerfd_settime", (3, 0), A),
+        ("vmm", "timerfd_settime, absolute", "timerfd_settime", (3, 1), T),
+    ]
+    for t, name, call, args, want in FC_CASES:
+        got = decide(FC_NR[call], args, prog=progs[t])
+        check("%s: %s %s" % (t, name, "passes" if want == A else "is trapped"), got == want,
+              hex(got))
+    # What Firecracker's default allows and ours must not, and what neither may.
+    FC_GONE = dict(openat=56, socket=198, connect=203, sendto=206, sendmsg=211, recvmsg=212,
+                   accept4=242, clone=220, clone3=435, execve=221, mprotect=226,
+                   memfd_create=279, io_uring_setup=425, io_uring_enter=426, prctl=167,
+                   seccomp=277, rt_sigaction=134, ptrace=117, kill=129, tgkill=131,
+                   unlinkat=35, ftruncate=46, fallocate=47, eventfd2=19, getrandom=278,
+                   bpf=280, userfaultfd=282, process_vm_writev=271, mount=40, setuid=146)
+    for t in ("vcpu", "vmm"):
+        passed = sorted(n for n, nr in FC_GONE.items()
+                        if any(decide(nr, (0, a1, a2, a3), prog=progs[t]) != FC_TRAP
+                               for a1 in FC_GRID for a2 in (0, 3) for a3 in (0, 0x22)))
+        check("%s: %d calls a compromised Firecracker would want are all trapped"
+              % (t, len(FC_GONE)), not passed, passed)
+    # The kernel, on a child under each program. A trap with no handler is SIGSYS.
+    FC_PROBES = [
+        ("vmm", "close of no descriptor reaches the kernel", ("close", -1), ("exit", errno.EBADF)),
+        ("vmm", "a socket: killed", ("socket", 1, 1, 0), KILLED),
+        ("vmm", "opening a file read-only: killed", ("openat", -100, path, 0), KILLED),
+        ("vmm", "ioctl KVM_RUN: killed", ("ioctl", -1, KVM_RUN_, 0), KILLED),
+        ("vmm", "making memory executable: killed", ("mprotect", 0, 4096, 5), KILLED),
+        ("vmm", "a new thread: killed", ("clone", 0x10F00, 0, 0, 0, 0), KILLED),
+        ("vcpu", "ioctl KVM_RUN on no descriptor reaches the kernel",
+         ("ioctl", -1, KVM_RUN_, 0), ("exit", errno.EBADF)),
+        ("vcpu", "ioctl KVM_CREATE_VM: killed", ("ioctl", -1, 0xAE01, 0), KILLED),
+        ("vcpu", "a read: killed", ("read", -1, 0, 0), KILLED),
+        ("vcpu", "opening a file read-only: killed", ("openat", -100, path, 0), KILLED),
+        ("api", "close: killed, like any call", ("close", -1), KILLED),
+    ]
+    FC_PROBE_NR = dict(FC_NR, **FC_GONE)
+    for t, name, (call, *args), want in FC_PROBES:
+        got = under_list(FC_PROBE_NR[call], *args, program=progs[t])
+        check("the kernel, %s: %s" % (t, name), got == want, got)
 
 # ---------------------------------------------------------------- 3. the library
 print("the library")

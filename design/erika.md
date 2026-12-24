@@ -659,6 +659,25 @@ Pi's job after merge is the first KVM run inside this jail; I fix forward.
   gh pr merge 259 --squash --auto
   ```
 
+## 6t. Firecracker's filter, pinned: sign it (#239)
+
+Firecracker now runs under a filter of ours (#260): 25 calls for its main thread, 18 for
+the vCPU's, against its default's 59. The Pi ran the suite under it, 90/90. This PR adds
+the test that pins those lists, so that widening the filter needs your signature. One
+protected file changes (`tests/security/qemu/test_filter.py`, and the README beside it).
+
+- [ ] On your Mac, in the repo:
+  ```bash
+  git fetch origin
+  git switch test/239-fc-filter-pin
+  git pull
+  make lock
+  git add harness.lock
+  git commit -S -m "chore(harness): lock for Firecracker's filter test"
+  git push
+  gh pr merge PRNUM --squash --auto
+  ```
+
 ## 7. Your recurring role
 
 - Sign PRs labeled `harness`. Claude pushes them with a stale `harness.lock` (the hooks only warn),
