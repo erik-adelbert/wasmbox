@@ -669,6 +669,11 @@ Both scripts now record `opened_before_guest`: the files the monitor opened befo
 guest code, which is what its jail must allow. The host's time zone file is recorded as
 `/usr/share/zoneinfo/*`.
 
+First run on the Pi (2026-12-24, `m3-surface-fc-20261224T211707Z-bf7c0865bcd3.json`, 6 common
+and 11 rare workloads): with the guest running, Firecracker made 19 distinct system calls
+and two `ioctl` requests (`KVM_RUN`, `TIOCGWINSZ`); 36 calls before. It opened 26 distinct
+files before any guest code, none under `/usr`. Nothing was refused by a filter.
+
 - **`results.cold`, `results.pooled`** (each `interp` and `aot`): QEMU's system calls over
   six workloads under `strace -f`: `before_guest` and `guest_running` (split at each QEMU's
   first `KVM_RUN`; under TCG everything is in `before_guest`), `ioctl_requests`, `refused`
