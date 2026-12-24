@@ -1,0 +1,114 @@
+{
+ "spike": "firecracker (ADR 0011, #213)",
+ "date": "2026-12-24T03:22:25+00:00",
+ "commit": "270d37da5544cf1e2b08b15d8323c307c8d80758",
+ "machine": {
+  "model": "Raspberry Pi 4 Model B Rev 1.5",
+  "cpu": "0xd08",
+  "lscpu_model": "Cortex-A72",
+  "cpus": 4,
+  "ram": "7989308 kB",
+  "arch": "aarch64"
+ },
+ "kernel": "6.8.0-1068-raspi",
+ "gic": [
+  "GICv2"
+ ],
+ "firecracker": "Firecracker v1.19.0",
+ "image_bytes": 1602448,
+ "guest_ram_mib": 161,
+ "firecracker_peak_rss_kib": 29440,
+ "ok": true,
+ "runs": [
+  {
+   "firecracker_exit": 0,
+   "timed_out": false,
+   "seconds": 0.066,
+   "console_bytes": 380,
+   "console_has_tag": true,
+   "console_tail": "2026-12-24T04:22:24.653108522 [anonymous-instance:fc_vcpu 0] Received a VcpuEvent::Resume message with immediate_exit enabled. immediate_exit was disabled before proceeding\n\u0001\u0000wamr[0878f2547dd05922]: native stack 959 KiB below sp\r\n[00:00:00:015 - 409B62028]: Cannot override max memory with value greater than module max memory\r\n\r\nwamr[0878f2547dd05922]: hello.wasm exited with 0\r\n",
+   "status": [
+    "exit",
+    0
+   ],
+   "output_error": null,
+   "stdout": "hello from wasm\n",
+   "stderr_bytes": 0,
+   "truncated": false,
+   "input_bytes": 78848,
+   "ok": true
+  },
+  {
+   "firecracker_exit": 0,
+   "timed_out": false,
+   "seconds": 0.073,
+   "console_bytes": 380,
+   "console_has_tag": true,
+   "console_tail": "2026-12-24T04:22:24.720933169 [anonymous-instance:fc_vcpu 0] Received a VcpuEvent::Resume message with immediate_exit enabled. immediate_exit was disabled before proceeding\n\u0001\u0000wamr[9ca9a9a32de3f854]: native stack 959 KiB below sp\r\n[00:00:00:016 - 409B62028]: Cannot override max memory with value greater than module max memory\r\n\r\nwamr[9ca9a9a32de3f854]: hello.wasm exited with 0\r\n",
+   "status": [
+    "exit",
+    0
+   ],
+   "output_error": null,
+   "stdout": "hello from wasm\n",
+   "stderr_bytes": 0,
+   "truncated": false,
+   "input_bytes": 78848,
+   "ok": true
+  },
+  {
+   "firecracker_exit": 0,
+   "timed_out": false,
+   "seconds": 0.07,
+   "console_bytes": 380,
+   "console_has_tag": true,
+   "console_tail": "2026-12-24T04:22:24.798202859 [anonymous-instance:fc_vcpu 0] Received a VcpuEvent::Resume message with immediate_exit enabled. immediate_exit was disabled before proceeding\n\u0001\u0000wamr[fab803f4731f6528]: native stack 959 KiB below sp\r\n[00:00:00:016 - 409B62028]: Cannot override max memory with value greater than module max memory\r\n\r\nwamr[fab803f4731f6528]: hello.wasm exited with 0\r\n",
+   "status": [
+    "exit",
+    0
+   ],
+   "output_error": null,
+   "stdout": "hello from wasm\n",
+   "stderr_bytes": 0,
+   "truncated": false,
+   "input_bytes": 78848,
+   "ok": true
+  },
+  {
+   "firecracker_exit": 0,
+   "timed_out": false,
+   "seconds": 0.073,
+   "console_bytes": 380,
+   "console_has_tag": true,
+   "console_tail": "2026-12-24T04:22:24.875421013 [anonymous-instance:fc_vcpu 0] Received a VcpuEvent::Resume message with immediate_exit enabled. immediate_exit was disabled before proceeding\n\u0001\u0000wamr[68cdc6e126a23751]: native stack 959 KiB below sp\r\n[00:00:00:017 - 409B62028]: Cannot override max memory with value greater than module max memory\r\n\r\nwamr[68cdc6e126a23751]: hello.wasm exited with 0\r\n",
+   "status": [
+    "exit",
+    0
+   ],
+   "output_error": null,
+   "stdout": "hello from wasm\n",
+   "stderr_bytes": 0,
+   "truncated": false,
+   "input_bytes": 78848,
+   "ok": true
+  },
+  {
+   "firecracker_exit": 0,
+   "timed_out": false,
+   "seconds": 0.068,
+   "console_bytes": 380,
+   "console_has_tag": true,
+   "console_tail": "2026-12-24T04:22:24.946794254 [anonymous-instance:fc_vcpu 0] Received a VcpuEvent::Resume message with immediate_exit enabled. immediate_exit was disabled before proceeding\n\u0001\u0000wamr[23399f38e644a59e]: native stack 959 KiB below sp\r\n[00:00:00:017 - 409B62028]: Cannot override max memory with value greater than module max memory\r\n\r\nwamr[23399f38e644a59e]: hello.wasm exited with 0\r\n",
+   "status": [
+    "exit",
+    0
+   ],
+   "output_error": null,
+   "stdout": "hello from wasm\n",
+   "stderr_bytes": 0,
+   "truncated": false,
+   "input_bytes": 78848,
+   "ok": true
+  }
+ ]
+}
