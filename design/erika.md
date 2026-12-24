@@ -605,6 +605,41 @@ fix forward.
   gh pr merge 255 --squash --auto
   ```
 
+## 6r. Pi: Firecracker's system calls, traced (#239)
+
+To contain Firecracker (ADR 0013, decision 5) I need what it calls and opens on the Pi,
+as 6h to 6j did for QEMU. It needs `ptrace` relaxed for a few minutes, which only you can
+do. **Wait until I say the script is on main and its run is green.** Not while a bench
+runs.
+
+- [ ] On the Pi, as your admin user. First, alone:
+  ```bash
+  sudo -v
+  ```
+- [ ] Then this block (a few minutes; each line is short on purpose):
+  ```bash
+  cd ~
+  R=erik-adelbert/wasmbox
+  Q='.[0]|"\(.databaseId) \(.headSha)"'
+  J=databaseId,headSha
+  read -r RUN SHA < <(gh run list -R $R -w unikernel -b main -s success -L 1 --json $J -q "$Q")
+  rm -rf ~/wb-surface ~/wb-surface-work
+  git clone -q https://github.com/$R ~/wb-surface
+  git -C ~/wb-surface checkout -q "$SHA"
+  gh run download "$RUN" -R $R -n uk-m1 -D ~/wb-surface-work/out
+  (cd ~/wb-surface-work/out/firecracker && sha256sum -c SHA256SUMS)
+  chmod 755 ~/wb-surface-work/out/firecracker/firecracker
+  cd ~/wb-surface
+  test -x bench/m3_surface_fc.py || echo "STOP: old script, tell Claude"
+  export WASMBOX_WORK=~/wb-surface-work
+  sudo sysctl -w kernel.yama.ptrace_scope=1
+  test -x bench/m3_surface_fc.py && bench/m3_surface_fc.py --out ~/m3-fc.json
+  sudo sysctl -w kernel.yama.ptrace_scope=2
+  ```
+  The last line must read `kernel.yama.ptrace_scope = 2`; if the script stops with an
+  error, run that last line by hand. Then copy `~/m3-fc.json` into `bench/results/` on
+  your Mac and tell Claude.
+
 ## 7. Your recurring role
 
 - Sign PRs labeled `harness`. Claude pushes them with a stale `harness.lock` (the hooks only warn),

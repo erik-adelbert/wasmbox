@@ -107,6 +107,9 @@ RARE = {
 INTERP_ONLY = ("bad_module",)  # wamrc refuses it on the host: no QEMU under --aot
 BAD_MODULE = b"\0asm\1\0\0\0\xff\xff garbage"
 EXIT_WORKLOADS = ("hello", "compute", "output_limit")  # for kvm_exits: no grant, they end alone
+# What an execve line holds when it starts the monitor traced: QEMU here; m3_surface_fc.py
+# sets Firecracker's path.
+EXE = "qemu-system-aarch64"
 LINE = re.compile(r"^(\d+)\s+(?:(\w+)\(|<\.\.\. (\w+) resumed>)(.*)$")
 REFUSED = re.compile(r"= -1 (EPERM|EACCES|ENOSYS)\b")
 
@@ -170,6 +173,9 @@ def argument(name, rest, own):
         # one name per kind of path: no run's or slot's random name, no number
         path = re.sub(r"/(wasmbox\.|slot-|run\.)[^/\"]+", r"/\1*", m1.public(at(1)))
         path = re.sub(r"/(proc|task|fd)/\d+", r"/\1/N", path)
+        # the host's time zone is the site's business, not a result's
+        path = re.sub(r"/zoneinfo/[^\"]+", "/zoneinfo/*", path)
+        path = re.sub(r"/locale/[^\"]+", "/locale/*", path)  # nor its language
         return "%s, %s" % (path, at(2)) if name == "openat" else path
     if name in ("tgkill", "kill"):
         return "itself" if at(0) == str(own) else "another process"
@@ -205,7 +211,7 @@ def parse_trace(path):
             if name == "execve" or resumed == "execve":
                 # An unfinished execve's result is on its "resumed" line, which doesn't name
                 # the program: note_pending() found those tids.
-                ours = "qemu-system-aarch64" in line if name else tid in pending
+                ours = EXE in line if name else tid in pending
                 if ours and line.rstrip().endswith("= 0"):
                     root[tid] = tid
                     qemus += 1
@@ -249,7 +255,13 @@ def parse_trace(path):
             for v, c in vals.items():
                 args.setdefault(name, {})
                 args[name][v] = args[name].get(v, 0) + c
+    # The files opened before any guest code, whatever the trace: what a jail must allow.
+    opened = {}
+    for by in detail.values():
+        for v, c in by.get(False, {}).get("openat", {}).items():
+            opened[v] = opened.get(v, 0) + c
     return {"qemu_processes": qemus, "split_at_kvm_run": bool(cut),
+            "opened_before_guest": dict(sorted(opened.items())),
             "arguments": {k: dict(sorted(args[k].items())) for k in sorted(args)},
             "before_guest": dict(sorted(phases["before_guest"].items())),
             "guest_running": dict(sorted(phases["guest_running"].items())),
@@ -266,7 +278,7 @@ def note_pending(path):
     pending.clear()
     with open(path, errors="replace") as f:
         for line in f:
-            if "execve(" in line and "qemu-system-aarch64" in line and "unfinished" in line:
+            if "execve(" in line and EXE in line and "unfinished" in line:
                 pending.add(int(line.split()[0]))
 
 
@@ -288,6 +300,9 @@ def merge(a, b):
         for e, c in errs.items():
             a["refused"].setdefault(n, {})
             a["refused"][n][e] = a["refused"][n].get(e, 0) + c
+    for v, c in b.get("opened_before_guest", {}).items():
+        a["opened_before_guest"][v] = a["opened_before_guest"].get(v, 0) + c
+    a["opened_before_guest"] = dict(sorted(a["opened_before_guest"].items()))
     a["qemu_processes"] += b["qemu_processes"]
     a["split_at_kvm_run"] = a["split_at_kvm_run"] or b["split_at_kvm_run"]
     return a

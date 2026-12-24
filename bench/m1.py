@@ -274,6 +274,7 @@ def read(path):
 
 
 CLI_FILTER = set()  # the qemu_filter of every `wasmbox run` result a bench read
+MONITORS = set()    # and its monitor (ADR 0013)
 
 
 def note_filter(res):
@@ -281,6 +282,7 @@ def note_filter(res):
     CLI's runs are, by default, under KVM on arm64 Linux; QEMU started by a bench itself is
     not. Returns res."""
     CLI_FILTER.add(res.get("qemu_filter", "not reported"))
+    MONITORS.add(res.get("monitor", "not reported"))
     return res
 
 
