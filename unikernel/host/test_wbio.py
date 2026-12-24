@@ -663,8 +663,9 @@ class TestMonitor(Tmp):
         import wbcli
         self.wb = wbcli
         self.work = self.path("work")
-        for d, f in (("firecracker", "firecracker"), ("fc", "wasmbox_fc-arm64")):
-            os.makedirs(os.path.join(self.work, "out", d))
+        for d, f in (("firecracker", "firecracker"), ("firecracker", "seccomp.bpf"),
+                     ("fc", "wasmbox_fc-arm64")):
+            os.makedirs(os.path.join(self.work, "out", d), exist_ok=True)
             open(os.path.join(self.work, "out", d, f), "w").close()
         self.saved = (os.environ.get("WASMBOX_WORK"), wbcli.kvm_usable, wbcli.sys.platform,
                       wbcli.os.uname)
@@ -715,6 +716,8 @@ class TestMonitor(Tmp):
         self.wb.kvm_usable = lambda: False
         self.assertIn("KVM", self.pick()[1])
         self.wb.kvm_usable = lambda: True
+        os.remove(os.path.join(self.work, "out", "firecracker", "seccomp.bpf"))
+        self.assertIn("Firecracker's filter isn't built", self.pick()[1])
         os.remove(os.path.join(self.work, "out", "fc", "wasmbox_fc-arm64"))
         self.assertIn("the fc kernel isn't built", self.pick()[1])
         os.remove(os.path.join(self.work, "out", "firecracker", "firecracker"))
@@ -740,7 +743,8 @@ class TestMonitor(Tmp):
                                  1 << 20, 4096)
         cfg = os.path.join(run, "fc.json")
         self.assertEqual(cmd, [self.wb.fc_binary(), "--no-api", "--config-file", cfg,
-                               "--level", "Warning"])
+                               "--level", "Warning", "--seccomp-filter",
+                               os.path.join(self.work, "out", "firecracker", "seccomp.bpf")])
         self.assertNotIn("--no-seccomp", cmd)
         self.assertEqual(stat.S_IMODE(os.stat(cfg).st_mode), 0o600)
         with open(cfg) as f:
@@ -810,6 +814,74 @@ class TestMonitor(Tmp):
             self.path("m.wasm")], capture_output=True, text=True, env=env)
         self.assertEqual(r.returncode, 2, r.stderr)
         self.assertIn("--monitor firecracker: ", r.stderr)
+
+
+class TestFcSeccomp(unittest.TestCase):
+    """fc-seccomp.py: Firecracker's filter cut down. It only ever drops rules."""
+
+    def setUp(self):
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("fc_seccomp", os.path.join(
+            os.path.dirname(os.path.abspath(__file__)), "..", "fc-seccomp.py"))
+        self.m = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(self.m)
+
+    def default(self):
+        def rule(name, *args):
+            r = {"syscall": name}
+            if args:
+                r["args"] = [{"index": i, "type": "dword", "op": "eq", "val": v} for i, v in args]
+            return r
+        every = [rule(n) for n in sorted(self.m.KEEP - {"ioctl", "mmap"})]
+        mmap = [rule("mmap", (3, 0x22), (2, 3)), rule("mmap", (3, 1), (2, 1))]
+        vmm = every + mmap + [rule("ioctl", (1, 0x5413)), rule("ioctl", (1, 0xAE01)),
+                              rule("socket"), rule("openat"), rule("clone")]
+        vcpu = every + mmap + [rule("ioctl", (1, r)) for r in self.m.IOCTL["vcpu"]] + \
+            [rule("ioctl", (1, 0x4020AE46)), rule("ioctl", (1, 0xAE03), (2, 131)),
+             rule("sendmsg")]
+        return {t: {"default_action": "trap", "filter_action": "allow", "filter": f}
+                for t, f in (("vmm", vmm), ("vcpu", vcpu), ("api", every), ("blk_worker", every))}
+
+    def test_a_subset_and_no_more(self):
+        d = self.default()
+        out = self.m.derive(d)
+        self.assertEqual(sorted(out), ["api", "vcpu", "vmm"])
+        self.assertEqual(out["api"]["filter"], [])
+        for t in ("vmm", "vcpu"):
+            self.assertEqual((out[t]["default_action"], out[t]["filter_action"]),
+                             ("trap", "allow"))
+            for r in out[t]["filter"]:
+                self.assertIn(r, d[t]["filter"])
+            names = {r["syscall"] for r in out[t]["filter"]}
+            self.assertFalse(names & self.m.DROP)
+            self.assertEqual(names, set(self.m.KEEP) - (self.m.VCPU_NEVER if t == "vcpu"
+                                                        else set()))
+            self.assertEqual([r["args"][0]["val"] for r in out[t]["filter"]
+                              if r["syscall"] == "mmap"], [0x22])
+        ioctls = {t: sorted(r["args"][0]["val"] for r in out[t]["filter"]
+                            if r["syscall"] == "ioctl") for t in ("vmm", "vcpu")}
+        self.assertEqual(ioctls, {"vmm": [0x5413], "vcpu": sorted(self.m.IOCTL["vcpu"])})
+        self.assertFalse(self.m.KEEP & self.m.DROP)
+
+    def test_the_monitors_environment(self):
+        sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+        import wbcli
+        self.assertEqual(wbcli.FC_ENV, {"TZ": "UTC0"})
+
+    def test_a_default_it_doesnt_know_fails(self):
+        d = self.default()
+        d["vmm"]["filter"].append({"syscall": "pidfd_open"})
+        with self.assertRaisesRegex(SystemExit, "not sorted here: pidfd_open"):
+            self.m.derive(d)
+        d = self.default()
+        d["vcpu"]["filter"] = [r for r in d["vcpu"]["filter"]
+                               if (r.get("args") or [{}])[0].get("val") != 0xAE80]
+        with self.assertRaisesRegex(SystemExit, "vcpu: .*no rule"):
+            self.m.derive(d)
+        d = self.default()
+        d["vmm"]["default_action"] = "allow"
+        with self.assertRaisesRegex(SystemExit, "not an allowlist"):
+            self.m.derive(d)
 
 
 if __name__ == "__main__":

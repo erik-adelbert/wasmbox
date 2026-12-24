@@ -19,7 +19,7 @@ the repo so that `make check` doesn't lint the fetched sources.
 |---|---|
 | `Dockerfile` | Build image: Debian trixie by digest, every package at an exact version, WASI SDK by sha256 |
 | `pins.sh` | Unikraft, lib-musl and WAMR commits; the musl tarball's sha256 and its two sources |
-| `build.sh` | Fetches the pinned sources, applies `patches/`, builds `product` (and the test-only `tight` and `wxprobe`), checks for LSE atomics. `fc` builds the same code for Firecracker (ADR 0013) with `patches/fc/` applied for that variant alone, and fetches the pinned Firecracker into `out/firecracker/` |
+| `build.sh` | Fetches the pinned sources, applies `patches/`, builds `product` (and the test-only `tight` and `wxprobe`), checks for LSE atomics. `fc` builds the same code for Firecracker (ADR 0013) with `patches/fc/` applied for that variant alone, and fetches the pinned Firecracker into `out/firecracker/`, with WasmBox's seccomp filter for it (`fc-seccomp.py` cuts the release's own filter down; the release's compiler compiles it to `seccomp.bpf`) |
 | `run.sh` | Boots one module under QEMU: KVM if `/dev/kvm` is usable, else TCG (or `WASMBOX_ACCEL`); host QEMU if present, else the build image |
 | `defconfig` | Unikraft configuration |
 | `app/` | `main.c` (loads and runs the module), `uk_platform.c` (stack bound), `uk_memmap.c` (populated, never-executable mappings), `uk_malloc.c` (bounded host allocations), build glue, the WAMR source list |

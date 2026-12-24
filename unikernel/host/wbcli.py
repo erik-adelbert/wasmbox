@@ -422,6 +422,10 @@ FC_SERIAL = 0x40002000
 FC_KERNEL_ARGS = "console=ttyS0 ns16550.base=%#x" % FC_SERIAL
 # Firecracker catches these signals and exits with a code of its own (src/vmm/src/lib.rs,
 # FcExitCode): its seccomp filter's trap, and the CPU limit's SIGXCPU.
+# Firecracker's whole environment. TZ: its libc reads the time zone at its first log line,
+# which may come after its filter, and the filter has no openat; with this it opens nothing
+# (and the jail holds no /etc/localtime). Nothing of the user's environment reaches it.
+FC_ENV = {"TZ": "UTC0"}
 FC_SYS_CPU = "/sys/devices/system/cpu"  # read while it builds the guest's device tree
 FC_BAD_SYSCALL = 148
 FC_SIGXCPU = 154
@@ -431,6 +435,12 @@ def fc_binary():
     """The pinned Firecracker, as unikernel/build.sh fc put it. This file and no other: never
     one from PATH (ADR 0013, decision 8)."""
     return os.path.join(work_dir(), "out", "firecracker", "firecracker")
+
+
+def fc_filter():
+    """WasmBox's seccomp filter for Firecracker, compiled by the build (fc-seccomp.py): its
+    default's rules minus the features these runs don't start (sockets, io_uring, memfd)."""
+    return os.path.join(work_dir(), "out", "firecracker", "seccomp.bpf")
 
 
 def fc_kernel():
@@ -446,7 +456,8 @@ def fc_missing(opts):
         return "Firecracker has no emulation (--accel tcg)"
     if not kvm_usable():
         return "Firecracker needs KVM (/dev/kvm isn't usable)"
-    for f, what in ((fc_binary(), "the Firecracker binary"), (fc_kernel(), "the fc kernel")):
+    for f, what in ((fc_binary(), "the Firecracker binary"), (fc_kernel(), "the fc kernel"),
+                    (fc_filter(), "Firecracker's filter")):
         # As the build wrote it: a link would name a file outside WasmBox's state (G3).
         if os.path.islink(f) or not os.path.isfile(f):
             return "%s isn't built (unikernel/build.sh fc): %s" % (what, f)
@@ -477,8 +488,8 @@ def pick_monitor(opts):
 
 def fc_command(kernel, rootfs, tmp, tag, ram_mib, memory, max_output=0, tree_cap=0):
     """Firecracker's command, and its configuration written in the run's directory. One
-    process per run and no API socket (ADR 0013, decision 4); its own seccomp filter stays
-    on (no --no-seccomp, ever)."""
+    process per run and no API socket (ADR 0013, decision 4); always under a seccomp filter
+    of its own making (no --no-seccomp, ever): WasmBox's, shorter than its default."""
     cfg = os.path.join(tmp, "fc.json")
     conf = {
         "boot-source": {"kernel_image_path": kernel, "initrd_path": rootfs,
@@ -492,7 +503,8 @@ def fc_command(kernel, rootfs, tmp, tag, ram_mib, memory, max_output=0, tree_cap
     fd = os.open(cfg, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_CLOEXEC, 0o600)
     with os.fdopen(fd, "w") as f:
         json.dump(conf, f)
-    return [fc_binary(), "--no-api", "--config-file", cfg, "--level", "Warning"]
+    return [fc_binary(), "--no-api", "--config-file", cfg, "--level", "Warning",
+            "--seccomp-filter", fc_filter()]
 
 
 def qemu_command(accel, kernel, rootfs, tmp, timeout, tag, ram_mib, memory, fuel=None,
@@ -651,7 +663,7 @@ def run_ram_mib(opts, module):
     return ram
 
 
-def spawn(cmd, cpu_ms_limit, container, jail=None):
+def spawn(cmd, cpu_ms_limit, container, jail=None, env=None):
     """Start QEMU (or its container) with its console on a pipe. On host QEMU with a CPU
     limit, the kernel's backstop: RLIMIT_CPU in whole seconds (SIGXCPU).
     With a jail (wbjail, host QEMU on Linux), QEMU is confined last, just before exec.
@@ -670,7 +682,7 @@ def spawn(cmd, cpu_ms_limit, container, jail=None):
             jail.setup()
 
     proc = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                            stderr=subprocess.STDOUT, start_new_session=True,
+                            stderr=subprocess.STDOUT, start_new_session=True, env=env,
                             preexec_fn=setup if (cpu_ms_limit or jail) and not container
                             else None)
     return proc, backstop_s
@@ -978,6 +990,7 @@ def run(opts, module, argv):
             cmd, container = fc_command(opts.kernel, rootfs, tmp, tag, ram, opts.memory,
                                         opts.max_output, opts.tree_cap), None
             qfilter = False
+            result["monitor_filter"] = "wasmbox"  # fc_filter(), not Firecracker's default
         else:
             cmd, container = qemu_command(opts.accel, opts.kernel, rootfs, tmp, opts.timeout,
                                           tag, ram, opts.memory, opts.fuel, opts.cpu_ms,
@@ -1004,11 +1017,12 @@ def run(opts, module, argv):
         console = Console(opts.console, tag)
         start = time.monotonic()
         mark("cold_spawn", start)  # the spawn begins
-        jail = None if container else make_jail([opts.kernel, rootfs], tmp, qfilter,
-                                                fc_binary() if fc else None)
+        jail = None if container else make_jail(
+            [opts.kernel, rootfs] + ([fc_filter()] if fc else []), tmp, qfilter,
+            fc_binary() if fc else None)
         result["confined"] = jail is not None
         try:
-            proc, backstop_s = spawn(cmd, opts.cpu_ms, container, jail)
+            proc, backstop_s = spawn(cmd, opts.cpu_ms, container, jail, FC_ENV if fc else None)
         finally:
             if jail:
                 jail.close()

@@ -74,14 +74,23 @@ if [[ "${1:-}" != --inside ]]; then
     fc_dir="$work/out/firecracker"
     rm -rf "$fc_dir" "$fc_dir.part"
     mkdir -p "$fc_dir.part"
+    # With it, from the same archive: its seccomp filter's source and the compiler for it.
+    # WasmBox's own, shorter filter is derived and compiled in the build container
+    # (fc-seccomp.py; the compiler is a Linux binary), which then writes SHA256SUMS.
+    fc_rel="release-$FIRECRACKER_VERSION-aarch64"
     tar -xzf "$fc_tgz" -C "$fc_dir.part" \
-      "release-$FIRECRACKER_VERSION-aarch64/firecracker-$FIRECRACKER_VERSION-aarch64"
-    mv "$fc_dir.part/release-$FIRECRACKER_VERSION-aarch64/firecracker-$FIRECRACKER_VERSION-aarch64" \
-      "$fc_dir.part/firecracker"
-    rmdir "$fc_dir.part/release-$FIRECRACKER_VERSION-aarch64"
-    chmod 755 "$fc_dir.part/firecracker"
+      "$fc_rel/firecracker-$FIRECRACKER_VERSION-aarch64" \
+      "$fc_rel/seccompiler-bin-$FIRECRACKER_VERSION-aarch64" \
+      "$fc_rel/seccomp-filter-$FIRECRACKER_VERSION-aarch64.json"
+    mv "$fc_dir.part/$fc_rel/firecracker-$FIRECRACKER_VERSION-aarch64" "$fc_dir.part/firecracker"
+    rm -rf "$work/dl/fc-seccomp"
+    mv "$fc_dir.part/$fc_rel" "$work/dl/fc-seccomp"
+    mv "$work/dl/fc-seccomp/seccompiler-bin-$FIRECRACKER_VERSION-aarch64" \
+      "$work/dl/fc-seccomp/seccompiler-bin"
+    mv "$work/dl/fc-seccomp/seccomp-filter-$FIRECRACKER_VERSION-aarch64.json" \
+      "$work/dl/fc-seccomp/default.json"
+    chmod 755 "$fc_dir.part/firecracker" "$work/dl/fc-seccomp/seccompiler-bin"
     echo "$FIRECRACKER_VERSION" > "$fc_dir.part/VERSION"
-    (cd "$fc_dir.part" && "${sum[@]}" firecracker > SHA256SUMS)
     mv "$fc_dir.part" "$fc_dir"
     echo "firecracker: $fc_dir/firecracker ($FIRECRACKER_VERSION)"
     ;;
@@ -189,6 +198,25 @@ build() { # build <variant>
     exit 1
   }
   [[ "$v" != fc ]] || fc_patches revert
+  if [[ "$v" == fc ]]; then
+    # Firecracker's filter for WasmBox's runs (ADR 0013 decision 5): derived from the
+    # release's own, compiled by the release's compiler, recorded with the binary.
+    python3 /u/fc-seccomp.py "$W/dl/fc-seccomp/default.json" "$W/out/firecracker/seccomp.json"
+    "$W/dl/fc-seccomp/seccompiler-bin" --target-arch aarch64 \
+      --input-file "$W/out/firecracker/seccomp.json" \
+      --output-file "$W/out/firecracker/seccomp.bpf" > /dev/null
+    [[ -s "$W/out/firecracker/seccomp.bpf" ]] || { echo "fc: no compiled filter" >&2; exit 1; }
+    # The same programs, one file a thread, as the kernel takes them: for tests to read.
+    rm -rf "$W/build/fc-seccomp" && mkdir -p "$W/build/fc-seccomp"
+    (cd "$W/build/fc-seccomp" && "$W/dl/fc-seccomp/seccompiler-bin" --target-arch aarch64 \
+      --input-file "$W/out/firecracker/seccomp.json" --output-file x.bpf --split-output \
+      > /dev/null)
+    for t in api vcpu vmm; do
+      mv "$W/build/fc-seccomp/$t.bpf" "$W/out/firecracker/seccomp-$t.bpf"
+    done
+    (cd "$W/out/firecracker" && sha256sum firecracker seccomp.bpf seccomp.json \
+      seccomp-api.bpf seccomp-vcpu.bpf seccomp-vmm.bpf > SHA256SUMS)
+  fi
   k="$out/wasmbox_qemu-arm64"
   [[ "$v" != fc ]] || k="$out/wasmbox_fc-arm64"
   [[ -f "$k" && -f "$k.dbg" ]] || { echo "$v: no kernel image in $out" >&2; exit 1; }
