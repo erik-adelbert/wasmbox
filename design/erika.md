@@ -602,7 +602,7 @@ fix forward.
   git add harness.lock
   git commit -S -m "chore(harness): lock for the Pi's Firecracker run"
   git push
-  gh pr merge PRNUM --squash --auto
+  gh pr merge 255 --squash --auto
   ```
 
 ## 7. Your recurring role
