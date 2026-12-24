@@ -540,7 +540,7 @@ fix is one line in the CLI; its test is in a protected path. No workflow change 
   git add harness.lock
   git commit -S -m "chore(harness): lock for the no-core test"
   git push
-  gh pr merge PRNUM --squash --auto
+  gh pr merge 247 --squash --auto
   ```
 
 ## 7. Your recurring role
