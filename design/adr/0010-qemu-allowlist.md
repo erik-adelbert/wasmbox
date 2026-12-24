@@ -193,5 +193,11 @@ not yet run.
   source, not tried: a write to the flash region turns the device to I/O mode, which is
   `KVM_SET_USER_MEMORY_REGION`, outside the list. Without the list the write is absorbed;
   with it QEMU is killed and the run is a `host-error`. The guest loses only its own run,
-  which it could always end. Not tested: it takes a kernel of the test's own that writes
-  there, and KVM; #227.
+  which it could always end. **Tested, and the reading holds (#227, 2026-12-24, the Pi
+  under KVM, main at `60c54ce`):** a probe kernel that writes there
+  (`tests/security/qemu/flashprobe.c`) reaches the flash without the list; with it QEMU
+  is killed at the write, the run is a `host-error` with the list's message, and the next
+  run is normal (`test_filter.py`, 133/133). The request stays out of the list: allowing
+  it would let a guest make QEMU remap memory regions, to spare a guest a run it ended
+  itself. Which call killed QEMU is not shown by the test, only that one outside the list
+  did.

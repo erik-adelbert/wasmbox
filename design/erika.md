@@ -512,7 +512,7 @@ A probe kernel writes to the machine's flash; under KVM with the allowlist on, Q
 be killed there (ADR 0010). The test is in protected paths, and the workflow file is the
 last commit on the branch, local in the shared tree; your push carries it.
 
-- [ ] On your Mac, in the repo:
+- [x] (Done 2026-12-24, #245; the Pi's run passed all four cases.) On your Mac, in the repo:
   ```bash
   git fetch origin
   git switch test/227-flash-write
