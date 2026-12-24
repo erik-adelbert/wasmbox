@@ -563,7 +563,7 @@ your acceptance was given on the earlier table, so read "Correction after the pr
 `stat` of your files, which the ADR had denied. You confirmed option C after the correction
 ("yes correct evrything and proceed with option c"). No workflow change.
 
-- [ ] On your Mac, in the repo:
+- [x] On your Mac, in the repo:
   ```bash
   git fetch origin
   git switch sec/214-tier2-probes
@@ -574,6 +574,15 @@ your acceptance was given on the earlier table, so read "Correction after the pr
   git push
   gh pr merge 251 --squash --auto
   ```
+
+## 6p. Firecracker's design: accept or edit ADR 0013 (#237)
+
+`design/adr/0013-firecracker-monitor.md` (proposed). In short: Firecracker on Linux with
+KVM, QEMU elsewhere, chosen by `--monitor auto|firecracker|qemu` (opt-in until the suites
+pass on the Pi); two kernel images; no root (our jail and filters around Firecracker, its
+jailer measured but not adopted); runs are cold, the pool decided later with numbers.
+
+- [ ] Say "adr 13: ok", or what to change. Nothing to type in a terminal.
 
 ## 7. Your recurring role
 
