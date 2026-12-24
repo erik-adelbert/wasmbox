@@ -69,6 +69,23 @@ check("argv and env round trip", p.stdout == "argc=4\nargv[0]=io_args.wasm\nargv
       "argv[2]=\nargv[3]=é\nenv=A=1\nenv=EMPTY=\n".encode() and r["status"] == "exit"
       and p.returncode == 0, (p.stdout, r))
 
+# Which monitor (ADR 0013): the suite runs as WASMBOX_MONITOR says, like wasmbox itself. Under
+# auto or firecracker, on a host where Firecracker can run, a plain run must be its: else
+# the whole suite would pass on QEMU while claiming the other.
+MONITOR = os.environ.get("WASMBOX_MONITOR") or "qemu"
+print("monitor asked: %s; this run's: %s%s" % (
+    MONITOR, r.get("monitor"), " (%s)" % r["monitor_fallback"] if r.get("monitor_fallback") else ""))
+check("the result names its monitor", r.get("monitor") in ("qemu", "firecracker"), r)
+if MONITOR == "qemu":
+    check("qemu asked: QEMU ran, no fallback noted",
+          r["monitor"] == "qemu" and "monitor_fallback" not in r, r)
+else:
+    check("%s asked: Firecracker ran, or the result says why not" % MONITOR,
+          r["monitor"] == "firecracker" or (MONITOR == "auto" and r.get("monitor_fallback")), r)
+    if os.environ.get("WASMBOX_EXPECT_MONITOR"):  # the Pi's job: no silent fallback there
+        check("this host must run it under %s" % os.environ["WASMBOX_EXPECT_MONITOR"],
+              r["monitor"] == os.environ["WASMBOX_EXPECT_MONITOR"], r)
+
 p, r = run("io_args.wasm")
 check("no env by default", b"env=" not in p.stdout and b"argc=1" in p.stdout, p.stdout)
 

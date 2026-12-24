@@ -653,5 +653,123 @@ class TestImports(unittest.TestCase):
         self.assertEqual(r.stdout.strip(), "", "loaded with the CLI, before any run needs it")
 
 
+class TestMonitor(Tmp):
+    """Which monitor runs the guest (ADR 0013, decision 1), and what Firecracker is given.
+    Nothing here starts one: Firecracker needs KVM (unikernel/tests/test_run.py, on the Pi)."""
+
+    def setUp(self):
+        super().setUp()
+        import argparse
+        import wbcli
+        self.wb = wbcli
+        self.work = self.path("work")
+        for d, f in (("firecracker", "firecracker"), ("fc", "wasmbox_fc-arm64")):
+            os.makedirs(os.path.join(self.work, "out", d))
+            open(os.path.join(self.work, "out", d, f), "w").close()
+        self.saved = (os.environ.get("WASMBOX_WORK"), wbcli.kvm_usable, wbcli.sys.platform,
+                      wbcli.os.uname)
+        os.environ["WASMBOX_WORK"] = self.work
+        wbcli.kvm_usable = lambda: True
+        wbcli.sys.platform = "linux"
+        self.addCleanup(self.restore)
+        self.fresh = lambda: argparse.Namespace(monitor="auto", accel=None, kernel=None,
+                                                pool=None, fuel=None, aot=False)
+        self.opts = self.fresh()
+
+    def restore(self):
+        work, self.wb.kvm_usable, self.wb.sys.platform, _ = self.saved
+        if work is None:
+            del os.environ["WASMBOX_WORK"]
+        else:
+            os.environ["WASMBOX_WORK"] = work
+
+    def pick(self, **kw):
+        for k, v in kw.items():
+            setattr(self.opts, k, v)
+        return self.wb.pick_monitor(self.opts)
+
+    def test_qemu_is_qemu(self):
+        self.assertEqual(self.pick(monitor="qemu"), ("qemu", None))
+
+    @unittest.skipUnless(os.uname().machine == "aarch64", "arm64 only")
+    def test_auto_takes_firecracker_where_it_can_run(self):
+        self.assertEqual(self.pick(), ("firecracker", None))
+        self.assertEqual(self.pick(monitor="firecracker"), ("firecracker", None))
+
+    @unittest.skipUnless(os.uname().machine == "aarch64", "arm64 only")
+    def test_each_missing_condition_falls_back_with_its_reason(self):
+        cases = [(dict(accel="tcg"), "no emulation"), (dict(kernel="k"), "--kernel"),
+                 (dict(pool="p"), "--pool"), (dict(fuel=5), "--fuel"),
+                 (dict(aot=True), "AOT")]
+        for kw, word in cases:
+            with self.subTest(word):
+                self.opts = self.fresh()
+                got = self.pick(**kw)
+                self.assertEqual(got[0], "qemu")
+                self.assertIn(word, got[1])
+                with self.assertRaisesRegex(RuntimeError, "--monitor firecracker: "):
+                    self.pick(monitor="firecracker")
+
+    @unittest.skipUnless(os.uname().machine == "aarch64", "arm64 only")
+    def test_no_kvm_no_binary_no_kernel(self):
+        self.wb.kvm_usable = lambda: False
+        self.assertIn("KVM", self.pick()[1])
+        self.wb.kvm_usable = lambda: True
+        os.remove(os.path.join(self.work, "out", "fc", "wasmbox_fc-arm64"))
+        self.assertIn("the fc kernel isn't built", self.pick()[1])
+        os.remove(os.path.join(self.work, "out", "firecracker", "firecracker"))
+        self.assertIn("the Firecracker binary isn't built", self.pick()[1])
+        with self.assertRaises(RuntimeError):
+            self.pick(monitor="firecracker")
+
+    def test_not_linux(self):
+        self.wb.sys.platform = "darwin"
+        self.assertEqual(self.pick()[0], "qemu")
+        self.assertIn("arm64 Linux", self.pick()[1])
+
+    def test_the_binary_is_the_work_directorys_never_the_paths(self):
+        self.assertEqual(self.wb.fc_binary(),
+                         os.path.join(self.work, "out", "firecracker", "firecracker"))
+
+    def test_command_and_configuration(self):
+        import json
+        import stat
+        run = self.path("run")
+        os.mkdir(run, 0o700)
+        cmd = self.wb.fc_command("/k/kernel", "/r/rootfs.cpio", run, "ab" * 8, 161, 64 << 20,
+                                 1 << 20, 4096)
+        cfg = os.path.join(run, "fc.json")
+        self.assertEqual(cmd, [self.wb.fc_binary(), "--no-api", "--config-file", cfg,
+                               "--level", "Warning"])
+        self.assertNotIn("--no-seccomp", cmd)
+        self.assertEqual(stat.S_IMODE(os.stat(cfg).st_mode), 0o600)
+        with open(cfg) as f:
+            conf = json.load(f)
+        self.assertEqual(sorted(conf), ["boot-source", "drives", "machine-config"])
+        self.assertEqual(conf["machine-config"], {"vcpu_count": 1, "mem_size_mib": 161})
+        self.assertEqual([(d["drive_id"], d["path_on_host"], d["is_read_only"],
+                           d["is_root_device"]) for d in conf["drives"]],
+                         [("in", os.path.join(run, "in.img"), True, False),
+                          ("out", os.path.join(run, "out.img"), False, False)])
+        args = conf["boot-source"]["boot_args"]
+        self.assertEqual(args, "wasmbox %s console=ttyS0 ns16550.base=0x40002000 -- -t %s "
+                         "-m %d -o %d -T 4096" % (self.wb.FSTAB, "ab" * 8, 64 << 20, 1 << 20))
+
+    def test_qemus_guest_command_line_is_unchanged(self):
+        self.assertEqual(self.wb.guest_args("t", 65536, 10, 7, 0),
+                         'wasmbox vfs.fstab=[ "none:/:ramfs" "initrd0:/:extract" '
+                         '"none:/dev:devfs" ] -- -t t -m 65536 -o 10 -f 7')
+
+    def test_a_forced_firecracker_that_cannot_run_is_a_usage_error(self):
+        import subprocess
+        self.module()
+        env = dict(os.environ, WASMBOX_WORK=self.path("empty"))
+        r = subprocess.run([sys.executable, os.path.join(os.path.dirname(
+            os.path.abspath(__file__)), "wasmbox"), "run", "--monitor", "firecracker",
+            self.path("m.wasm")], capture_output=True, text=True, env=env)
+        self.assertEqual(r.returncode, 2, r.stderr)
+        self.assertIn("--monitor firecracker: ", r.stderr)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=1)
