@@ -627,6 +627,7 @@ runs.
   git clone -q https://github.com/$R ~/wb-surface
   git -C ~/wb-surface checkout -q "$SHA"
   gh run download "$RUN" -R $R -n uk-m1 -D ~/wb-surface-work/out
+  (cd ~/wb-surface-work/out/firecracker && sha256sum -c SHA256SUMS)
   chmod 755 ~/wb-surface-work/out/firecracker/firecracker
   cd ~/wb-surface
   test -x bench/m3_surface_fc.py || echo "STOP: old script, tell Claude"

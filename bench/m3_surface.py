@@ -175,6 +175,7 @@ def argument(name, rest, own):
         path = re.sub(r"/(proc|task|fd)/\d+", r"/\1/N", path)
         # the host's time zone is the site's business, not a result's
         path = re.sub(r"/zoneinfo/[^\"]+", "/zoneinfo/*", path)
+        path = re.sub(r"/locale/[^\"]+", "/locale/*", path)  # nor its language
         return "%s, %s" % (path, at(2)) if name == "openat" else path
     if name in ("tgkill", "kill"):
         return "itself" if at(0) == str(own) else "another process"
