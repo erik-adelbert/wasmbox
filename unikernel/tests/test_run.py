@@ -440,7 +440,9 @@ p, r = run("loop.wasm", flags=["--fuel", "1000", "--kernel", product])
 check("fuel: the product kernel (no metering) refuses --fuel", r["status"] == "refused" and
       "has no metering" in r.get("console_tail", ""), r)
 p, r = run("exit3.wasm")
-check("no --fuel: the product kernel", r.get("kernel") == "product" and r["code"] == 3, r)
+# (under Firecracker the product's code is the fc kernel: the same build without metering)
+check("no --fuel: the product kernel", r.get("kernel") == (
+    "fc" if r.get("monitor") == "firecracker" else "product") and r["code"] == 3, r)
 for bad in (["--fuel", "0"], ["--fuel", str(1 << 31)], ["--cpu-ms", "0"]):
     p = subprocess.run([sys.executable, WASMBOX, "run", *bad, os.path.join(MODS, "exit3.wasm")],
                        capture_output=True)

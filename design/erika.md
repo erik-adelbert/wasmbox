@@ -594,7 +594,7 @@ shared tree; your push carries it. **The first run on the Pi may fail** (Firecra
 never run inside our jail on it); the job's other steps don't depend on the new one, and I
 fix forward.
 
-- [ ] On your Mac, in the repo:
+- [x] On your Mac, in the repo:
   ```bash
   git fetch origin
   git switch ci/238-fc-pi
