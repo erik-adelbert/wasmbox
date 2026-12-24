@@ -1,6 +1,6 @@
 # WasmBox: a unikernel and a WebAssembly runtime as a sandbox for untrusted code
 
-Technical report, draft of 2026-12-22. Status: **draft for Erika's review**; section 9 lists what is not finished.
+Technical report, draft of 2026-12-24. Status: **draft for Erika's review**; section 9 lists what is not finished.
 
 This is a study, not a definitive evaluation. It reports what was built, what was measured on
 one machine, what a first security evaluation found, and what it leaves open. Section 9 lists
@@ -93,7 +93,7 @@ Five layers stand between a module and the host:
 | L1, WAMR's interpreter | WebAssembly's semantics: bounds, types, the call stack |
 | L2, the guest | the import allowlist, grants, output framing, memory and fuel limits, W^X |
 | L3, the VM | a small device set and no network |
-| L4, QEMU on the host | seccomp, Landlock, per-slot cgroups |
+| L4, QEMU on the host | seccomp (an allowlist once the guest runs, under KVM), Landlock, per-slot cgroups |
 | L5, the host's limits and parsers | time and CPU limits, the output parser, the copy-back validator |
 
 A module that breaks L1 owns the guest and every L2 control; L3 to L5 don't depend on the
@@ -350,8 +350,70 @@ that something else matters more. In order of what each buys for its cost:
    changes how WasmBox is installed.
 
 **Decision** (the owner, 2026-12-23): tier 2 stays out of this milestone; the next one opens
-with items 1 and 2 (#212, #213), and tier 2 follows them (#214). None of the three is built or
-measured: this is an order of work argued from counts, not a result.
+with items 1 and 2 (#212, #213), and tier 2 follows them (#214). When this section was
+written none of the three was built. Items 1 and 2 have been taken up since; 7.1 reports
+them. Tier 2 is not built.
+
+### 7.1 After the table: an allowlist, and what a smaller machine would take
+
+*Added 2026-12-24. The bullets above describe WasmBox as it was measured on 22 December;
+this section describes what changed.*
+
+**The allowlist (ADR 0010).** QEMU has no hook at its first `KVM_RUN`, and a seccomp filter
+can only be installed by the process itself. A small preloaded library (`wbshim.so`, about
+a hundred lines of C) wraps `ioctl` and installs the filter, over every thread, at the
+first `KVM_RUN`: before that call no guest instruction has run and QEMU has read nothing
+an attacker chose. It is on by default under KVM. Emulation, which the tests use, has no
+such trigger and keeps the two denylists.
+
+- **What it holds:** 49 system calls named, 47 allowed and two answered with an error
+  number. `ioctl` passes 16 requests (11 seen on the Pi, five added by reasoning for other
+  hosts). `mmap` and `mprotect` pass no executable and no file mapping. `clone` passes
+  only thread flags, `tgkill` only QEMU itself. No `execve`, no `socket`.
+- **How it was drawn:** from three traced runs on the Pi, the last two over a corpus of
+  rare paths (QEMU's errors, a full output disk, each limit's kill, the pool's handoff).
+  Each run showed a call the others had not, so the list is their union plus what the
+  same code paths imply. A later traced run under the list saw 32 of the 49 names and no
+  call outside it.
+- **Anything else kills QEMU**, and the run ends as a host error that says so. The suites
+  pass on the Pi with the list on, the host-call corpus included (840 of 840).
+- **One request left out on purpose, and tested.** QEMU re-registers guest memory
+  (`KVM_SET_USER_MEMORY_REGION`) only if the guest writes to the board's flash, which the
+  product never does. A probe kernel that does it reaches the flash without the list;
+  under KVM with the list QEMU dies at the write, the run is a host error, and the next
+  run is normal (`tests/security/qemu/test_filter.py`, 133 of 133 on the Pi). The test
+  shows that QEMU dies there, not which call killed it.
+- **Cost**, with and without the list on one commit, medians of 15
+  (`m2-coldstart-20261224T021515Z`): a cold `wasmbox run` goes from 447.3 to 461.7 ms
+  (3%, quartiles apart) and a pooled one from 277.0 to 284.2 ms (2.6%, quartiles
+  overlapping). No memory cost.
+
+So the policy bullet above is out of date in one respect: once the guest runs, under KVM,
+QEMU is under an allowlist with `ioctl` by request and no executable mapping, as the two
+baselines are. Before the first guest instruction it is still under two denylists. The
+list was drawn from one host and one QEMU version; a QEMU update that adds a call on a
+common path would kill every run until the list follows.
+
+**Core dumps.** Reviewing the flash test showed that a QEMU killed by the list, or by a
+crash, could leave a core file with the guest's memory in it. QEMU now starts with a core
+limit of zero on every path and marks guest memory as not dumpable. On a host that pipes
+cores to a handler, QEMU's own memory would still reach it; the Pi's setting was not
+checked.
+
+**A smaller machine (ADR 0011).** One region was removed (`highmem=off`: 46 emulated
+regions, from 47), at no measured cost. The rest of the `virt` board cannot be switched
+off from QEMU's command line, and a QEMU of our own was rejected. The residue is named in
+the threat model.
+
+The other way to a smaller machine is another monitor. A spike ran the product's code
+under Firecracker v1.19.0 on the Pi: the same unikernel and runtime, built for
+Firecracker's memory layout, booted and finished a hello run five times of five
+(`fc-spike-20261224T032225Z`). It needed one fix to Unikraft's memory-region code, a bug
+that only this layout reaches. The spike's times (about 70 ms from start to exit, where
+QEMU takes about 250 ms for the same) and memory (29 MiB peak for the monitor, against
+about 69 MiB) are five runs on a 1 ms clock: sizes, not results. Nothing else was tried
+under Firecracker: no limits, no pool, no containment test, no suite. That work is the
+next milestone (M3.6), after tier 2.
 
 ## 8. Answer to the question, so far
 
@@ -367,8 +429,9 @@ measured: this is an order of work argued from counts, not a result.
   parsers the attacker reaches gave the fuzzers nothing in the little time they had; the one
   component that did yield bugs is behind a rule that keeps attackers away from it, a rule the
   evaluation relied on and did not test. Against
-  that: QEMU is a large boundary process under denylist filters, with devices nobody uses,
-  running as the user; and a VM escape was neither attempted nor assessed.
+  that: QEMU is a large boundary process with devices nobody uses, running as the user,
+  under an allowlist only once the guest runs and only since 23 December (7.1); and a VM
+  escape was neither attempted nor assessed.
 
 ## 9. Limits of this study
 
@@ -380,7 +443,8 @@ measured: this is an order of work argued from counts, not a result.
 - **Not attempted:** a VM escape, attacks on KVM or the host kernel, side channels (the
   guest's clock resolves about 18 ns), speculative execution, denial of service against the
   host beyond the stated limits.
-- **Not finished:** anything measured for the baselines' attack surface; the week of nightly fuzzing.
+- **Not finished:** anything measured for the baselines' attack surface; the week of nightly fuzzing; G2 tier 2; Firecracker beyond a five-run spike.
+- **The allowlist** was drawn from one host and one QEMU version, and is not in force under emulation, where most of the suites' development runs happen.
 - **The threat model is a draft**, with fifteen stated gaps, most of them open.
 - **Trusted without test:** the host kernel, KVM, firmware, the host's QEMU build (not
   pinned on the Pi), the user's own account.
@@ -396,10 +460,12 @@ measured: this is an order of work argued from counts, not a result.
 
 | Claim | Evidence |
 |---|---|
-| Design decisions | `design/adr/0001` to `0009` |
+| Design decisions | `design/adr/0001` to `0011` |
 | Threat model, gaps | `design/threat-model.md` |
 | Performance | `bench/README.md`, `bench/results/*.json` |
 | Corpora | `tests/security/traps/`, `tests/security/README.md` |
 | Fuzz targets, findings | `fuzz/README.md`, `unikernel/patches/wamr-aot-bounds.patch`, `tests/security/aot/test_aot_loader.py` |
 | Attack-surface method | `design/threat-model.md` section 9, `bench/m3_surface.py` |
+| The allowlist, its tests and cost | `design/adr/0010-qemu-allowlist.md`, `tests/security/qemu/`, `bench/README.md` |
+| The smaller machine, the Firecracker spike | `design/adr/0011-*.md`, `bench/fc_spike.py` |
 | Milestone reviews | `design/milestones/` |
