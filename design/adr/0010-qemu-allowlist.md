@@ -168,6 +168,8 @@ not yet run.
 ## Open
 
 - The cost per run on the Pi (the filter runs on every call; `ioctl` is tested first).
+  Measured 2026-12-24 on one commit: about 14 ms on a cold run (3%), about 7 ms on a
+  pooled one, no memory (`bench/README.md`, M3.5).
 - The calls added by reasoning are a judgment. The staged rollout is their test: a call
   outside the list kills the run, visibly, on the Pi's suites before the flag's default
   changes.

@@ -1,0 +1,273 @@
+{
+  "benchmark": "m2-memory",
+  "date": "2026-12-24T02:09:44+00:00",
+  "commit": "6bba32f766afaa61ff22be486dc76ff1ea2d44fc",
+  "kvm": true,
+  "machine": {
+    "model": "Raspberry Pi 4 Model B Rev 1.5",
+    "cpu": "0xd08",
+    "lscpu_model": "Cortex-A72",
+    "cpus": 4,
+    "ram": "7989308 kB",
+    "arch": "aarch64"
+  },
+  "kernel": "6.8.0-1068-raspi",
+  "qemu_filter_cli": [
+    "off",
+    "on"
+  ],
+  "toolchain": {
+    "qemu": "QEMU emulator version 8.2.2 (Debian 1:8.2.2+ds-0ubuntu1.20)",
+    "unikernel": "binutils 2.44-3\ngcc-14 14.2.0-19\nqemu-system-arm 1:10.0.13+ds-0+deb13u1",
+    "python": "3.12.3"
+  },
+  "module": {
+    "path": "mem_limit.wasm",
+    "size_bytes": 192339,
+    "sha256": "86444505c86743702a4afb8bb4437327a920f64fd1498e1a9d379abe761c5f7e"
+  },
+  "method": {
+    "module": "tests/mem_limit.c: grows linear memory to exactly the limit, checks one more page is refused, then makes WAMR attempt host allocations larger than guest RAM (they fail cleanly).",
+    "rss": "QEMU's peak resident set (its own rusage from wait4, KiB), from wasmbox run --json qemu_peak_rss_kib: guest RAM the guest touched, plus QEMU itself.",
+    "guest_ram": "wasmbox sizes guest RAM as 32 MiB + 2 x limit + 1.5 x module + 17 x code section (unikernel/host/wbcli.py GUEST_RAM_*).",
+    "touch": "#95: what TOUCH_MIB MiB in use cost: tests/mem_touch.c grows linear memory by TOUCH_MIB MiB at once and writes every page; extra = median QEMU peak RSS of mem_touch minus hello's, both at --memory TOUCH_MIB+16M (the same guest RAM). Once as the host runs QEMU (thp: the host's transparent huge pages, which QEMU asks for on guest RAM), once with prctl(PR_SET_THP_DISABLE) set on wasmbox, which its QEMU inherits (checked first: a child's /proc status says THP_enabled 0). Under KVM and TCG, to tell whether the gap is KVM's. extra includes mem_touch's larger module (a few hundred KiB, the same in every arm). mem_touch_vmstat_delta: /proc/vmstat's THP counters across each mem_touch run (system-wide; runs are one at a time). Runs take turns, in an order rotated each run."
+  },
+  "limits": {
+    "16": {
+      "limit_mib": 16,
+      "guest_ram_mib": 65,
+      "runs": 3,
+      "qemu_peak_rss_kib": [
+        88000,
+        88104,
+        88276
+      ],
+      "qemu_peak_rss_kib_median": 88104
+    },
+    "64": {
+      "limit_mib": 64,
+      "guest_ram_mib": 161,
+      "runs": 3,
+      "qemu_peak_rss_kib": [
+        192340,
+        192708,
+        192660
+      ],
+      "qemu_peak_rss_kib_median": 192660
+    },
+    "256": {
+      "limit_mib": 256,
+      "guest_ram_mib": 545,
+      "runs": 3,
+      "qemu_peak_rss_kib": [
+        600280,
+        600168,
+        600144
+      ],
+      "qemu_peak_rss_kib_median": 600168
+    }
+  },
+  "touch": {
+    "touch_mib": 64,
+    "memory": "80M",
+    "thp_setting": {
+      "enabled": "always [madvise] never",
+      "defrag": "always defer defer+madvise [madvise] never",
+      "khugepaged_max_ptes_none": "511",
+      "ksm_run": null
+    },
+    "probe": "THP_enabled:\t0",
+    "kvm_thp_host": {
+      "accel": "kvm",
+      "thp": "host",
+      "hello_kib": [
+        70600,
+        70552,
+        70536,
+        70628,
+        70468
+      ],
+      "mem_touch_kib": [
+        124880,
+        125152,
+        125032,
+        125132,
+        125000
+      ],
+      "hello_median_kib": 70552,
+      "mem_touch_median_kib": 125032,
+      "extra_kib": 54480,
+      "mem_touch_vmstat_delta": [
+        {
+          "thp_fault_alloc": 41,
+          "thp_fault_fallback": 0,
+          "thp_collapse_alloc": 0
+        },
+        {
+          "thp_fault_alloc": 41,
+          "thp_fault_fallback": 0,
+          "thp_collapse_alloc": 0
+        },
+        {
+          "thp_fault_alloc": 41,
+          "thp_fault_fallback": 0,
+          "thp_collapse_alloc": 0
+        },
+        {
+          "thp_fault_alloc": 41,
+          "thp_fault_fallback": 0,
+          "thp_collapse_alloc": 0
+        },
+        {
+          "thp_fault_alloc": 41,
+          "thp_fault_fallback": 0,
+          "thp_collapse_alloc": 0
+        }
+      ]
+    },
+    "kvm_thp_disabled": {
+      "accel": "kvm",
+      "thp": "disabled",
+      "hello_kib": [
+        47628,
+        47392,
+        47548,
+        47756,
+        47492
+      ],
+      "mem_touch_kib": [
+        113044,
+        113264,
+        113240,
+        113048,
+        113344
+      ],
+      "hello_median_kib": 47548,
+      "mem_touch_median_kib": 113240,
+      "extra_kib": 65692,
+      "mem_touch_vmstat_delta": [
+        {
+          "thp_fault_alloc": 0,
+          "thp_fault_fallback": 0,
+          "thp_collapse_alloc": 0
+        },
+        {
+          "thp_fault_alloc": 0,
+          "thp_fault_fallback": 0,
+          "thp_collapse_alloc": 0
+        },
+        {
+          "thp_fault_alloc": 0,
+          "thp_fault_fallback": 0,
+          "thp_collapse_alloc": 0
+        },
+        {
+          "thp_fault_alloc": 0,
+          "thp_fault_fallback": 0,
+          "thp_collapse_alloc": 0
+        },
+        {
+          "thp_fault_alloc": 0,
+          "thp_fault_fallback": 0,
+          "thp_collapse_alloc": 0
+        }
+      ]
+    },
+    "tcg_thp_host": {
+      "accel": "tcg",
+      "thp": "host",
+      "hello_kib": [
+        72504,
+        72668,
+        72596,
+        72552,
+        72680
+      ],
+      "mem_touch_kib": [
+        128776,
+        128860,
+        128988,
+        128864,
+        128860
+      ],
+      "hello_median_kib": 72596,
+      "mem_touch_median_kib": 128860,
+      "extra_kib": 56264,
+      "mem_touch_vmstat_delta": [
+        {
+          "thp_fault_alloc": 43,
+          "thp_fault_fallback": 0,
+          "thp_collapse_alloc": 0
+        },
+        {
+          "thp_fault_alloc": 43,
+          "thp_fault_fallback": 0,
+          "thp_collapse_alloc": 0
+        },
+        {
+          "thp_fault_alloc": 43,
+          "thp_fault_fallback": 0,
+          "thp_collapse_alloc": 0
+        },
+        {
+          "thp_fault_alloc": 43,
+          "thp_fault_fallback": 0,
+          "thp_collapse_alloc": 0
+        },
+        {
+          "thp_fault_alloc": 43,
+          "thp_fault_fallback": 0,
+          "thp_collapse_alloc": 0
+        }
+      ]
+    },
+    "tcg_thp_disabled": {
+      "accel": "tcg",
+      "thp": "disabled",
+      "hello_kib": [
+        49992,
+        50124,
+        49988,
+        50004,
+        49988
+      ],
+      "mem_touch_kib": [
+        116680,
+        116436,
+        116684,
+        116676,
+        116800
+      ],
+      "hello_median_kib": 49992,
+      "mem_touch_median_kib": 116680,
+      "extra_kib": 66688,
+      "mem_touch_vmstat_delta": [
+        {
+          "thp_fault_alloc": 0,
+          "thp_fault_fallback": 0,
+          "thp_collapse_alloc": 0
+        },
+        {
+          "thp_fault_alloc": 0,
+          "thp_fault_fallback": 0,
+          "thp_collapse_alloc": 0
+        },
+        {
+          "thp_fault_alloc": 0,
+          "thp_fault_fallback": 0,
+          "thp_collapse_alloc": 0
+        },
+        {
+          "thp_fault_alloc": 0,
+          "thp_fault_fallback": 0,
+          "thp_collapse_alloc": 0
+        },
+        {
+          "thp_fault_alloc": 0,
+          "thp_fault_fallback": 0,
+          "thp_collapse_alloc": 0
+        }
+      ]
+    }
+  }
+}

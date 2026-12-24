@@ -484,7 +484,8 @@ only: none of these rows is measured yet, and a filter's length is not its stren
   `lseek`, `nanosleep`, `newfstatat`, `preadv2`, `pwritev2`, `readv`, `restart_syscall`,
   `sched_yield`, `sigaltstack`): mostly the ones added by reasoning, kept so that a libc or QEMU
   path the traces missed does not kill a run. The manual run of the same day put the
-  host-call corpus (840 checks) and the bench jobs under the list, all passing.
+  host-call corpus (840 checks) and the bench jobs under the list, all passing. Its cost on the Pi,
+  one commit (`bench/README.md`): about 14 ms on a cold run (3%), about 7 ms on a pooled one, no memory.
 - **Not compared:** the devices and exits the baselines give their guests, and anything
   observed. gVisor has no VM devices at all; Firecracker's device set is small by design;
   neither was counted here.
