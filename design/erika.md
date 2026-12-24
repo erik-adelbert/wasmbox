@@ -560,8 +560,8 @@ You accepted option C. Its probes are written, and they corrected the ADR: `stat
 path is **not** closed by the allowlist (three items closed, not four). The ADR says so now;
 your acceptance was given on the earlier table, so read "Correction after the probes" in
 `design/adr/0012-g2-tier2.md` before signing: it also says a uid of its own would close
-`stat` of your files, which the ADR had denied. Signing keeps option C; say so if you want
-another. No workflow change.
+`stat` of your files, which the ADR had denied. You confirmed option C after the correction
+("yes correct evrything and proceed with option c"). No workflow change.
 
 - [ ] On your Mac, in the repo:
   ```bash
@@ -572,7 +572,7 @@ another. No workflow change.
   git add harness.lock
   git commit -S -m "chore(harness): lock for tier 2's probes"
   git push
-  gh pr merge PRNUM --squash --auto
+  gh pr merge 251 --squash --auto
   ```
 
 ## 7. Your recurring role
