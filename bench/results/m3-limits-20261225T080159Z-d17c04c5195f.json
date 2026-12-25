@@ -1,0 +1,3519 @@
+{
+  "benchmark": "m3-limits",
+  "date": "2026-12-25T08:01:59+00:00",
+  "commit": "d17c04c5195fc0cfb39e50ee67fd5b32b4d6e628",
+  "kvm": true,
+  "accel": [
+    "kvm"
+  ],
+  "machine": {
+    "model": "Raspberry Pi 4 Model B Rev 1.5",
+    "cpu": "0xd08",
+    "lscpu_model": "Cortex-A72",
+    "cpus": 4,
+    "ram": "7989300 kB",
+    "arch": "aarch64"
+  },
+  "kernel": "6.8.0-1068-raspi",
+  "qemu_filter_cli": [
+    "on"
+  ],
+  "toolchain": {
+    "qemu": "QEMU emulator version 8.2.2 (Debian 1:8.2.2+ds-0ubuntu1.20)",
+    "unikernel": "binutils 2.44-3\ngcc-14 14.2.0-19\nqemu-system-arm 1:10.0.13+ds-0+deb13u1\nfirecracker v1.19.0",
+    "wamrc_bundle": "wamrc: wamrc 2.4.6\nwamr: 0fa421193212b3fb45c7f59ec53662cc2851fcc7 (+ unikernel/patches/wamr-*.patch)\nimage: wasmbox-wamrc:441cdd57814b sha256:6bb81ef1d365d2aaa0fdfb06f3d05574a0db32bae109a067c316b18393a5c57a\nbase: debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0\nbuild packages:\n  cmake 3.31.6-2\n  g++ 4:14.2.0-1\n  gcc 4:14.2.0-1\n  libllvm19 1:19.1.7-3+b1\n  llvm-19-dev 1:19.1.7-3+b1\nruntime packages:\n  libc6 2.41-12+deb13u5\n  libllvm19 1:19.1.7-3+b1\n  libstdc++6 14.2.0-19\nbundle sha256 (SHA256SUMS): a249903d20bed88c6f43a565bd563b26ac43914ae0450123dd10c76dbed8f75e",
+    "python": "3.12.3"
+  },
+  "cpufreq_before": {
+    "governor": "ondemand",
+    "cur_khz": "1800000",
+    "max_khz": "1800000"
+  },
+  "cpufreq_after": {
+    "governor": "ondemand",
+    "cur_khz": "1800000",
+    "max_khz": "1800000"
+  },
+  "params": {
+    "runs": 20,
+    "timeout_s": 2,
+    "cpu_ms": 1500,
+    "max_output": 65536,
+    "memory_mib": 4
+  },
+  "method": {
+    "runs": "Each subject --runs times, cold (wasmbox run, no pool), interpreted (--interp) and compiled (--aot, compiled once into a cache of this run's own before the first measured run), in an order rotated each round. --thp off.",
+    "timeout": "A module spinning forever (loop br 0) under --timeout 2. overshoot_s = the JSON's seconds - 2.",
+    "cpu": "The same module under --cpu-ms 1500. overshoot_ms = qemu_cpu_ms - 1500 (boot included in both). seconds as well. The CLI polls every 20 ms, /proc counts in 10 ms ticks; RLIMIT_CPU (3 s) never fired.",
+    "output": "A module writing 4 KiB to stdout forever, under --max-output 65536: the bytes received and the status. Against a module that writes 61440 bytes, one 4 KiB chunk under the cap (which counts the output disk's framing too), and exits: stop_cost_s = median(flood seconds) - median(exact seconds): whole cold runs, so a few ms of it are noise. The status is the evidence that the guest stopped the module; the host trims stdout to the cap as well.",
+    "memory": "A module growing memory one page at a time until memory.grow returns -1, under --memory 4M: the pages reached (its exit code). It must be exactly 64."
+  },
+  "results": {
+    "interp": {
+      "timeout": {
+        "overshoot_s": {
+          "median": 0.013,
+          "min": 0.009,
+          "max": 0.015,
+          "q1": 0.011,
+          "q3": 0.014
+        }
+      },
+      "cpu": {
+        "overshoot_ms": {
+          "median": 33.0,
+          "min": 30,
+          "max": 39,
+          "q1": 30.75,
+          "q3": 36.0
+        },
+        "seconds": {
+          "median": 1.569,
+          "min": 1.561,
+          "max": 1.582,
+          "q1": 1.566,
+          "q3": 1.57225
+        }
+      },
+      "output": {
+        "bytes_received_max": 65408,
+        "flood_seconds": {
+          "median": 0.306,
+          "min": 0.301,
+          "max": 0.474,
+          "q1": 0.3045,
+          "q3": 0.311
+        },
+        "exact_seconds": {
+          "median": 0.3015,
+          "min": 0.293,
+          "max": 0.318,
+          "q1": 0.298,
+          "q3": 0.304
+        },
+        "stop_cost_s": 0.005
+      },
+      "memory": {
+        "pages_reached": [
+          64
+        ],
+        "expected_pages": 64
+      }
+    },
+    "aot": {
+      "timeout": {
+        "overshoot_s": {
+          "median": 0.013000000000000001,
+          "min": 0.009,
+          "max": 0.016,
+          "q1": 0.011,
+          "q3": 0.015
+        }
+      },
+      "cpu": {
+        "overshoot_ms": {
+          "median": 32.0,
+          "min": 29,
+          "max": 49,
+          "q1": 30.0,
+          "q3": 32.5
+        },
+        "seconds": {
+          "median": 1.5675,
+          "min": 1.56,
+          "max": 1.586,
+          "q1": 1.562,
+          "q3": 1.572
+        }
+      },
+      "output": {
+        "bytes_received_max": 65408,
+        "flood_seconds": {
+          "median": 0.307,
+          "min": 0.301,
+          "max": 0.367,
+          "q1": 0.30374999999999996,
+          "q3": 0.314
+        },
+        "exact_seconds": {
+          "median": 0.3055,
+          "min": 0.296,
+          "max": 0.321,
+          "q1": 0.30275,
+          "q3": 0.309
+        },
+        "stop_cost_s": 0.002
+      },
+      "memory": {
+        "pages_reached": [
+          64
+        ],
+        "expected_pages": 64
+      }
+    }
+  },
+  "results_firecracker": {
+    "interp": {
+      "timeout": {
+        "overshoot_s": {
+          "median": 0.0085,
+          "min": 0.006,
+          "max": 0.011,
+          "q1": 0.00775,
+          "q3": 0.01
+        }
+      },
+      "cpu": {
+        "overshoot_ms": {
+          "median": 25.0,
+          "min": 22,
+          "max": 27,
+          "q1": 24.75,
+          "q3": 26.0
+        },
+        "seconds": {
+          "median": 1.5594999999999999,
+          "min": 1.55,
+          "max": 1.566,
+          "q1": 1.558,
+          "q3": 1.561
+        }
+      },
+      "output": {
+        "bytes_received_max": 65408,
+        "flood_seconds": {
+          "median": 0.086,
+          "min": 0.077,
+          "max": 0.093,
+          "q1": 0.08275,
+          "q3": 0.09025
+        },
+        "exact_seconds": {
+          "median": 0.09,
+          "min": 0.081,
+          "max": 0.095,
+          "q1": 0.08775,
+          "q3": 0.09225
+        },
+        "stop_cost_s": -0.004
+      },
+      "memory": {
+        "pages_reached": [
+          64
+        ],
+        "expected_pages": 64
+      }
+    },
+    "aot": {
+      "timeout": {
+        "overshoot_s": {
+          "median": 0.008,
+          "min": 0.007,
+          "max": 0.011,
+          "q1": 0.007,
+          "q3": 0.00925
+        }
+      },
+      "cpu": {
+        "overshoot_ms": {
+          "median": 26.0,
+          "min": 24,
+          "max": 28,
+          "q1": 25.0,
+          "q3": 26.0
+        },
+        "seconds": {
+          "median": 1.561,
+          "min": 1.554,
+          "max": 1.565,
+          "q1": 1.55775,
+          "q3": 1.56225
+        }
+      },
+      "output": {
+        "bytes_received_max": 65408,
+        "flood_seconds": {
+          "median": 0.0885,
+          "min": 0.082,
+          "max": 0.095,
+          "q1": 0.086,
+          "q3": 0.09
+        },
+        "exact_seconds": {
+          "median": 0.0885,
+          "min": 0.078,
+          "max": 0.094,
+          "q1": 0.087,
+          "q3": 0.09025
+        },
+        "stop_cost_s": 0.0
+      },
+      "memory": {
+        "pages_reached": [
+          64
+        ],
+        "expected_pages": 64
+      }
+    }
+  },
+  "samples": {
+    "timeout_interp": [
+      {
+        "status": "timeout",
+        "code": null,
+        "seconds": 2.012,
+        "qemu_cpu_ms": 1978,
+        "stdout_bytes": 0,
+        "accel": "kvm"
+      },
+      {
+        "status": "timeout",
+        "code": null,
+        "seconds": 2.012,
+        "qemu_cpu_ms": 1971,
+        "stdout_bytes": 0,
+        "accel": "kvm"
+      },
+      {
+        "status": "timeout",
+        "code": null,
+        "seconds": 2.011,
+        "qemu_cpu_ms": 1971,
+        "stdout_bytes": 0,
+        "accel": "kvm"
+      },
+      {
+        "status": "timeout",
+        "code": null,
+        "seconds": 2.015,
+        "qemu_cpu_ms": 1984,
+        "stdout_bytes": 0,
+        "accel": "kvm"
+      },
+      {
+        "status": "timeout",
+        "code": null,
+        "seconds": 2.009,
+        "qemu_cpu_ms": 1975,
+        "stdout_bytes": 0,
+        "accel": "kvm"
+      },
+      {
+        "status": "timeout",
+        "code": null,
+        "seconds": 2.015,
+        "qemu_cpu_ms": 1978,
+        "stdout_bytes": 0,
+        "accel": "kvm"
+      },
+      {
+        "status": "timeout",
+        "code": null,
+        "seconds": 2.015,
+        "qemu_cpu_ms": 1978,
+        "stdout_bytes": 0,
+        "accel": "kvm"
+      },
+      {
+        "status": "timeout",
+        "code": null,
+        "seconds": 2.012,
+        "qemu_cpu_ms": 1979,
+        "stdout_bytes": 0,
+        "accel": "kvm"
+      },
+      {
+        "status": "timeout",
+        "code": null,
+        "seconds": 2.014,
+        "qemu_cpu_ms": 1982,
+        "stdout_bytes": 0,
+        "accel": "kvm"
+      },
+      {
+        "status": "timeout",
+        "code": null,
+        "seconds": 2.013,
+        "qemu_cpu_ms": 1977,
+        "stdout_bytes": 0,
+        "accel": "kvm"
+      },
+      {
+        "status": "timeout",
+        "code": null,
+        "seconds": 2.014,
+        "qemu_cpu_ms": 1974,
+        "stdout_bytes": 0,
+        "accel": "kvm"
+      },
+      {
+        "status": "timeout",
+        "code": null,
+        "seconds": 2.014,
+        "qemu_cpu_ms": 1975,
+        "stdout_bytes": 0,
+        "accel": "kvm"
+      },
+      {
+        "status": "timeout",
+        "code": null,
+        "seconds": 2.01,
+        "qemu_cpu_ms": 1975,
+        "stdout_bytes": 0,
+        "accel": "kvm"
+      },
+      {
+        "status": "timeout",
+        "code": null,
+        "seconds": 2.01,
+        "qemu_cpu_ms": 1977,
+        "stdout_bytes": 0,
+        "accel": "kvm"
+      },
+      {
+        "status": "timeout",
+        "code": null,
+        "seconds": 2.011,
+        "qemu_cpu_ms": 1982,
+        "stdout_bytes": 0,
+        "accel": "kvm"
+      },
+      {
+        "status": "timeout",
+        "code": null,
+        "seconds": 2.013,
+        "qemu_cpu_ms": 1964,
+        "stdout_bytes": 0,
+        "accel": "kvm"
+      },
+      {
+        "status": "timeout",
+        "code": null,
+        "seconds": 2.013,
+        "qemu_cpu_ms": 1976,
+        "stdout_bytes": 0,
+        "accel": "kvm"
+      },
+      {
+        "status": "timeout",
+        "code": null,
+        "seconds": 2.013,
+        "qemu_cpu_ms": 1978,
+        "stdout_bytes": 0,
+        "accel": "kvm"
+      },
+      {
+        "status": "timeout",
+        "code": null,
+        "seconds": 2.014,
+        "qemu_cpu_ms": 1973,
+        "stdout_bytes": 0,
+        "accel": "kvm"
+      },
+      {
+        "status": "timeout",
+        "code": null,
+        "seconds": 2.01,
+        "qemu_cpu_ms": 1980,
+        "stdout_bytes": 0,
+        "accel": "kvm"
+      }
+    ],
+    "fc_timeout_interp": [
+      {
+        "status": "timeout",
+        "code": null,
+        "seconds": 2.008,
+        "qemu_cpu_ms": 1978,
+        "stdout_bytes": 0,
+        "accel": "kvm"
+      },
+      {
+        "status": "timeout",
+        "code": null,
+        "seconds": 2.01,
+        "qemu_cpu_ms": 1973,
+        "stdout_bytes": 0,
+        "accel": "kvm"
+      },
+      {
+        "status": "timeout",
+        "code": null,
+        "seconds": 2.008,
+        "qemu_cpu_ms": 1975,
+        "stdout_bytes": 0,
+        "accel": "kvm"
+      },
+      {
+        "status": "timeout",
+        "code": null,
+        "seconds": 2.007,
+        "qemu_cpu_ms": 1973,
+        "stdout_bytes": 0,
+        "accel": "kvm"
+      },
+      {
+        "status": "timeout",
+        "code": null,
+        "seconds": 2.009,
+        "qemu_cpu_ms": 1972,
+        "stdout_bytes": 0,
+        "accel": "kvm"
+      },
+      {
+        "status": "timeout",
+        "code": null,
+        "seconds": 2.008,
+        "qemu_cpu_ms": 1977,
+        "stdout_bytes": 0,
+        "accel": "kvm"
+      },
+      {
+        "status": "timeout",
+        "code": null,
+        "seconds": 2.011,
+        "qemu_cpu_ms": 1975,
+        "stdout_bytes": 0,
+        "accel": "kvm"
+      },
+      {
+        "status": "timeout",
+        "code": null,
+        "seconds": 2.008,
+        "qemu_cpu_ms": 1972,
+        "stdout_bytes": 0,
+        "accel": "kvm"
+      },
+      {
+        "status": "timeout",
+        "code": null,
+        "seconds": 2.007,
+        "qemu_cpu_ms": 1974,
+        "stdout_bytes": 0,
+        "accel": "kvm"
+      },
+      {
+        "status": "timeout",
+        "code": null,
+        "seconds": 2.007,
+        "qemu_cpu_ms": 1974,
+        "stdout_bytes": 0,
+        "accel": "kvm"
+      },
+      {
+        "status": "timeout",
+        "code": null,
+        "seconds": 2.01,
+        "qemu_cpu_ms": 1974,
+        "stdout_bytes": 0,
+        "accel": "kvm"
+      },
+      {
+        "status": "timeout",
+        "code": null,
+        "seconds": 2.008,
+        "qemu_cpu_ms": 1981,
+        "stdout_bytes": 0,
+        "accel": "kvm"
+      },
+      {
+        "status": "timeout",
+        "code": null,
+        "seconds": 2.011,
+        "qemu_cpu_ms": 1975,
+        "stdout_bytes": 0,
+        "accel": "kvm"
+      },
+      {
+        "status": "timeout",
+        "code": null,
+        "seconds": 2.006,
+        "qemu_cpu_ms": 1979,
+        "stdout_bytes": 0,
+        "accel": "kvm"
+      },
+      {
+        "status": "timeout",
+        "code": null,
+        "seconds": 2.01,
+        "qemu_cpu_ms": 1980,
+        "stdout_bytes": 0,
+        "accel": "kvm"
+      },
+      {
+        "status": "timeout",
+        "code": null,
+        "seconds": 2.01,
+        "qemu_cpu_ms": 1979,
+        "stdout_bytes": 0,
+        "accel": "kvm"
+      },
+      {
+        "status": "timeout",
+        "code": null,
+        "seconds": 2.011,
+        "qemu_cpu_ms": 1971,
+        "stdout_bytes": 0,
+        "accel": "kvm"
+      },
+      {
+        "status": "timeout",
+        "code": null,
+        "seconds": 2.011,
+        "qemu_cpu_ms": 1975,
+        "stdout_bytes": 0,
+        "accel": "kvm"
+      },
+      {
+        "status": "timeout",
+        "code": null,
+        "seconds": 2.009,
+        "qemu_cpu_ms": 1975,
+        "stdout_bytes": 0,
+        "accel": "kvm"
+      },
+      {
+        "status": "timeout",
+        "code": null,
+        "seconds": 2.007,
+        "qemu_cpu_ms": 1976,
+        "stdout_bytes": 0,
+        "accel": "kvm"
+      }
+    ],
+    "timeout_aot": [
+      {
+        "status": "timeout",
+        "code": null,
+        "seconds": 2.014,
+        "qemu_cpu_ms": 1979,
+        "stdout_bytes": 0,
+        "accel": "kvm"
+      },
+      {
+        "status": "timeout",
+        "code": null,
+        "seconds": 2.012,
+        "qemu_cpu_ms": 1973,
+        "stdout_bytes": 0,
+        "accel": "kvm"
+      },
+      {
+        "status": "timeout",
+        "code": null,
+        "seconds": 2.01,
+        "qemu_cpu_ms": 1984,
+        "stdout_bytes": 0,
+        "accel": "kvm"
+      },
+      {
+        "status": "timeout",
+        "code": null,
+        "seconds": 2.015,
+        "qemu_cpu_ms": 1972,
+        "stdout_bytes": 0,
+        "accel": "kvm"
+      },
+      {
+        "status": "timeout",
+        "code": null,
+        "seconds": 2.011,
+        "qemu_cpu_ms": 1975,
+        "stdout_bytes": 0,
+        "accel": "kvm"
+      },
+      {
+        "status": "timeout",
+        "code": null,
+        "seconds": 2.015,
+        "qemu_cpu_ms": 1975,
+        "stdout_bytes": 0,
+        "accel": "kvm"
+      },
+      {
+        "status": "timeout",
+        "code": null,
+        "seconds": 2.016,
+        "qemu_cpu_ms": 1976,
+        "stdout_bytes": 0,
+        "accel": "kvm"
+      },
+      {
+        "status": "timeout",
+        "code": null,
+        "seconds": 2.011,
+        "qemu_cpu_ms": 1973,
+        "stdout_bytes": 0,
+        "accel": "kvm"
+      },
+      {
+        "status": "timeout",
+        "code": null,
+        "seconds": 2.015,
+        "qemu_cpu_ms": 1971,
+        "stdout_bytes": 0,
+        "accel": "kvm"
+      },
+      {
+        "status": "timeout",
+        "code": null,
+        "seconds": 2.015,
+        "qemu_cpu_ms": 1978,
+        "stdout_bytes": 0,
+        "accel": "kvm"
+      },
+      {
+        "status": "timeout",
+        "code": null,
+        "seconds": 2.009,
+        "qemu_cpu_ms": 1975,
+        "stdout_bytes": 0,
+        "accel": "kvm"
+      },
+      {
+        "status": "timeout",
+        "code": null,
+        "seconds": 2.01,
+        "qemu_cpu_ms": 1970,
+        "stdout_bytes": 0,
+        "accel": "kvm"
+      },
+      {
+        "status": "timeout",
+        "code": null,
+        "seconds": 2.014,
+        "qemu_cpu_ms": 1976,
+        "stdout_bytes": 0,
+        "accel": "kvm"
+      },
+      {
+        "status": "timeout",
+        "code": null,
+        "seconds": 2.011,
+        "qemu_cpu_ms": 1979,
+        "stdout_bytes": 0,
+        "accel": "kvm"
+      },
+      {
+        "status": "timeout",
+        "code": null,
+        "seconds": 2.014,
+        "qemu_cpu_ms": 1981,
+        "stdout_bytes": 0,
+        "accel": "kvm"
+      },
+      {
+        "status": "timeout",
+        "code": null,
+        "seconds": 2.015,
+        "qemu_cpu_ms": 1975,
+        "stdout_bytes": 0,
+        "accel": "kvm"
+      },
+      {
+        "status": "timeout",
+        "code": null,
+        "seconds": 2.015,
+        "qemu_cpu_ms": 1981,
+        "stdout_bytes": 0,
+        "accel": "kvm"
+      },
+      {
+        "status": "timeout",
+        "code": null,
+        "seconds": 2.011,
+        "qemu_cpu_ms": 1975,
+        "stdout_bytes": 0,
+        "accel": "kvm"
+      },
+      {
+        "status": "timeout",
+        "code": null,
+        "seconds": 2.009,
+        "qemu_cpu_ms": 1974,
+        "stdout_bytes": 0,
+        "accel": "kvm"
+      },
+      {
+        "status": "timeout",
+        "code": null,
+        "seconds": 2.011,
+        "qemu_cpu_ms": 1975,
+        "stdout_bytes": 0,
+        "accel": "kvm"
+      }
+    ],
+    "fc_timeout_aot": [
+      {
+        "status": "timeout",
+        "code": null,
+        "seconds": 2.009,
+        "qemu_cpu_ms": 1975,
+        "stdout_bytes": 0,
+        "accel": "kvm"
+      },
+      {
+        "status": "timeout",
+        "code": null,
+        "seconds": 2.007,
+        "qemu_cpu_ms": 1975,
+        "stdout_bytes": 0,
+        "accel": "kvm"
+      },
+      {
+        "status": "timeout",
+        "code": null,
+        "seconds": 2.008,
+        "qemu_cpu_ms": 1979,
+        "stdout_bytes": 0,
+        "accel": "kvm"
+      },
+      {
+        "status": "timeout",
+        "code": null,
+        "seconds": 2.008,
+        "qemu_cpu_ms": 1978,
+        "stdout_bytes": 0,
+        "accel": "kvm"
+      },
+      {
+        "status": "timeout",
+        "code": null,
+        "seconds": 2.011,
+        "qemu_cpu_ms": 1976,
+        "stdout_bytes": 0,
+        "accel": "kvm"
+      },
+      {
+        "status": "timeout",
+        "code": null,
+        "seconds": 2.007,
+        "qemu_cpu_ms": 1978,
+        "stdout_bytes": 0,
+        "accel": "kvm"
+      },
+      {
+        "status": "timeout",
+        "code": null,
+        "seconds": 2.01,
+        "qemu_cpu_ms": 1972,
+        "stdout_bytes": 0,
+        "accel": "kvm"
+      },
+      {
+        "status": "timeout",
+        "code": null,
+        "seconds": 2.007,
+        "qemu_cpu_ms": 1976,
+        "stdout_bytes": 0,
+        "accel": "kvm"
+      },
+      {
+        "status": "timeout",
+        "code": null,
+        "seconds": 2.008,
+        "qemu_cpu_ms": 1979,
+        "stdout_bytes": 0,
+        "accel": "kvm"
+      },
+      {
+        "status": "timeout",
+        "code": null,
+        "seconds": 2.008,
+        "qemu_cpu_ms": 1975,
+        "stdout_bytes": 0,
+        "accel": "kvm"
+      },
+      {
+        "status": "timeout",
+        "code": null,
+        "seconds": 2.007,
+        "qemu_cpu_ms": 1972,
+        "stdout_bytes": 0,
+        "accel": "kvm"
+      },
+      {
+        "status": "timeout",
+        "code": null,
+        "seconds": 2.011,
+        "qemu_cpu_ms": 1976,
+        "stdout_bytes": 0,
+        "accel": "kvm"
+      },
+      {
+        "status": "timeout",
+        "code": null,
+        "seconds": 2.007,
+        "qemu_cpu_ms": 1969,
+        "stdout_bytes": 0,
+        "accel": "kvm"
+      },
+      {
+        "status": "timeout",
+        "code": null,
+        "seconds": 2.011,
+        "qemu_cpu_ms": 1975,
+        "stdout_bytes": 0,
+        "accel": "kvm"
+      },
+      {
+        "status": "timeout",
+        "code": null,
+        "seconds": 2.008,
+        "qemu_cpu_ms": 1981,
+        "stdout_bytes": 0,
+        "accel": "kvm"
+      },
+      {
+        "status": "timeout",
+        "code": null,
+        "seconds": 2.009,
+        "qemu_cpu_ms": 1978,
+        "stdout_bytes": 0,
+        "accel": "kvm"
+      },
+      {
+        "status": "timeout",
+        "code": null,
+        "seconds": 2.009,
+        "qemu_cpu_ms": 1972,
+        "stdout_bytes": 0,
+        "accel": "kvm"
+      },
+      {
+        "status": "timeout",
+        "code": null,
+        "seconds": 2.011,
+        "qemu_cpu_ms": 1969,
+        "stdout_bytes": 0,
+        "accel": "kvm"
+      },
+      {
+        "status": "timeout",
+        "code": null,
+        "seconds": 2.009,
+        "qemu_cpu_ms": 1974,
+        "stdout_bytes": 0,
+        "accel": "kvm"
+      },
+      {
+        "status": "timeout",
+        "code": null,
+        "seconds": 2.007,
+        "qemu_cpu_ms": 1975,
+        "stdout_bytes": 0,
+        "accel": "kvm"
+      }
+    ],
+    "cpu_interp": [
+      {
+        "status": "cpu-limit",
+        "code": null,
+        "seconds": 1.569,
+        "qemu_cpu_ms": 1532,
+        "stdout_bytes": 0,
+        "accel": "kvm"
+      },
+      {
+        "status": "cpu-limit",
+        "code": null,
+        "seconds": 1.561,
+        "qemu_cpu_ms": 1530,
+        "stdout_bytes": 0,
+        "accel": "kvm"
+      },
+      {
+        "status": "cpu-limit",
+        "code": null,
+        "seconds": 1.572,
+        "qemu_cpu_ms": 1534,
+        "stdout_bytes": 0,
+        "accel": "kvm"
+      },
+      {
+        "status": "cpu-limit",
+        "code": null,
+        "seconds": 1.566,
+        "qemu_cpu_ms": 1531,
+        "stdout_bytes": 0,
+        "accel": "kvm"
+      },
+      {
+        "status": "cpu-limit",
+        "code": null,
+        "seconds": 1.574,
+        "qemu_cpu_ms": 1535,
+        "stdout_bytes": 0,
+        "accel": "kvm"
+      },
+      {
+        "status": "cpu-limit",
+        "code": null,
+        "seconds": 1.581,
+        "qemu_cpu_ms": 1536,
+        "stdout_bytes": 0,
+        "accel": "kvm"
+      },
+      {
+        "status": "cpu-limit",
+        "code": null,
+        "seconds": 1.57,
+        "qemu_cpu_ms": 1536,
+        "stdout_bytes": 0,
+        "accel": "kvm"
+      },
+      {
+        "status": "cpu-limit",
+        "code": null,
+        "seconds": 1.568,
+        "qemu_cpu_ms": 1534,
+        "stdout_bytes": 0,
+        "accel": "kvm"
+      },
+      {
+        "status": "cpu-limit",
+        "code": null,
+        "seconds": 1.565,
+        "qemu_cpu_ms": 1530,
+        "stdout_bytes": 0,
+        "accel": "kvm"
+      },
+      {
+        "status": "cpu-limit",
+        "code": null,
+        "seconds": 1.565,
+        "qemu_cpu_ms": 1530,
+        "stdout_bytes": 0,
+        "accel": "kvm"
+      },
+      {
+        "status": "cpu-limit",
+        "code": null,
+        "seconds": 1.572,
+        "qemu_cpu_ms": 1536,
+        "stdout_bytes": 0,
+        "accel": "kvm"
+      },
+      {
+        "status": "cpu-limit",
+        "code": null,
+        "seconds": 1.568,
+        "qemu_cpu_ms": 1533,
+        "stdout_bytes": 0,
+        "accel": "kvm"
+      },
+      {
+        "status": "cpu-limit",
+        "code": null,
+        "seconds": 1.582,
+        "qemu_cpu_ms": 1539,
+        "stdout_bytes": 0,
+        "accel": "kvm"
+      },
+      {
+        "status": "cpu-limit",
+        "code": null,
+        "seconds": 1.57,
+        "qemu_cpu_ms": 1537,
+        "stdout_bytes": 0,
+        "accel": "kvm"
+      },
+      {
+        "status": "cpu-limit",
+        "code": null,
+        "seconds": 1.578,
+        "qemu_cpu_ms": 1539,
+        "stdout_bytes": 0,
+        "accel": "kvm"
+      },
+      {
+        "status": "cpu-limit",
+        "code": null,
+        "seconds": 1.573,
+        "qemu_cpu_ms": 1533,
+        "stdout_bytes": 0,
+        "accel": "kvm"
+      },
+      {
+        "status": "cpu-limit",
+        "code": null,
+        "seconds": 1.563,
+        "qemu_cpu_ms": 1530,
+        "stdout_bytes": 0,
+        "accel": "kvm"
+      },
+      {
+        "status": "cpu-limit",
+        "code": null,
+        "seconds": 1.566,
+        "qemu_cpu_ms": 1530,
+        "stdout_bytes": 0,
+        "accel": "kvm"
+      },
+      {
+        "status": "cpu-limit",
+        "code": null,
+        "seconds": 1.568,
+        "qemu_cpu_ms": 1531,
+        "stdout_bytes": 0,
+        "accel": "kvm"
+      },
+      {
+        "status": "cpu-limit",
+        "code": null,
+        "seconds": 1.569,
+        "qemu_cpu_ms": 1533,
+        "stdout_bytes": 0,
+        "accel": "kvm"
+      }
+    ],
+    "fc_cpu_interp": [
+      {
+        "status": "cpu-limit",
+        "code": null,
+        "seconds": 1.55,
+        "qemu_cpu_ms": 1522,
+        "stdout_bytes": 0,
+        "accel": "kvm"
+      },
+      {
+        "status": "cpu-limit",
+        "code": null,
+        "seconds": 1.557,
+        "qemu_cpu_ms": 1526,
+        "stdout_bytes": 0,
+        "accel": "kvm"
+      },
+      {
+        "status": "cpu-limit",
+        "code": null,
+        "seconds": 1.566,
+        "qemu_cpu_ms": 1527,
+        "stdout_bytes": 0,
+        "accel": "kvm"
+      },
+      {
+        "status": "cpu-limit",
+        "code": null,
+        "seconds": 1.559,
+        "qemu_cpu_ms": 1525,
+        "stdout_bytes": 0,
+        "accel": "kvm"
+      },
+      {
+        "status": "cpu-limit",
+        "code": null,
+        "seconds": 1.561,
+        "qemu_cpu_ms": 1526,
+        "stdout_bytes": 0,
+        "accel": "kvm"
+      },
+      {
+        "status": "cpu-limit",
+        "code": null,
+        "seconds": 1.56,
+        "qemu_cpu_ms": 1527,
+        "stdout_bytes": 0,
+        "accel": "kvm"
+      },
+      {
+        "status": "cpu-limit",
+        "code": null,
+        "seconds": 1.559,
+        "qemu_cpu_ms": 1527,
+        "stdout_bytes": 0,
+        "accel": "kvm"
+      },
+      {
+        "status": "cpu-limit",
+        "code": null,
+        "seconds": 1.56,
+        "qemu_cpu_ms": 1526,
+        "stdout_bytes": 0,
+        "accel": "kvm"
+      },
+      {
+        "status": "cpu-limit",
+        "code": null,
+        "seconds": 1.561,
+        "qemu_cpu_ms": 1527,
+        "stdout_bytes": 0,
+        "accel": "kvm"
+      },
+      {
+        "status": "cpu-limit",
+        "code": null,
+        "seconds": 1.558,
+        "qemu_cpu_ms": 1523,
+        "stdout_bytes": 0,
+        "accel": "kvm"
+      },
+      {
+        "status": "cpu-limit",
+        "code": null,
+        "seconds": 1.558,
+        "qemu_cpu_ms": 1524,
+        "stdout_bytes": 0,
+        "accel": "kvm"
+      },
+      {
+        "status": "cpu-limit",
+        "code": null,
+        "seconds": 1.56,
+        "qemu_cpu_ms": 1525,
+        "stdout_bytes": 0,
+        "accel": "kvm"
+      },
+      {
+        "status": "cpu-limit",
+        "code": null,
+        "seconds": 1.553,
+        "qemu_cpu_ms": 1524,
+        "stdout_bytes": 0,
+        "accel": "kvm"
+      },
+      {
+        "status": "cpu-limit",
+        "code": null,
+        "seconds": 1.559,
+        "qemu_cpu_ms": 1526,
+        "stdout_bytes": 0,
+        "accel": "kvm"
+      },
+      {
+        "status": "cpu-limit",
+        "code": null,
+        "seconds": 1.56,
+        "qemu_cpu_ms": 1525,
+        "stdout_bytes": 0,
+        "accel": "kvm"
+      },
+      {
+        "status": "cpu-limit",
+        "code": null,
+        "seconds": 1.561,
+        "qemu_cpu_ms": 1525,
+        "stdout_bytes": 0,
+        "accel": "kvm"
+      },
+      {
+        "status": "cpu-limit",
+        "code": null,
+        "seconds": 1.563,
+        "qemu_cpu_ms": 1526,
+        "stdout_bytes": 0,
+        "accel": "kvm"
+      },
+      {
+        "status": "cpu-limit",
+        "code": null,
+        "seconds": 1.558,
+        "qemu_cpu_ms": 1525,
+        "stdout_bytes": 0,
+        "accel": "kvm"
+      },
+      {
+        "status": "cpu-limit",
+        "code": null,
+        "seconds": 1.554,
+        "qemu_cpu_ms": 1523,
+        "stdout_bytes": 0,
+        "accel": "kvm"
+      },
+      {
+        "status": "cpu-limit",
+        "code": null,
+        "seconds": 1.561,
+        "qemu_cpu_ms": 1525,
+        "stdout_bytes": 0,
+        "accel": "kvm"
+      }
+    ],
+    "cpu_aot": [
+      {
+        "status": "cpu-limit",
+        "code": null,
+        "seconds": 1.567,
+        "qemu_cpu_ms": 1532,
+        "stdout_bytes": 0,
+        "accel": "kvm"
+      },
+      {
+        "status": "cpu-limit",
+        "code": null,
+        "seconds": 1.562,
+        "qemu_cpu_ms": 1529,
+        "stdout_bytes": 0,
+        "accel": "kvm"
+      },
+      {
+        "status": "cpu-limit",
+        "code": null,
+        "seconds": 1.569,
+        "qemu_cpu_ms": 1534,
+        "stdout_bytes": 0,
+        "accel": "kvm"
+      },
+      {
+        "status": "cpu-limit",
+        "code": null,
+        "seconds": 1.56,
+        "qemu_cpu_ms": 1529,
+        "stdout_bytes": 0,
+        "accel": "kvm"
+      },
+      {
+        "status": "cpu-limit",
+        "code": null,
+        "seconds": 1.572,
+        "qemu_cpu_ms": 1530,
+        "stdout_bytes": 0,
+        "accel": "kvm"
+      },
+      {
+        "status": "cpu-limit",
+        "code": null,
+        "seconds": 1.583,
+        "qemu_cpu_ms": 1532,
+        "stdout_bytes": 0,
+        "accel": "kvm"
+      },
+      {
+        "status": "cpu-limit",
+        "code": null,
+        "seconds": 1.566,
+        "qemu_cpu_ms": 1532,
+        "stdout_bytes": 0,
+        "accel": "kvm"
+      },
+      {
+        "status": "cpu-limit",
+        "code": null,
+        "seconds": 1.561,
+        "qemu_cpu_ms": 1530,
+        "stdout_bytes": 0,
+        "accel": "kvm"
+      },
+      {
+        "status": "cpu-limit",
+        "code": null,
+        "seconds": 1.572,
+        "qemu_cpu_ms": 1534,
+        "stdout_bytes": 0,
+        "accel": "kvm"
+      },
+      {
+        "status": "cpu-limit",
+        "code": null,
+        "seconds": 1.568,
+        "qemu_cpu_ms": 1530,
+        "stdout_bytes": 0,
+        "accel": "kvm"
+      },
+      {
+        "status": "cpu-limit",
+        "code": null,
+        "seconds": 1.561,
+        "qemu_cpu_ms": 1530,
+        "stdout_bytes": 0,
+        "accel": "kvm"
+      },
+      {
+        "status": "cpu-limit",
+        "code": null,
+        "seconds": 1.569,
+        "qemu_cpu_ms": 1530,
+        "stdout_bytes": 0,
+        "accel": "kvm"
+      },
+      {
+        "status": "cpu-limit",
+        "code": null,
+        "seconds": 1.586,
+        "qemu_cpu_ms": 1549,
+        "stdout_bytes": 0,
+        "accel": "kvm"
+      },
+      {
+        "status": "cpu-limit",
+        "code": null,
+        "seconds": 1.568,
+        "qemu_cpu_ms": 1532,
+        "stdout_bytes": 0,
+        "accel": "kvm"
+      },
+      {
+        "status": "cpu-limit",
+        "code": null,
+        "seconds": 1.562,
+        "qemu_cpu_ms": 1531,
+        "stdout_bytes": 0,
+        "accel": "kvm"
+      },
+      {
+        "status": "cpu-limit",
+        "code": null,
+        "seconds": 1.566,
+        "qemu_cpu_ms": 1532,
+        "stdout_bytes": 0,
+        "accel": "kvm"
+      },
+      {
+        "status": "cpu-limit",
+        "code": null,
+        "seconds": 1.572,
+        "qemu_cpu_ms": 1534,
+        "stdout_bytes": 0,
+        "accel": "kvm"
+      },
+      {
+        "status": "cpu-limit",
+        "code": null,
+        "seconds": 1.577,
+        "qemu_cpu_ms": 1537,
+        "stdout_bytes": 0,
+        "accel": "kvm"
+      },
+      {
+        "status": "cpu-limit",
+        "code": null,
+        "seconds": 1.565,
+        "qemu_cpu_ms": 1532,
+        "stdout_bytes": 0,
+        "accel": "kvm"
+      },
+      {
+        "status": "cpu-limit",
+        "code": null,
+        "seconds": 1.561,
+        "qemu_cpu_ms": 1531,
+        "stdout_bytes": 0,
+        "accel": "kvm"
+      }
+    ],
+    "fc_cpu_aot": [
+      {
+        "status": "cpu-limit",
+        "code": null,
+        "seconds": 1.562,
+        "qemu_cpu_ms": 1526,
+        "stdout_bytes": 0,
+        "accel": "kvm"
+      },
+      {
+        "status": "cpu-limit",
+        "code": null,
+        "seconds": 1.561,
+        "qemu_cpu_ms": 1525,
+        "stdout_bytes": 0,
+        "accel": "kvm"
+      },
+      {
+        "status": "cpu-limit",
+        "code": null,
+        "seconds": 1.554,
+        "qemu_cpu_ms": 1525,
+        "stdout_bytes": 0,
+        "accel": "kvm"
+      },
+      {
+        "status": "cpu-limit",
+        "code": null,
+        "seconds": 1.565,
+        "qemu_cpu_ms": 1527,
+        "stdout_bytes": 0,
+        "accel": "kvm"
+      },
+      {
+        "status": "cpu-limit",
+        "code": null,
+        "seconds": 1.558,
+        "qemu_cpu_ms": 1524,
+        "stdout_bytes": 0,
+        "accel": "kvm"
+      },
+      {
+        "status": "cpu-limit",
+        "code": null,
+        "seconds": 1.564,
+        "qemu_cpu_ms": 1526,
+        "stdout_bytes": 0,
+        "accel": "kvm"
+      },
+      {
+        "status": "cpu-limit",
+        "code": null,
+        "seconds": 1.555,
+        "qemu_cpu_ms": 1524,
+        "stdout_bytes": 0,
+        "accel": "kvm"
+      },
+      {
+        "status": "cpu-limit",
+        "code": null,
+        "seconds": 1.557,
+        "qemu_cpu_ms": 1525,
+        "stdout_bytes": 0,
+        "accel": "kvm"
+      },
+      {
+        "status": "cpu-limit",
+        "code": null,
+        "seconds": 1.564,
+        "qemu_cpu_ms": 1526,
+        "stdout_bytes": 0,
+        "accel": "kvm"
+      },
+      {
+        "status": "cpu-limit",
+        "code": null,
+        "seconds": 1.563,
+        "qemu_cpu_ms": 1527,
+        "stdout_bytes": 0,
+        "accel": "kvm"
+      },
+      {
+        "status": "cpu-limit",
+        "code": null,
+        "seconds": 1.554,
+        "qemu_cpu_ms": 1524,
+        "stdout_bytes": 0,
+        "accel": "kvm"
+      },
+      {
+        "status": "cpu-limit",
+        "code": null,
+        "seconds": 1.563,
+        "qemu_cpu_ms": 1527,
+        "stdout_bytes": 0,
+        "accel": "kvm"
+      },
+      {
+        "status": "cpu-limit",
+        "code": null,
+        "seconds": 1.562,
+        "qemu_cpu_ms": 1528,
+        "stdout_bytes": 0,
+        "accel": "kvm"
+      },
+      {
+        "status": "cpu-limit",
+        "code": null,
+        "seconds": 1.556,
+        "qemu_cpu_ms": 1525,
+        "stdout_bytes": 0,
+        "accel": "kvm"
+      },
+      {
+        "status": "cpu-limit",
+        "code": null,
+        "seconds": 1.559,
+        "qemu_cpu_ms": 1526,
+        "stdout_bytes": 0,
+        "accel": "kvm"
+      },
+      {
+        "status": "cpu-limit",
+        "code": null,
+        "seconds": 1.559,
+        "qemu_cpu_ms": 1524,
+        "stdout_bytes": 0,
+        "accel": "kvm"
+      },
+      {
+        "status": "cpu-limit",
+        "code": null,
+        "seconds": 1.561,
+        "qemu_cpu_ms": 1526,
+        "stdout_bytes": 0,
+        "accel": "kvm"
+      },
+      {
+        "status": "cpu-limit",
+        "code": null,
+        "seconds": 1.561,
+        "qemu_cpu_ms": 1526,
+        "stdout_bytes": 0,
+        "accel": "kvm"
+      },
+      {
+        "status": "cpu-limit",
+        "code": null,
+        "seconds": 1.56,
+        "qemu_cpu_ms": 1526,
+        "stdout_bytes": 0,
+        "accel": "kvm"
+      },
+      {
+        "status": "cpu-limit",
+        "code": null,
+        "seconds": 1.562,
+        "qemu_cpu_ms": 1525,
+        "stdout_bytes": 0,
+        "accel": "kvm"
+      }
+    ],
+    "output_flood_interp": [
+      {
+        "status": "output-limit",
+        "code": 0,
+        "seconds": 0.305,
+        "qemu_cpu_ms": 274,
+        "stdout_bytes": 65408,
+        "accel": "kvm"
+      },
+      {
+        "status": "output-limit",
+        "code": 0,
+        "seconds": 0.308,
+        "qemu_cpu_ms": 278,
+        "stdout_bytes": 65408,
+        "accel": "kvm"
+      },
+      {
+        "status": "output-limit",
+        "code": 0,
+        "seconds": 0.302,
+        "qemu_cpu_ms": 277,
+        "stdout_bytes": 65408,
+        "accel": "kvm"
+      },
+      {
+        "status": "output-limit",
+        "code": 0,
+        "seconds": 0.315,
+        "qemu_cpu_ms": 279,
+        "stdout_bytes": 65408,
+        "accel": "kvm"
+      },
+      {
+        "status": "output-limit",
+        "code": 0,
+        "seconds": 0.307,
+        "qemu_cpu_ms": 269,
+        "stdout_bytes": 65408,
+        "accel": "kvm"
+      },
+      {
+        "status": "output-limit",
+        "code": 0,
+        "seconds": 0.474,
+        "qemu_cpu_ms": 275,
+        "stdout_bytes": 65408,
+        "accel": "kvm"
+      },
+      {
+        "status": "output-limit",
+        "code": 0,
+        "seconds": 0.31,
+        "qemu_cpu_ms": 274,
+        "stdout_bytes": 65408,
+        "accel": "kvm"
+      },
+      {
+        "status": "output-limit",
+        "code": 0,
+        "seconds": 0.314,
+        "qemu_cpu_ms": 285,
+        "stdout_bytes": 65408,
+        "accel": "kvm"
+      },
+      {
+        "status": "output-limit",
+        "code": 0,
+        "seconds": 0.315,
+        "qemu_cpu_ms": 281,
+        "stdout_bytes": 65408,
+        "accel": "kvm"
+      },
+      {
+        "status": "output-limit",
+        "code": 0,
+        "seconds": 0.305,
+        "qemu_cpu_ms": 274,
+        "stdout_bytes": 65408,
+        "accel": "kvm"
+      },
+      {
+        "status": "output-limit",
+        "code": 0,
+        "seconds": 0.303,
+        "qemu_cpu_ms": 273,
+        "stdout_bytes": 65408,
+        "accel": "kvm"
+      },
+      {
+        "status": "output-limit",
+        "code": 0,
+        "seconds": 0.303,
+        "qemu_cpu_ms": 276,
+        "stdout_bytes": 65408,
+        "accel": "kvm"
+      },
+      {
+        "status": "output-limit",
+        "code": 0,
+        "seconds": 0.305,
+        "qemu_cpu_ms": 270,
+        "stdout_bytes": 65408,
+        "accel": "kvm"
+      },
+      {
+        "status": "output-limit",
+        "code": 0,
+        "seconds": 0.31,
+        "qemu_cpu_ms": 273,
+        "stdout_bytes": 65408,
+        "accel": "kvm"
+      },
+      {
+        "status": "output-limit",
+        "code": 0,
+        "seconds": 0.306,
+        "qemu_cpu_ms": 273,
+        "stdout_bytes": 65408,
+        "accel": "kvm"
+      },
+      {
+        "status": "output-limit",
+        "code": 0,
+        "seconds": 0.303,
+        "qemu_cpu_ms": 274,
+        "stdout_bytes": 65408,
+        "accel": "kvm"
+      },
+      {
+        "status": "output-limit",
+        "code": 0,
+        "seconds": 0.306,
+        "qemu_cpu_ms": 275,
+        "stdout_bytes": 65408,
+        "accel": "kvm"
+      },
+      {
+        "status": "output-limit",
+        "code": 0,
+        "seconds": 0.314,
+        "qemu_cpu_ms": 279,
+        "stdout_bytes": 65408,
+        "accel": "kvm"
+      },
+      {
+        "status": "output-limit",
+        "code": 0,
+        "seconds": 0.301,
+        "qemu_cpu_ms": 271,
+        "stdout_bytes": 65408,
+        "accel": "kvm"
+      },
+      {
+        "status": "output-limit",
+        "code": 0,
+        "seconds": 0.305,
+        "qemu_cpu_ms": 274,
+        "stdout_bytes": 65408,
+        "accel": "kvm"
+      }
+    ],
+    "fc_output_flood_interp": [
+      {
+        "status": "output-limit",
+        "code": 0,
+        "seconds": 0.084,
+        "qemu_cpu_ms": 60,
+        "stdout_bytes": 65408,
+        "accel": "kvm"
+      },
+      {
+        "status": "output-limit",
+        "code": 0,
+        "seconds": 0.082,
+        "qemu_cpu_ms": 59,
+        "stdout_bytes": 65408,
+        "accel": "kvm"
+      },
+      {
+        "status": "output-limit",
+        "code": 0,
+        "seconds": 0.084,
+        "qemu_cpu_ms": 59,
+        "stdout_bytes": 65408,
+        "accel": "kvm"
+      },
+      {
+        "status": "output-limit",
+        "code": 0,
+        "seconds": 0.09,
+        "qemu_cpu_ms": 61,
+        "stdout_bytes": 65408,
+        "accel": "kvm"
+      },
+      {
+        "status": "output-limit",
+        "code": 0,
+        "seconds": 0.077,
+        "qemu_cpu_ms": 59,
+        "stdout_bytes": 65408,
+        "accel": "kvm"
+      },
+      {
+        "status": "output-limit",
+        "code": 0,
+        "seconds": 0.088,
+        "qemu_cpu_ms": 60,
+        "stdout_bytes": 65408,
+        "accel": "kvm"
+      },
+      {
+        "status": "output-limit",
+        "code": 0,
+        "seconds": 0.087,
+        "qemu_cpu_ms": 61,
+        "stdout_bytes": 65408,
+        "accel": "kvm"
+      },
+      {
+        "status": "output-limit",
+        "code": 0,
+        "seconds": 0.093,
+        "qemu_cpu_ms": 62,
+        "stdout_bytes": 65408,
+        "accel": "kvm"
+      },
+      {
+        "status": "output-limit",
+        "code": 0,
+        "seconds": 0.083,
+        "qemu_cpu_ms": 61,
+        "stdout_bytes": 65408,
+        "accel": "kvm"
+      },
+      {
+        "status": "output-limit",
+        "code": 0,
+        "seconds": 0.082,
+        "qemu_cpu_ms": 58,
+        "stdout_bytes": 65408,
+        "accel": "kvm"
+      },
+      {
+        "status": "output-limit",
+        "code": 0,
+        "seconds": 0.091,
+        "qemu_cpu_ms": 62,
+        "stdout_bytes": 65408,
+        "accel": "kvm"
+      },
+      {
+        "status": "output-limit",
+        "code": 0,
+        "seconds": 0.091,
+        "qemu_cpu_ms": 62,
+        "stdout_bytes": 65408,
+        "accel": "kvm"
+      },
+      {
+        "status": "output-limit",
+        "code": 0,
+        "seconds": 0.091,
+        "qemu_cpu_ms": 62,
+        "stdout_bytes": 65408,
+        "accel": "kvm"
+      },
+      {
+        "status": "output-limit",
+        "code": 0,
+        "seconds": 0.085,
+        "qemu_cpu_ms": 60,
+        "stdout_bytes": 65408,
+        "accel": "kvm"
+      },
+      {
+        "status": "output-limit",
+        "code": 0,
+        "seconds": 0.089,
+        "qemu_cpu_ms": 60,
+        "stdout_bytes": 65408,
+        "accel": "kvm"
+      },
+      {
+        "status": "output-limit",
+        "code": 0,
+        "seconds": 0.085,
+        "qemu_cpu_ms": 60,
+        "stdout_bytes": 65408,
+        "accel": "kvm"
+      },
+      {
+        "status": "output-limit",
+        "code": 0,
+        "seconds": 0.081,
+        "qemu_cpu_ms": 58,
+        "stdout_bytes": 65408,
+        "accel": "kvm"
+      },
+      {
+        "status": "output-limit",
+        "code": 0,
+        "seconds": 0.079,
+        "qemu_cpu_ms": 58,
+        "stdout_bytes": 65408,
+        "accel": "kvm"
+      },
+      {
+        "status": "output-limit",
+        "code": 0,
+        "seconds": 0.091,
+        "qemu_cpu_ms": 64,
+        "stdout_bytes": 65408,
+        "accel": "kvm"
+      },
+      {
+        "status": "output-limit",
+        "code": 0,
+        "seconds": 0.087,
+        "qemu_cpu_ms": 63,
+        "stdout_bytes": 65408,
+        "accel": "kvm"
+      }
+    ],
+    "output_flood_aot": [
+      {
+        "status": "output-limit",
+        "code": 0,
+        "seconds": 0.302,
+        "qemu_cpu_ms": 268,
+        "stdout_bytes": 65408,
+        "accel": "kvm"
+      },
+      {
+        "status": "output-limit",
+        "code": 0,
+        "seconds": 0.301,
+        "qemu_cpu_ms": 274,
+        "stdout_bytes": 65408,
+        "accel": "kvm"
+      },
+      {
+        "status": "output-limit",
+        "code": 0,
+        "seconds": 0.312,
+        "qemu_cpu_ms": 278,
+        "stdout_bytes": 65408,
+        "accel": "kvm"
+      },
+      {
+        "status": "output-limit",
+        "code": 0,
+        "seconds": 0.306,
+        "qemu_cpu_ms": 277,
+        "stdout_bytes": 65408,
+        "accel": "kvm"
+      },
+      {
+        "status": "output-limit",
+        "code": 0,
+        "seconds": 0.307,
+        "qemu_cpu_ms": 276,
+        "stdout_bytes": 65408,
+        "accel": "kvm"
+      },
+      {
+        "status": "output-limit",
+        "code": 0,
+        "seconds": 0.367,
+        "qemu_cpu_ms": 280,
+        "stdout_bytes": 65408,
+        "accel": "kvm"
+      },
+      {
+        "status": "output-limit",
+        "code": 0,
+        "seconds": 0.319,
+        "qemu_cpu_ms": 283,
+        "stdout_bytes": 65408,
+        "accel": "kvm"
+      },
+      {
+        "status": "output-limit",
+        "code": 0,
+        "seconds": 0.303,
+        "qemu_cpu_ms": 272,
+        "stdout_bytes": 65408,
+        "accel": "kvm"
+      },
+      {
+        "status": "output-limit",
+        "code": 0,
+        "seconds": 0.313,
+        "qemu_cpu_ms": 275,
+        "stdout_bytes": 65408,
+        "accel": "kvm"
+      },
+      {
+        "status": "output-limit",
+        "code": 0,
+        "seconds": 0.306,
+        "qemu_cpu_ms": 275,
+        "stdout_bytes": 65408,
+        "accel": "kvm"
+      },
+      {
+        "status": "output-limit",
+        "code": 0,
+        "seconds": 0.301,
+        "qemu_cpu_ms": 270,
+        "stdout_bytes": 65408,
+        "accel": "kvm"
+      },
+      {
+        "status": "output-limit",
+        "code": 0,
+        "seconds": 0.307,
+        "qemu_cpu_ms": 268,
+        "stdout_bytes": 65408,
+        "accel": "kvm"
+      },
+      {
+        "status": "output-limit",
+        "code": 0,
+        "seconds": 0.318,
+        "qemu_cpu_ms": 279,
+        "stdout_bytes": 65408,
+        "accel": "kvm"
+      },
+      {
+        "status": "output-limit",
+        "code": 0,
+        "seconds": 0.304,
+        "qemu_cpu_ms": 275,
+        "stdout_bytes": 65408,
+        "accel": "kvm"
+      },
+      {
+        "status": "output-limit",
+        "code": 0,
+        "seconds": 0.317,
+        "qemu_cpu_ms": 275,
+        "stdout_bytes": 65408,
+        "accel": "kvm"
+      },
+      {
+        "status": "output-limit",
+        "code": 0,
+        "seconds": 0.303,
+        "qemu_cpu_ms": 271,
+        "stdout_bytes": 65408,
+        "accel": "kvm"
+      },
+      {
+        "status": "output-limit",
+        "code": 0,
+        "seconds": 0.307,
+        "qemu_cpu_ms": 274,
+        "stdout_bytes": 65408,
+        "accel": "kvm"
+      },
+      {
+        "status": "output-limit",
+        "code": 0,
+        "seconds": 0.324,
+        "qemu_cpu_ms": 280,
+        "stdout_bytes": 65408,
+        "accel": "kvm"
+      },
+      {
+        "status": "output-limit",
+        "code": 0,
+        "seconds": 0.311,
+        "qemu_cpu_ms": 276,
+        "stdout_bytes": 65408,
+        "accel": "kvm"
+      },
+      {
+        "status": "output-limit",
+        "code": 0,
+        "seconds": 0.309,
+        "qemu_cpu_ms": 275,
+        "stdout_bytes": 65408,
+        "accel": "kvm"
+      }
+    ],
+    "fc_output_flood_aot": [
+      {
+        "status": "output-limit",
+        "code": 0,
+        "seconds": 0.089,
+        "qemu_cpu_ms": 61,
+        "stdout_bytes": 65408,
+        "accel": "kvm"
+      },
+      {
+        "status": "output-limit",
+        "code": 0,
+        "seconds": 0.086,
+        "qemu_cpu_ms": 61,
+        "stdout_bytes": 65408,
+        "accel": "kvm"
+      },
+      {
+        "status": "output-limit",
+        "code": 0,
+        "seconds": 0.092,
+        "qemu_cpu_ms": 63,
+        "stdout_bytes": 65408,
+        "accel": "kvm"
+      },
+      {
+        "status": "output-limit",
+        "code": 0,
+        "seconds": 0.088,
+        "qemu_cpu_ms": 61,
+        "stdout_bytes": 65408,
+        "accel": "kvm"
+      },
+      {
+        "status": "output-limit",
+        "code": 0,
+        "seconds": 0.088,
+        "qemu_cpu_ms": 60,
+        "stdout_bytes": 65408,
+        "accel": "kvm"
+      },
+      {
+        "status": "output-limit",
+        "code": 0,
+        "seconds": 0.086,
+        "qemu_cpu_ms": 61,
+        "stdout_bytes": 65408,
+        "accel": "kvm"
+      },
+      {
+        "status": "output-limit",
+        "code": 0,
+        "seconds": 0.089,
+        "qemu_cpu_ms": 62,
+        "stdout_bytes": 65408,
+        "accel": "kvm"
+      },
+      {
+        "status": "output-limit",
+        "code": 0,
+        "seconds": 0.095,
+        "qemu_cpu_ms": 63,
+        "stdout_bytes": 65408,
+        "accel": "kvm"
+      },
+      {
+        "status": "output-limit",
+        "code": 0,
+        "seconds": 0.084,
+        "qemu_cpu_ms": 61,
+        "stdout_bytes": 65408,
+        "accel": "kvm"
+      },
+      {
+        "status": "output-limit",
+        "code": 0,
+        "seconds": 0.09,
+        "qemu_cpu_ms": 61,
+        "stdout_bytes": 65408,
+        "accel": "kvm"
+      },
+      {
+        "status": "output-limit",
+        "code": 0,
+        "seconds": 0.09,
+        "qemu_cpu_ms": 63,
+        "stdout_bytes": 65408,
+        "accel": "kvm"
+      },
+      {
+        "status": "output-limit",
+        "code": 0,
+        "seconds": 0.089,
+        "qemu_cpu_ms": 62,
+        "stdout_bytes": 65408,
+        "accel": "kvm"
+      },
+      {
+        "status": "output-limit",
+        "code": 0,
+        "seconds": 0.09,
+        "qemu_cpu_ms": 62,
+        "stdout_bytes": 65408,
+        "accel": "kvm"
+      },
+      {
+        "status": "output-limit",
+        "code": 0,
+        "seconds": 0.085,
+        "qemu_cpu_ms": 60,
+        "stdout_bytes": 65408,
+        "accel": "kvm"
+      },
+      {
+        "status": "output-limit",
+        "code": 0,
+        "seconds": 0.087,
+        "qemu_cpu_ms": 61,
+        "stdout_bytes": 65408,
+        "accel": "kvm"
+      },
+      {
+        "status": "output-limit",
+        "code": 0,
+        "seconds": 0.093,
+        "qemu_cpu_ms": 64,
+        "stdout_bytes": 65408,
+        "accel": "kvm"
+      },
+      {
+        "status": "output-limit",
+        "code": 0,
+        "seconds": 0.083,
+        "qemu_cpu_ms": 60,
+        "stdout_bytes": 65408,
+        "accel": "kvm"
+      },
+      {
+        "status": "output-limit",
+        "code": 0,
+        "seconds": 0.082,
+        "qemu_cpu_ms": 60,
+        "stdout_bytes": 65408,
+        "accel": "kvm"
+      },
+      {
+        "status": "output-limit",
+        "code": 0,
+        "seconds": 0.089,
+        "qemu_cpu_ms": 61,
+        "stdout_bytes": 65408,
+        "accel": "kvm"
+      },
+      {
+        "status": "output-limit",
+        "code": 0,
+        "seconds": 0.088,
+        "qemu_cpu_ms": 62,
+        "stdout_bytes": 65408,
+        "accel": "kvm"
+      }
+    ],
+    "output_exact_interp": [
+      {
+        "status": "exit",
+        "code": 0,
+        "seconds": 0.299,
+        "qemu_cpu_ms": 268,
+        "stdout_bytes": 61440,
+        "accel": "kvm"
+      },
+      {
+        "status": "exit",
+        "code": 0,
+        "seconds": 0.301,
+        "qemu_cpu_ms": 267,
+        "stdout_bytes": 61440,
+        "accel": "kvm"
+      },
+      {
+        "status": "exit",
+        "code": 0,
+        "seconds": 0.318,
+        "qemu_cpu_ms": 277,
+        "stdout_bytes": 61440,
+        "accel": "kvm"
+      },
+      {
+        "status": "exit",
+        "code": 0,
+        "seconds": 0.299,
+        "qemu_cpu_ms": 272,
+        "stdout_bytes": 61440,
+        "accel": "kvm"
+      },
+      {
+        "status": "exit",
+        "code": 0,
+        "seconds": 0.304,
+        "qemu_cpu_ms": 274,
+        "stdout_bytes": 61440,
+        "accel": "kvm"
+      },
+      {
+        "status": "exit",
+        "code": 0,
+        "seconds": 0.303,
+        "qemu_cpu_ms": 272,
+        "stdout_bytes": 61440,
+        "accel": "kvm"
+      },
+      {
+        "status": "exit",
+        "code": 0,
+        "seconds": 0.31,
+        "qemu_cpu_ms": 278,
+        "stdout_bytes": 61440,
+        "accel": "kvm"
+      },
+      {
+        "status": "exit",
+        "code": 0,
+        "seconds": 0.298,
+        "qemu_cpu_ms": 272,
+        "stdout_bytes": 61440,
+        "accel": "kvm"
+      },
+      {
+        "status": "exit",
+        "code": 0,
+        "seconds": 0.304,
+        "qemu_cpu_ms": 270,
+        "stdout_bytes": 61440,
+        "accel": "kvm"
+      },
+      {
+        "status": "exit",
+        "code": 0,
+        "seconds": 0.302,
+        "qemu_cpu_ms": 271,
+        "stdout_bytes": 61440,
+        "accel": "kvm"
+      },
+      {
+        "status": "exit",
+        "code": 0,
+        "seconds": 0.293,
+        "qemu_cpu_ms": 264,
+        "stdout_bytes": 61440,
+        "accel": "kvm"
+      },
+      {
+        "status": "exit",
+        "code": 0,
+        "seconds": 0.31,
+        "qemu_cpu_ms": 276,
+        "stdout_bytes": 61440,
+        "accel": "kvm"
+      },
+      {
+        "status": "exit",
+        "code": 0,
+        "seconds": 0.303,
+        "qemu_cpu_ms": 271,
+        "stdout_bytes": 61440,
+        "accel": "kvm"
+      },
+      {
+        "status": "exit",
+        "code": 0,
+        "seconds": 0.304,
+        "qemu_cpu_ms": 272,
+        "stdout_bytes": 61440,
+        "accel": "kvm"
+      },
+      {
+        "status": "exit",
+        "code": 0,
+        "seconds": 0.298,
+        "qemu_cpu_ms": 272,
+        "stdout_bytes": 61440,
+        "accel": "kvm"
+      },
+      {
+        "status": "exit",
+        "code": 0,
+        "seconds": 0.296,
+        "qemu_cpu_ms": 272,
+        "stdout_bytes": 61440,
+        "accel": "kvm"
+      },
+      {
+        "status": "exit",
+        "code": 0,
+        "seconds": 0.314,
+        "qemu_cpu_ms": 273,
+        "stdout_bytes": 61440,
+        "accel": "kvm"
+      },
+      {
+        "status": "exit",
+        "code": 0,
+        "seconds": 0.293,
+        "qemu_cpu_ms": 267,
+        "stdout_bytes": 61440,
+        "accel": "kvm"
+      },
+      {
+        "status": "exit",
+        "code": 0,
+        "seconds": 0.301,
+        "qemu_cpu_ms": 274,
+        "stdout_bytes": 61440,
+        "accel": "kvm"
+      },
+      {
+        "status": "exit",
+        "code": 0,
+        "seconds": 0.297,
+        "qemu_cpu_ms": 269,
+        "stdout_bytes": 61440,
+        "accel": "kvm"
+      }
+    ],
+    "fc_output_exact_interp": [
+      {
+        "status": "exit",
+        "code": 0,
+        "seconds": 0.095,
+        "qemu_cpu_ms": 61,
+        "stdout_bytes": 61440,
+        "accel": "kvm"
+      },
+      {
+        "status": "exit",
+        "code": 0,
+        "seconds": 0.09,
+        "qemu_cpu_ms": 61,
+        "stdout_bytes": 61440,
+        "accel": "kvm"
+      },
+      {
+        "status": "exit",
+        "code": 0,
+        "seconds": 0.09,
+        "qemu_cpu_ms": 60,
+        "stdout_bytes": 61440,
+        "accel": "kvm"
+      },
+      {
+        "status": "exit",
+        "code": 0,
+        "seconds": 0.087,
+        "qemu_cpu_ms": 59,
+        "stdout_bytes": 61440,
+        "accel": "kvm"
+      },
+      {
+        "status": "exit",
+        "code": 0,
+        "seconds": 0.081,
+        "qemu_cpu_ms": 57,
+        "stdout_bytes": 61440,
+        "accel": "kvm"
+      },
+      {
+        "status": "exit",
+        "code": 0,
+        "seconds": 0.084,
+        "qemu_cpu_ms": 58,
+        "stdout_bytes": 61440,
+        "accel": "kvm"
+      },
+      {
+        "status": "exit",
+        "code": 0,
+        "seconds": 0.089,
+        "qemu_cpu_ms": 60,
+        "stdout_bytes": 61440,
+        "accel": "kvm"
+      },
+      {
+        "status": "exit",
+        "code": 0,
+        "seconds": 0.091,
+        "qemu_cpu_ms": 61,
+        "stdout_bytes": 61440,
+        "accel": "kvm"
+      },
+      {
+        "status": "exit",
+        "code": 0,
+        "seconds": 0.094,
+        "qemu_cpu_ms": 62,
+        "stdout_bytes": 61440,
+        "accel": "kvm"
+      },
+      {
+        "status": "exit",
+        "code": 0,
+        "seconds": 0.09,
+        "qemu_cpu_ms": 60,
+        "stdout_bytes": 61440,
+        "accel": "kvm"
+      },
+      {
+        "status": "exit",
+        "code": 0,
+        "seconds": 0.094,
+        "qemu_cpu_ms": 60,
+        "stdout_bytes": 61440,
+        "accel": "kvm"
+      },
+      {
+        "status": "exit",
+        "code": 0,
+        "seconds": 0.092,
+        "qemu_cpu_ms": 60,
+        "stdout_bytes": 61440,
+        "accel": "kvm"
+      },
+      {
+        "status": "exit",
+        "code": 0,
+        "seconds": 0.091,
+        "qemu_cpu_ms": 60,
+        "stdout_bytes": 61440,
+        "accel": "kvm"
+      },
+      {
+        "status": "exit",
+        "code": 0,
+        "seconds": 0.087,
+        "qemu_cpu_ms": 60,
+        "stdout_bytes": 61440,
+        "accel": "kvm"
+      },
+      {
+        "status": "exit",
+        "code": 0,
+        "seconds": 0.093,
+        "qemu_cpu_ms": 62,
+        "stdout_bytes": 61440,
+        "accel": "kvm"
+      },
+      {
+        "status": "exit",
+        "code": 0,
+        "seconds": 0.086,
+        "qemu_cpu_ms": 60,
+        "stdout_bytes": 61440,
+        "accel": "kvm"
+      },
+      {
+        "status": "exit",
+        "code": 0,
+        "seconds": 0.09,
+        "qemu_cpu_ms": 60,
+        "stdout_bytes": 61440,
+        "accel": "kvm"
+      },
+      {
+        "status": "exit",
+        "code": 0,
+        "seconds": 0.091,
+        "qemu_cpu_ms": 60,
+        "stdout_bytes": 61440,
+        "accel": "kvm"
+      },
+      {
+        "status": "exit",
+        "code": 0,
+        "seconds": 0.088,
+        "qemu_cpu_ms": 60,
+        "stdout_bytes": 61440,
+        "accel": "kvm"
+      },
+      {
+        "status": "exit",
+        "code": 0,
+        "seconds": 0.093,
+        "qemu_cpu_ms": 61,
+        "stdout_bytes": 61440,
+        "accel": "kvm"
+      }
+    ],
+    "output_exact_aot": [
+      {
+        "status": "exit",
+        "code": 0,
+        "seconds": 0.313,
+        "qemu_cpu_ms": 273,
+        "stdout_bytes": 61440,
+        "accel": "kvm"
+      },
+      {
+        "status": "exit",
+        "code": 0,
+        "seconds": 0.301,
+        "qemu_cpu_ms": 272,
+        "stdout_bytes": 61440,
+        "accel": "kvm"
+      },
+      {
+        "status": "exit",
+        "code": 0,
+        "seconds": 0.309,
+        "qemu_cpu_ms": 269,
+        "stdout_bytes": 61440,
+        "accel": "kvm"
+      },
+      {
+        "status": "exit",
+        "code": 0,
+        "seconds": 0.302,
+        "qemu_cpu_ms": 274,
+        "stdout_bytes": 61440,
+        "accel": "kvm"
+      },
+      {
+        "status": "exit",
+        "code": 0,
+        "seconds": 0.305,
+        "qemu_cpu_ms": 269,
+        "stdout_bytes": 61440,
+        "accel": "kvm"
+      },
+      {
+        "status": "exit",
+        "code": 0,
+        "seconds": 0.302,
+        "qemu_cpu_ms": 275,
+        "stdout_bytes": 61440,
+        "accel": "kvm"
+      },
+      {
+        "status": "exit",
+        "code": 0,
+        "seconds": 0.296,
+        "qemu_cpu_ms": 269,
+        "stdout_bytes": 61440,
+        "accel": "kvm"
+      },
+      {
+        "status": "exit",
+        "code": 0,
+        "seconds": 0.305,
+        "qemu_cpu_ms": 275,
+        "stdout_bytes": 61440,
+        "accel": "kvm"
+      },
+      {
+        "status": "exit",
+        "code": 0,
+        "seconds": 0.298,
+        "qemu_cpu_ms": 273,
+        "stdout_bytes": 61440,
+        "accel": "kvm"
+      },
+      {
+        "status": "exit",
+        "code": 0,
+        "seconds": 0.304,
+        "qemu_cpu_ms": 273,
+        "stdout_bytes": 61440,
+        "accel": "kvm"
+      },
+      {
+        "status": "exit",
+        "code": 0,
+        "seconds": 0.306,
+        "qemu_cpu_ms": 272,
+        "stdout_bytes": 61440,
+        "accel": "kvm"
+      },
+      {
+        "status": "exit",
+        "code": 0,
+        "seconds": 0.306,
+        "qemu_cpu_ms": 272,
+        "stdout_bytes": 61440,
+        "accel": "kvm"
+      },
+      {
+        "status": "exit",
+        "code": 0,
+        "seconds": 0.311,
+        "qemu_cpu_ms": 271,
+        "stdout_bytes": 61440,
+        "accel": "kvm"
+      },
+      {
+        "status": "exit",
+        "code": 0,
+        "seconds": 0.321,
+        "qemu_cpu_ms": 282,
+        "stdout_bytes": 61440,
+        "accel": "kvm"
+      },
+      {
+        "status": "exit",
+        "code": 0,
+        "seconds": 0.308,
+        "qemu_cpu_ms": 272,
+        "stdout_bytes": 61440,
+        "accel": "kvm"
+      },
+      {
+        "status": "exit",
+        "code": 0,
+        "seconds": 0.304,
+        "qemu_cpu_ms": 275,
+        "stdout_bytes": 61440,
+        "accel": "kvm"
+      },
+      {
+        "status": "exit",
+        "code": 0,
+        "seconds": 0.309,
+        "qemu_cpu_ms": 276,
+        "stdout_bytes": 61440,
+        "accel": "kvm"
+      },
+      {
+        "status": "exit",
+        "code": 0,
+        "seconds": 0.31,
+        "qemu_cpu_ms": 276,
+        "stdout_bytes": 61440,
+        "accel": "kvm"
+      },
+      {
+        "status": "exit",
+        "code": 0,
+        "seconds": 0.307,
+        "qemu_cpu_ms": 275,
+        "stdout_bytes": 61440,
+        "accel": "kvm"
+      },
+      {
+        "status": "exit",
+        "code": 0,
+        "seconds": 0.303,
+        "qemu_cpu_ms": 274,
+        "stdout_bytes": 61440,
+        "accel": "kvm"
+      }
+    ],
+    "fc_output_exact_aot": [
+      {
+        "status": "exit",
+        "code": 0,
+        "seconds": 0.087,
+        "qemu_cpu_ms": 61,
+        "stdout_bytes": 61440,
+        "accel": "kvm"
+      },
+      {
+        "status": "exit",
+        "code": 0,
+        "seconds": 0.088,
+        "qemu_cpu_ms": 60,
+        "stdout_bytes": 61440,
+        "accel": "kvm"
+      },
+      {
+        "status": "exit",
+        "code": 0,
+        "seconds": 0.091,
+        "qemu_cpu_ms": 62,
+        "stdout_bytes": 61440,
+        "accel": "kvm"
+      },
+      {
+        "status": "exit",
+        "code": 0,
+        "seconds": 0.089,
+        "qemu_cpu_ms": 61,
+        "stdout_bytes": 61440,
+        "accel": "kvm"
+      },
+      {
+        "status": "exit",
+        "code": 0,
+        "seconds": 0.09,
+        "qemu_cpu_ms": 61,
+        "stdout_bytes": 61440,
+        "accel": "kvm"
+      },
+      {
+        "status": "exit",
+        "code": 0,
+        "seconds": 0.088,
+        "qemu_cpu_ms": 60,
+        "stdout_bytes": 61440,
+        "accel": "kvm"
+      },
+      {
+        "status": "exit",
+        "code": 0,
+        "seconds": 0.091,
+        "qemu_cpu_ms": 62,
+        "stdout_bytes": 61440,
+        "accel": "kvm"
+      },
+      {
+        "status": "exit",
+        "code": 0,
+        "seconds": 0.078,
+        "qemu_cpu_ms": 58,
+        "stdout_bytes": 61440,
+        "accel": "kvm"
+      },
+      {
+        "status": "exit",
+        "code": 0,
+        "seconds": 0.09,
+        "qemu_cpu_ms": 60,
+        "stdout_bytes": 61440,
+        "accel": "kvm"
+      },
+      {
+        "status": "exit",
+        "code": 0,
+        "seconds": 0.094,
+        "qemu_cpu_ms": 62,
+        "stdout_bytes": 61440,
+        "accel": "kvm"
+      },
+      {
+        "status": "exit",
+        "code": 0,
+        "seconds": 0.093,
+        "qemu_cpu_ms": 64,
+        "stdout_bytes": 61440,
+        "accel": "kvm"
+      },
+      {
+        "status": "exit",
+        "code": 0,
+        "seconds": 0.089,
+        "qemu_cpu_ms": 60,
+        "stdout_bytes": 61440,
+        "accel": "kvm"
+      },
+      {
+        "status": "exit",
+        "code": 0,
+        "seconds": 0.087,
+        "qemu_cpu_ms": 63,
+        "stdout_bytes": 61440,
+        "accel": "kvm"
+      },
+      {
+        "status": "exit",
+        "code": 0,
+        "seconds": 0.09,
+        "qemu_cpu_ms": 62,
+        "stdout_bytes": 61440,
+        "accel": "kvm"
+      },
+      {
+        "status": "exit",
+        "code": 0,
+        "seconds": 0.086,
+        "qemu_cpu_ms": 59,
+        "stdout_bytes": 61440,
+        "accel": "kvm"
+      },
+      {
+        "status": "exit",
+        "code": 0,
+        "seconds": 0.084,
+        "qemu_cpu_ms": 60,
+        "stdout_bytes": 61440,
+        "accel": "kvm"
+      },
+      {
+        "status": "exit",
+        "code": 0,
+        "seconds": 0.088,
+        "qemu_cpu_ms": 59,
+        "stdout_bytes": 61440,
+        "accel": "kvm"
+      },
+      {
+        "status": "exit",
+        "code": 0,
+        "seconds": 0.094,
+        "qemu_cpu_ms": 62,
+        "stdout_bytes": 61440,
+        "accel": "kvm"
+      },
+      {
+        "status": "exit",
+        "code": 0,
+        "seconds": 0.084,
+        "qemu_cpu_ms": 59,
+        "stdout_bytes": 61440,
+        "accel": "kvm"
+      },
+      {
+        "status": "exit",
+        "code": 0,
+        "seconds": 0.088,
+        "qemu_cpu_ms": 63,
+        "stdout_bytes": 61440,
+        "accel": "kvm"
+      }
+    ],
+    "memory_interp": [
+      {
+        "status": "exit",
+        "code": 64,
+        "seconds": 0.608,
+        "qemu_cpu_ms": 561,
+        "stdout_bytes": 0,
+        "accel": "kvm"
+      },
+      {
+        "status": "exit",
+        "code": 64,
+        "seconds": 0.619,
+        "qemu_cpu_ms": 566,
+        "stdout_bytes": 0,
+        "accel": "kvm"
+      },
+      {
+        "status": "exit",
+        "code": 64,
+        "seconds": 0.613,
+        "qemu_cpu_ms": 560,
+        "stdout_bytes": 0,
+        "accel": "kvm"
+      },
+      {
+        "status": "exit",
+        "code": 64,
+        "seconds": 0.612,
+        "qemu_cpu_ms": 561,
+        "stdout_bytes": 0,
+        "accel": "kvm"
+      },
+      {
+        "status": "exit",
+        "code": 64,
+        "seconds": 0.62,
+        "qemu_cpu_ms": 568,
+        "stdout_bytes": 0,
+        "accel": "kvm"
+      },
+      {
+        "status": "exit",
+        "code": 64,
+        "seconds": 0.604,
+        "qemu_cpu_ms": 560,
+        "stdout_bytes": 0,
+        "accel": "kvm"
+      },
+      {
+        "status": "exit",
+        "code": 64,
+        "seconds": 0.594,
+        "qemu_cpu_ms": 551,
+        "stdout_bytes": 0,
+        "accel": "kvm"
+      },
+      {
+        "status": "exit",
+        "code": 64,
+        "seconds": 0.608,
+        "qemu_cpu_ms": 558,
+        "stdout_bytes": 0,
+        "accel": "kvm"
+      },
+      {
+        "status": "exit",
+        "code": 64,
+        "seconds": 0.588,
+        "qemu_cpu_ms": 556,
+        "stdout_bytes": 0,
+        "accel": "kvm"
+      },
+      {
+        "status": "exit",
+        "code": 64,
+        "seconds": 0.61,
+        "qemu_cpu_ms": 562,
+        "stdout_bytes": 0,
+        "accel": "kvm"
+      },
+      {
+        "status": "exit",
+        "code": 64,
+        "seconds": 0.618,
+        "qemu_cpu_ms": 565,
+        "stdout_bytes": 0,
+        "accel": "kvm"
+      },
+      {
+        "status": "exit",
+        "code": 64,
+        "seconds": 0.603,
+        "qemu_cpu_ms": 560,
+        "stdout_bytes": 0,
+        "accel": "kvm"
+      },
+      {
+        "status": "exit",
+        "code": 64,
+        "seconds": 0.597,
+        "qemu_cpu_ms": 557,
+        "stdout_bytes": 0,
+        "accel": "kvm"
+      },
+      {
+        "status": "exit",
+        "code": 64,
+        "seconds": 0.603,
+        "qemu_cpu_ms": 562,
+        "stdout_bytes": 0,
+        "accel": "kvm"
+      },
+      {
+        "status": "exit",
+        "code": 64,
+        "seconds": 0.605,
+        "qemu_cpu_ms": 564,
+        "stdout_bytes": 0,
+        "accel": "kvm"
+      },
+      {
+        "status": "exit",
+        "code": 64,
+        "seconds": 0.609,
+        "qemu_cpu_ms": 562,
+        "stdout_bytes": 0,
+        "accel": "kvm"
+      },
+      {
+        "status": "exit",
+        "code": 64,
+        "seconds": 0.61,
+        "qemu_cpu_ms": 564,
+        "stdout_bytes": 0,
+        "accel": "kvm"
+      },
+      {
+        "status": "exit",
+        "code": 64,
+        "seconds": 0.607,
+        "qemu_cpu_ms": 558,
+        "stdout_bytes": 0,
+        "accel": "kvm"
+      },
+      {
+        "status": "exit",
+        "code": 64,
+        "seconds": 0.609,
+        "qemu_cpu_ms": 557,
+        "stdout_bytes": 0,
+        "accel": "kvm"
+      },
+      {
+        "status": "exit",
+        "code": 64,
+        "seconds": 0.589,
+        "qemu_cpu_ms": 553,
+        "stdout_bytes": 0,
+        "accel": "kvm"
+      }
+    ],
+    "fc_memory_interp": [
+      {
+        "status": "exit",
+        "code": 64,
+        "seconds": 0.394,
+        "qemu_cpu_ms": 365,
+        "stdout_bytes": 0,
+        "accel": "kvm"
+      },
+      {
+        "status": "exit",
+        "code": 64,
+        "seconds": 0.396,
+        "qemu_cpu_ms": 365,
+        "stdout_bytes": 0,
+        "accel": "kvm"
+      },
+      {
+        "status": "exit",
+        "code": 64,
+        "seconds": 0.395,
+        "qemu_cpu_ms": 364,
+        "stdout_bytes": 0,
+        "accel": "kvm"
+      },
+      {
+        "status": "exit",
+        "code": 64,
+        "seconds": 0.392,
+        "qemu_cpu_ms": 363,
+        "stdout_bytes": 0,
+        "accel": "kvm"
+      },
+      {
+        "status": "exit",
+        "code": 64,
+        "seconds": 0.394,
+        "qemu_cpu_ms": 363,
+        "stdout_bytes": 0,
+        "accel": "kvm"
+      },
+      {
+        "status": "exit",
+        "code": 64,
+        "seconds": 0.391,
+        "qemu_cpu_ms": 365,
+        "stdout_bytes": 0,
+        "accel": "kvm"
+      },
+      {
+        "status": "exit",
+        "code": 64,
+        "seconds": 0.394,
+        "qemu_cpu_ms": 365,
+        "stdout_bytes": 0,
+        "accel": "kvm"
+      },
+      {
+        "status": "exit",
+        "code": 64,
+        "seconds": 0.388,
+        "qemu_cpu_ms": 364,
+        "stdout_bytes": 0,
+        "accel": "kvm"
+      },
+      {
+        "status": "exit",
+        "code": 64,
+        "seconds": 0.393,
+        "qemu_cpu_ms": 363,
+        "stdout_bytes": 0,
+        "accel": "kvm"
+      },
+      {
+        "status": "exit",
+        "code": 64,
+        "seconds": 0.392,
+        "qemu_cpu_ms": 365,
+        "stdout_bytes": 0,
+        "accel": "kvm"
+      },
+      {
+        "status": "exit",
+        "code": 64,
+        "seconds": 0.397,
+        "qemu_cpu_ms": 364,
+        "stdout_bytes": 0,
+        "accel": "kvm"
+      },
+      {
+        "status": "exit",
+        "code": 64,
+        "seconds": 0.398,
+        "qemu_cpu_ms": 367,
+        "stdout_bytes": 0,
+        "accel": "kvm"
+      },
+      {
+        "status": "exit",
+        "code": 64,
+        "seconds": 0.392,
+        "qemu_cpu_ms": 363,
+        "stdout_bytes": 0,
+        "accel": "kvm"
+      },
+      {
+        "status": "exit",
+        "code": 64,
+        "seconds": 0.397,
+        "qemu_cpu_ms": 365,
+        "stdout_bytes": 0,
+        "accel": "kvm"
+      },
+      {
+        "status": "exit",
+        "code": 64,
+        "seconds": 0.399,
+        "qemu_cpu_ms": 367,
+        "stdout_bytes": 0,
+        "accel": "kvm"
+      },
+      {
+        "status": "exit",
+        "code": 64,
+        "seconds": 0.388,
+        "qemu_cpu_ms": 364,
+        "stdout_bytes": 0,
+        "accel": "kvm"
+      },
+      {
+        "status": "exit",
+        "code": 64,
+        "seconds": 0.4,
+        "qemu_cpu_ms": 367,
+        "stdout_bytes": 0,
+        "accel": "kvm"
+      },
+      {
+        "status": "exit",
+        "code": 64,
+        "seconds": 0.398,
+        "qemu_cpu_ms": 366,
+        "stdout_bytes": 0,
+        "accel": "kvm"
+      },
+      {
+        "status": "exit",
+        "code": 64,
+        "seconds": 0.393,
+        "qemu_cpu_ms": 364,
+        "stdout_bytes": 0,
+        "accel": "kvm"
+      },
+      {
+        "status": "exit",
+        "code": 64,
+        "seconds": 0.392,
+        "qemu_cpu_ms": 363,
+        "stdout_bytes": 0,
+        "accel": "kvm"
+      }
+    ],
+    "memory_aot": [
+      {
+        "status": "exit",
+        "code": 64,
+        "seconds": 0.597,
+        "qemu_cpu_ms": 561,
+        "stdout_bytes": 0,
+        "accel": "kvm"
+      },
+      {
+        "status": "exit",
+        "code": 64,
+        "seconds": 0.605,
+        "qemu_cpu_ms": 561,
+        "stdout_bytes": 0,
+        "accel": "kvm"
+      },
+      {
+        "status": "exit",
+        "code": 64,
+        "seconds": 0.597,
+        "qemu_cpu_ms": 558,
+        "stdout_bytes": 0,
+        "accel": "kvm"
+      },
+      {
+        "status": "exit",
+        "code": 64,
+        "seconds": 0.609,
+        "qemu_cpu_ms": 563,
+        "stdout_bytes": 0,
+        "accel": "kvm"
+      },
+      {
+        "status": "exit",
+        "code": 64,
+        "seconds": 0.611,
+        "qemu_cpu_ms": 565,
+        "stdout_bytes": 0,
+        "accel": "kvm"
+      },
+      {
+        "status": "exit",
+        "code": 64,
+        "seconds": 0.62,
+        "qemu_cpu_ms": 567,
+        "stdout_bytes": 0,
+        "accel": "kvm"
+      },
+      {
+        "status": "exit",
+        "code": 64,
+        "seconds": 0.603,
+        "qemu_cpu_ms": 561,
+        "stdout_bytes": 0,
+        "accel": "kvm"
+      },
+      {
+        "status": "exit",
+        "code": 64,
+        "seconds": 0.602,
+        "qemu_cpu_ms": 560,
+        "stdout_bytes": 0,
+        "accel": "kvm"
+      },
+      {
+        "status": "exit",
+        "code": 64,
+        "seconds": 0.594,
+        "qemu_cpu_ms": 558,
+        "stdout_bytes": 0,
+        "accel": "kvm"
+      },
+      {
+        "status": "exit",
+        "code": 64,
+        "seconds": 0.596,
+        "qemu_cpu_ms": 557,
+        "stdout_bytes": 0,
+        "accel": "kvm"
+      },
+      {
+        "status": "exit",
+        "code": 64,
+        "seconds": 0.599,
+        "qemu_cpu_ms": 556,
+        "stdout_bytes": 0,
+        "accel": "kvm"
+      },
+      {
+        "status": "exit",
+        "code": 64,
+        "seconds": 0.605,
+        "qemu_cpu_ms": 559,
+        "stdout_bytes": 0,
+        "accel": "kvm"
+      },
+      {
+        "status": "exit",
+        "code": 64,
+        "seconds": 0.609,
+        "qemu_cpu_ms": 562,
+        "stdout_bytes": 0,
+        "accel": "kvm"
+      },
+      {
+        "status": "exit",
+        "code": 64,
+        "seconds": 0.601,
+        "qemu_cpu_ms": 562,
+        "stdout_bytes": 0,
+        "accel": "kvm"
+      },
+      {
+        "status": "exit",
+        "code": 64,
+        "seconds": 0.619,
+        "qemu_cpu_ms": 565,
+        "stdout_bytes": 0,
+        "accel": "kvm"
+      },
+      {
+        "status": "exit",
+        "code": 64,
+        "seconds": 0.603,
+        "qemu_cpu_ms": 561,
+        "stdout_bytes": 0,
+        "accel": "kvm"
+      },
+      {
+        "status": "exit",
+        "code": 64,
+        "seconds": 0.607,
+        "qemu_cpu_ms": 559,
+        "stdout_bytes": 0,
+        "accel": "kvm"
+      },
+      {
+        "status": "exit",
+        "code": 64,
+        "seconds": 0.613,
+        "qemu_cpu_ms": 566,
+        "stdout_bytes": 0,
+        "accel": "kvm"
+      },
+      {
+        "status": "exit",
+        "code": 64,
+        "seconds": 0.592,
+        "qemu_cpu_ms": 557,
+        "stdout_bytes": 0,
+        "accel": "kvm"
+      },
+      {
+        "status": "exit",
+        "code": 64,
+        "seconds": 0.599,
+        "qemu_cpu_ms": 560,
+        "stdout_bytes": 0,
+        "accel": "kvm"
+      }
+    ],
+    "fc_memory_aot": [
+      {
+        "status": "exit",
+        "code": 64,
+        "seconds": 0.396,
+        "qemu_cpu_ms": 366,
+        "stdout_bytes": 0,
+        "accel": "kvm"
+      },
+      {
+        "status": "exit",
+        "code": 64,
+        "seconds": 0.398,
+        "qemu_cpu_ms": 366,
+        "stdout_bytes": 0,
+        "accel": "kvm"
+      },
+      {
+        "status": "exit",
+        "code": 64,
+        "seconds": 0.392,
+        "qemu_cpu_ms": 362,
+        "stdout_bytes": 0,
+        "accel": "kvm"
+      },
+      {
+        "status": "exit",
+        "code": 64,
+        "seconds": 0.403,
+        "qemu_cpu_ms": 368,
+        "stdout_bytes": 0,
+        "accel": "kvm"
+      },
+      {
+        "status": "exit",
+        "code": 64,
+        "seconds": 0.406,
+        "qemu_cpu_ms": 369,
+        "stdout_bytes": 0,
+        "accel": "kvm"
+      },
+      {
+        "status": "exit",
+        "code": 64,
+        "seconds": 0.404,
+        "qemu_cpu_ms": 365,
+        "stdout_bytes": 0,
+        "accel": "kvm"
+      },
+      {
+        "status": "exit",
+        "code": 64,
+        "seconds": 0.399,
+        "qemu_cpu_ms": 364,
+        "stdout_bytes": 0,
+        "accel": "kvm"
+      },
+      {
+        "status": "exit",
+        "code": 64,
+        "seconds": 0.395,
+        "qemu_cpu_ms": 367,
+        "stdout_bytes": 0,
+        "accel": "kvm"
+      },
+      {
+        "status": "exit",
+        "code": 64,
+        "seconds": 0.396,
+        "qemu_cpu_ms": 364,
+        "stdout_bytes": 0,
+        "accel": "kvm"
+      },
+      {
+        "status": "exit",
+        "code": 64,
+        "seconds": 0.397,
+        "qemu_cpu_ms": 365,
+        "stdout_bytes": 0,
+        "accel": "kvm"
+      },
+      {
+        "status": "exit",
+        "code": 64,
+        "seconds": 0.39,
+        "qemu_cpu_ms": 363,
+        "stdout_bytes": 0,
+        "accel": "kvm"
+      },
+      {
+        "status": "exit",
+        "code": 64,
+        "seconds": 0.392,
+        "qemu_cpu_ms": 365,
+        "stdout_bytes": 0,
+        "accel": "kvm"
+      },
+      {
+        "status": "exit",
+        "code": 64,
+        "seconds": 0.394,
+        "qemu_cpu_ms": 363,
+        "stdout_bytes": 0,
+        "accel": "kvm"
+      },
+      {
+        "status": "exit",
+        "code": 64,
+        "seconds": 0.391,
+        "qemu_cpu_ms": 363,
+        "stdout_bytes": 0,
+        "accel": "kvm"
+      },
+      {
+        "status": "exit",
+        "code": 64,
+        "seconds": 0.397,
+        "qemu_cpu_ms": 367,
+        "stdout_bytes": 0,
+        "accel": "kvm"
+      },
+      {
+        "status": "exit",
+        "code": 64,
+        "seconds": 0.392,
+        "qemu_cpu_ms": 362,
+        "stdout_bytes": 0,
+        "accel": "kvm"
+      },
+      {
+        "status": "exit",
+        "code": 64,
+        "seconds": 0.399,
+        "qemu_cpu_ms": 365,
+        "stdout_bytes": 0,
+        "accel": "kvm"
+      },
+      {
+        "status": "exit",
+        "code": 64,
+        "seconds": 0.394,
+        "qemu_cpu_ms": 362,
+        "stdout_bytes": 0,
+        "accel": "kvm"
+      },
+      {
+        "status": "exit",
+        "code": 64,
+        "seconds": 0.393,
+        "qemu_cpu_ms": 365,
+        "stdout_bytes": 0,
+        "accel": "kvm"
+      },
+      {
+        "status": "exit",
+        "code": 64,
+        "seconds": 0.405,
+        "qemu_cpu_ms": 371,
+        "stdout_bytes": 0,
+        "accel": "kvm"
+      }
+    ]
+  },
+  "disk_io": {
+    "mmcblk0": {
+      "reads": 0,
+      "read_kib": 0,
+      "writes": 1646,
+      "written_kib": 23260
+    }
+  },
+  "filesystems": {
+    "tmp": {
+      "type": "ext4",
+      "source": "/dev/mmcblk0p2"
+    },
+    "work": {
+      "type": "ext4",
+      "source": "/dev/mmcblk0p2"
+    }
+  }
+}
