@@ -712,7 +712,7 @@ second time with Firecracker as the monitor. The Pi's job grows from about 47 to
 minutes a push. The workflow change is a commit in your checkout that Claude can't push:
 your `git push` carries it, so don't pull first.
 
-- [ ] On your Mac, in the repo:
+- [x] On your Mac, in the repo:
   ```bash
   git switch test/240-fc-suites
   make lock
@@ -721,6 +721,18 @@ your `git push` carries it, so don't pull first.
   git push
   gh pr merge 265 --squash --auto
   ```
+
+## 6x. One manual run on the Pi (#240, #230)
+
+The host-call corpus under Firecracker and the benches run only on manual and weekly runs.
+One manual run closes #240 and gives #230 its measurement. It takes a couple of
+hours on the Pi; nothing to do meanwhile.
+
+- [ ] On your Mac, in the repo:
+  ```bash
+  gh workflow run unikernel.yml --ref main
+  ```
+  Then tell Claude "the run is started".
 
 ## 7. Your recurring role
 
