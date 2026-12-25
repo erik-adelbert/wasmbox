@@ -693,7 +693,7 @@ What you chose in ADR 0014: the core limit becomes 1 byte (so a host that pipes 
 handler gets no guest memory either, under QEMU too), and Firecracker can't grow a file
 past the output disk's size. The checks are in a protected test.
 
-- [ ] On your Mac, in the repo:
+- [x] On your Mac, in the repo:
   ```bash
   git fetch origin
   git switch sec/239-core-fsize

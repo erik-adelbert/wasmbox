@@ -58,8 +58,9 @@ Usage: wasmbox run [options] MODULE.wasm [ARG...]
   --console FILE       save the guest's console log
   --accel kvm|tcg      default: kvm if /dev/kvm is usable, else tcg ($WASMBOX_ACCEL overrides)
   --monitor M          qemu (default), firecracker, or auto ($WASMBOX_MONITOR; ADR 0013).
-                       Firecracker: arm64 Linux with KVM, built by unikernel/build.sh fc,
-                       interpreted cold runs only for now. The result's "monitor" says
+                       Firecracker: arm64 Linux with KVM, built by unikernel/build.sh fc
+                       (fcfuel for --fuel, fcaot for compiled runs), cold runs only for
+                       now. The result's "monitor" says
                        which ran, and "monitor_fallback" why auto took QEMU.
   --kernel FILE        default: $WASMBOX_WORK/out/product/wasmbox_qemu-arm64
   --rootfs FILE        default: a generated initrd holding only /dev and /tmp
@@ -444,33 +445,39 @@ def fc_filter():
     return os.path.join(work_dir(), "out", "firecracker", "seccomp.bpf")
 
 
-def fc_kernel():
-    return os.path.join(work_dir(), "out", "fc", "wasmbox_fc-arm64")
+def fc_variant(opts):
+    """The build variant a Firecracker run boots: the product's, the fuel kernel's or the
+    aot kernel's code, built for Firecracker (unikernel/build.sh)."""
+    return "fcfuel" if opts.fuel is not None else "fcaot" if opts.aot else "fc"
+
+
+def fc_kernel(opts=None):
+    """The kernel a Firecracker run boots; with no run named, the product's."""
+    return os.path.join(work_dir(), "out", fc_variant(opts) if opts else "fc",
+                        "wasmbox_fc-arm64")
 
 
 def fc_missing(opts):
     """Why this run can't go under Firecracker: a sentence, or None if it can. The host first,
-    then what Firecracker runs don't do yet (#240, #241)."""
+    then what Firecracker runs don't do yet (#241)."""
     if not sys.platform.startswith("linux") or os.uname().machine != "aarch64":
         return "Firecracker needs an arm64 Linux host"
     if opts.accel == "tcg":
         return "Firecracker has no emulation (--accel tcg)"
     if not kvm_usable():
         return "Firecracker needs KVM (/dev/kvm isn't usable)"
-    for f, what in ((fc_binary(), "the Firecracker binary"), (fc_kernel(), "the fc kernel"),
-                    (fc_filter(), "Firecracker's filter")):
-        # As the build wrote it: a link would name a file outside WasmBox's state (G3).
-        if os.path.islink(f) or not os.path.isfile(f):
-            return "%s isn't built (unikernel/build.sh fc): %s" % (what, f)
     if getattr(opts, "qemu_filter", None) == "on":
         return "--qemu-filter on is QEMU's: Firecracker runs under its own filters"
-    if getattr(opts, "blessed", None):
-        return "a blessed runtime runs compiled (AOT), not under Firecracker yet: --interp " \
-            "interprets it"
-    for on, what in ((opts.kernel, "--kernel"), (opts.pool, "--pool"),
-                     (opts.fuel is not None, "--fuel"), (opts.aot, "compiled (AOT) runs")):
+    for on, what in ((opts.kernel, "--kernel"), (opts.pool, "--pool")):
         if on:
             return "%s: not under Firecracker yet" % what
+    v = fc_variant(opts)
+    for f, what, built in ((fc_binary(), "the Firecracker binary", "fc"),
+                           (fc_kernel(opts), "the %s kernel" % v, v),
+                           (fc_filter(), "Firecracker's filter", "fc")):
+        # As the build wrote it: a link would name a file outside WasmBox's state (G3).
+        if os.path.islink(f) or not os.path.isfile(f):
+            return "%s isn't built (unikernel/build.sh %s): %s" % (what, built, f)
     return None
 
 
@@ -487,14 +494,15 @@ def pick_monitor(opts):
     return "qemu", why
 
 
-def fc_command(kernel, rootfs, tmp, tag, ram_mib, memory, max_output=0, tree_cap=0):
+def fc_command(kernel, rootfs, tmp, tag, ram_mib, memory, max_output=0, tree_cap=0,
+               fuel=None):
     """Firecracker's command, and its configuration written in the run's directory. One
     process per run and no API socket (ADR 0013, decision 4); always under a seccomp filter
     of its own making (no --no-seccomp, ever): WasmBox's, shorter than its default."""
     cfg = os.path.join(tmp, "fc.json")
     conf = {
         "boot-source": {"kernel_image_path": kernel, "initrd_path": rootfs,
-                        "boot_args": guest_args(tag, memory, max_output, None, tree_cap,
+                        "boot_args": guest_args(tag, memory, max_output, fuel, tree_cap,
                                                 FC_KERNEL_ARGS)},
         "drives": [{"drive_id": "in", "path_on_host": os.path.join(tmp, "in.img"),
                     "is_root_device": False, "is_read_only": True},
@@ -1009,7 +1017,7 @@ def run(opts, module, argv):
                       kernel=os.path.basename(os.path.dirname(opts.kernel)))
         if fc:
             cmd, container = fc_command(opts.kernel, rootfs, tmp, tag, ram, opts.memory,
-                                        opts.max_output, opts.tree_cap), None
+                                        opts.max_output, opts.tree_cap, opts.fuel), None
             qfilter = False
             result["monitor_filter"] = "wasmbox"  # fc_filter(), not Firecracker's default
         else:
@@ -1186,7 +1194,8 @@ TEST_LAUNCHER = "unikernel/tests/wasmbox-test"
 # build variant (the build's out/<variant>/): those that refuse the mark themselves, to test
 # that they do, and the test-only ones. Not `aot`, the product's AOT kernel, nor a kernel
 # anywhere else. The aot kernel takes nothing but marked disks (#146), so no crafted disk runs
-# native code on it.
+# native code on it. Firecracker's kernels (wasmbox_fc-arm64) are no variant here, fcaot
+# included: kernel_variant knows only the QEMU file name, and must keep to it.
 MARK_KERNELS = ("product", "fuel", "quiet", "tight", "wxprobe", "aottest", "aotdeny", "aotsep")
 
 
@@ -1327,7 +1336,7 @@ def main(start=None, test=False):
     except RuntimeError as e:
         r.error(str(e))
     if opts.monitor_used == "firecracker":
-        opts.kernel = fc_kernel()
+        opts.kernel = fc_kernel(opts)
     opts.default_kernel = os.path.abspath(os.path.join(
         out, "aot" if opts.aot else "product", "wasmbox_qemu-arm64"))
     opts.kernel = os.path.abspath(opts.kernel or os.path.join(

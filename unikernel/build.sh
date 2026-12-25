@@ -2,7 +2,7 @@
 # Builds the WasmBox unikernel (Unikraft + musl + WAMR fast interpreter) for QEMU arm64 virt,
 # Cortex-A72, plus the hello module. This is `make m1-build`.
 #
-# Usage: unikernel/build.sh [product|tight|wxprobe|fuel|quiet|aot|aottest|aotdeny|sealprobe|aotsep|fc|flashprobe]...
+# Usage: unikernel/build.sh [product|tight|wxprobe|fuel|quiet|aot|aottest|aotdeny|sealprobe|aotsep|fc|fcfuel|fcaot|flashprobe]...
 #   (default: product)
 #   product  the image (ADRs 0002, 0003)
 #   tight    test-only variant: WAMR's native stack bound is set 2 KiB below the caller
@@ -23,6 +23,8 @@
 #   fc       product's code for Firecracker instead of QEMU (ADR 0013: the Linux boot
 #            protocol, an ns16550 console, patches/fc/); out/fc/wasmbox_fc-arm64, and the
 #            pinned Firecracker binary in out/firecracker/. Opt-in until its suites pass.
+#   fcfuel   fuel, built for Firecracker as fc is: out/fcfuel/wasmbox_fc-arm64 (#240)
+#   fcaot    aot, built for Firecracker as fc is: out/fcaot/wasmbox_fc-arm64 (#240)
 # Work dir: $WASMBOX_WORK (default ~/.cache/wasmbox/unikernel, outside the repo so make check
 #   doesn't lint the fetched sources): sources, builds, and out/ with
 #   out/<variant>/wasmbox_qemu-arm64, out/hello.wasm and out/hello.cpio.
@@ -38,7 +40,7 @@ if [[ "${1:-}" != --inside ]]; then
   case "$(uname -m)" in arm64 | aarch64) ;; *) echo "arm64 hosts only" >&2; exit 1 ;; esac
   variants="${*:-product}"
   for v in $variants; do
-    case "$v" in product | tight | wxprobe | fuel | quiet | aot | aottest | aotdeny | sealprobe | aotsep | fc | flashprobe) ;; *) echo "unknown variant: $v" >&2; exit 2 ;; esac
+    case "$v" in product | tight | wxprobe | fuel | quiet | aot | aottest | aotdeny | sealprobe | aotsep | fc | fcfuel | fcaot | flashprobe) ;; *) echo "unknown variant: $v" >&2; exit 2 ;; esac
   done
   work="${WASMBOX_WORK:-${XDG_CACHE_HOME:-$HOME/.cache}/wasmbox/unikernel}"
   mkdir -p "$work/dl"
@@ -145,14 +147,16 @@ fc_patches() { # fc_patches apply|revert: patches/fc/ on the Unikraft checkout
 }
 
 build() { # build <variant>
-  local v="$1" app="$W/app-$1" out="$W/build/$1" k lse
+  local v="$1" app="$W/app-$1" out="$W/build/$1" k lse base="$1" fc=0
   local -a extra=()
+  # fc, fcfuel, fcaot: product, fuel and aot, built for Firecracker (ADR 0013).
+  case "$v" in fc | fcfuel | fcaot) fc=1 base="${v#fc}" base="${base:-product}" ;; esac
   [[ "$v" != tight ]] || extra=(WASMBOX_TEST_CFLAGS=-DWASMBOX_TEST_TIGHT_STACK_BOUND)
   # fuel: product with WAMR's instruction metering, for --fuel (ADR 0005: it costs every run
   # about 8% on the Pi, so the product kernel goes without).
-  [[ "$v" != fuel ]] ||
+  [[ "$base" != fuel ]] ||
     extra=("WASMBOX_TEST_CFLAGS=-UWASM_ENABLE_INSTRUCTION_METERING -DWASM_ENABLE_INSTRUCTION_METERING=1")
-  [[ "$v" != aot && "$v" != aottest && "$v" != sealprobe ]] || extra=(WASMBOX_AOT=1)
+  [[ "$base" != aot && "$v" != aottest && "$v" != sealprobe ]] || extra=(WASMBOX_AOT=1)
   [[ "$v" != aotdeny ]] || extra=(WASMBOX_AOT=1 WASMBOX_TEST_CFLAGS=-DWASMBOX_TEST_DENY_EXEC)
   [[ "$v" != aotsep ]] || extra=(WASMBOX_AOT=1 WASMBOX_TEST_CFLAGS=-DWASMBOX_TEST_NO_MERGE)
   rm -rf "$app" "$out"
@@ -163,10 +167,10 @@ build() { # build <variant>
   [[ "$v" != flashprobe ]] || cp /sq/flashprobe.c "$app/main.c" # the flash write probe, likewise
   cp /u/defconfig "$app/.config"
   # The Pi 4 has a GICv2, which Firecracker passes on; Unikraft would pick the v3 driver alone.
-  if [[ "$v" == fc ]]; then
+  if (( fc )); then
     printf '%s\n' CONFIG_KVM_VMM_FIRECRACKER=y CONFIG_LIBUKINTCTLR_GICV2=y \
       CONFIG_LIBUKINTCTLR_GICV3=y >> "$app/.config"
-    # Two changes to Unikraft for this variant alone (ADR 0013, decision 3), applied to
+    # Two changes to Unikraft for these variants alone (ADR 0013, decision 3), applied to
     # the shared checkout here and taken back after the build, so the QEMU kernels of the
     # same run are built from the checkout they were measured with:
     # - the link address: Unikraft links for a loader at 2 GiB; Firecracker v1.19 keeps the
@@ -197,7 +201,7 @@ build() { # build <variant>
     grep -E ' error:|\*\*\*|undefined reference' "$out.log" | head -20 || true
     exit 1
   }
-  [[ "$v" != fc ]] || fc_patches revert
+  (( !fc )) || fc_patches revert
   if [[ "$v" == fc ]]; then
     # Firecracker's filter for WasmBox's runs (ADR 0013 decision 5): derived from the
     # release's own, compiled by the release's compiler, recorded with the binary.
@@ -218,16 +222,16 @@ build() { # build <variant>
       seccomp-api.bpf seccomp-vcpu.bpf seccomp-vmm.bpf > SHA256SUMS)
   fi
   k="$out/wasmbox_qemu-arm64"
-  [[ "$v" != fc ]] || k="$out/wasmbox_fc-arm64"
+  (( !fc )) || k="$out/wasmbox_fc-arm64"
   [[ -f "$k" && -f "$k.dbg" ]] || { echo "$v: no kernel image in $out" >&2; exit 1; }
-  if [[ "$v" == fc ]]; then
+  if (( fc )); then
     # Loaded where it is linked? The Linux header's text_offset (8 bytes at 8) and the
     # 64-byte header come before the first segment; Firecracker loads at 2 GiB + 2 MiB.
     local first off
     first=$(readelf -lW "$k.dbg" | awk '$1 == "LOAD" { print $3; exit }')
     off=$(od -An -tu8 -j8 -N8 "$k" | tr -d ' ')
     (( first - off - 64 == 0x80200000 )) ||
-      { echo "fc: linked at $first with text_offset $off: not where Firecracker loads it" >&2; exit 1; }
+      { echo "$v: linked at $first with text_offset $off: not where Firecracker loads it" >&2; exit 1; }
   fi
   # The Pi 4's Cortex-A72 is ARMv8.0: an LSE atomic would hang it silently.
   objdump -d "$k.dbg" > "$out.dis"
