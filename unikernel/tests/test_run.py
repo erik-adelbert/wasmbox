@@ -72,7 +72,7 @@ check("argv and env round trip", p.stdout == "argc=4\nargv[0]=io_args.wasm\nargv
 # Which monitor (ADR 0013): the suite runs as WASMBOX_MONITOR says, like wasmbox itself. Under
 # auto or firecracker, on a host where Firecracker can run, a plain run must be its: else
 # the whole suite would pass on QEMU while claiming the other.
-MONITOR = os.environ.get("WASMBOX_MONITOR") or "qemu"
+MONITOR = os.environ.get("WASMBOX_MONITOR") or "auto"  # wasmbox's default (ADR 0013)
 print("monitor asked: %s; this run's: %s%s" % (
     MONITOR, r.get("monitor"), " (%s)" % r["monitor_fallback"] if r.get("monitor_fallback") else ""))
 check("the result names its monitor", r.get("monitor") in ("qemu", "firecracker"), r)

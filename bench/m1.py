@@ -276,6 +276,10 @@ def read(path):
 CLI_FILTER = set()  # the qemu_filter of every `wasmbox run` result a bench read
 MONITORS = set()    # and its monitor (ADR 0013)
 
+# A bench measures QEMU unless one of its arms names Firecracker (--monitor, which wins over
+# this): wasmbox's own default is auto since ADR 0015, and would move every number silently.
+os.environ.setdefault("WASMBOX_MONITOR", "qemu")
+
 
 def note_filter(res):
     """Record whether this run's QEMU was under its system-call allowlist (ADR 0010): the

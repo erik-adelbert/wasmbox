@@ -107,7 +107,7 @@ def wasmbox(cache, *args, env=None):
                            capture_output=True, env=e, timeout=1200)
         try:
             with open(j.name) as f:
-                result = wbmon.note(json.load(f))
+                result = wbmon.note(json.load(f), pinned="--monitor" in args)
         except (OSError, ValueError):
             result = None
     if pooled and result and result.get("kernel"):  # it booted
@@ -133,6 +133,7 @@ def main():
         if "--pool" in sys.argv[1:]:
             cgroup = os.environ.get("WASMBOX_POOL_CGROUP") or "none"
             POOL["sock"] = os.path.join(scratch, "pool", "pool.sock")
+            os.environ["WASMBOX_MONITOR"] = "qemu"  # the pool is QEMU's (ADR 0015)
             log = open(os.path.join(scratch, "pool.log"), "wb")
             POOL["proc"] = subprocess.Popen(
                 [sys.executable, WASMBOX, "pool", "--aot", "--dir", os.path.dirname(POOL["sock"]),
@@ -341,10 +342,26 @@ def run(scratch):
           entries(ev) == ["e" * 64], entries(ev))
 
     # The pool.
-    rc, r, out, err = wasmbox(cache, "--aot", "--pool", os.path.join(scratch, "no.sock"), HELLO)
+    # The pool is QEMU's (ADR 0015): its cases name QEMU, whatever the suite's monitor.
+    rc, r, out, err = wasmbox(cache, "--monitor", "qemu", "--aot", "--pool",
+                              os.path.join(scratch, "no.sock"), HELLO)
     check("--aot with a --pool that isn't there: cold, the reason given",
           rc == 0 and r and r["path"] == "cold" and "no pool" in (r.get("pool_fallback") or "")
           and r["mode"] == "aot", (rc, r and r.get("pool_fallback"), err[-300:]))
+    if wbmon.ASKED == "auto" and not POOL["sock"]:
+        # auto prefers a cold Firecracker run to the pool and says so; where Firecracker
+        # can't run it keeps the pool (here: none there, so the same fallback as above).
+        rc, r, out, err = wasmbox(cache, "--aot", "--pool", os.path.join(scratch, "no.sock"),
+                                  HELLO)
+        fc = bool(r) and r.get("monitor") == "firecracker"
+        check("auto with a --pool: cold under Firecracker, the pool unused and said so; or "
+              "QEMU, which looks for the pool",
+              rc == 0 and r and r["path"] == "cold" and r["mode"] == "aot" and (
+                  "ADR 0015" in (r.get("pool_skipped") or "") and "pool_fallback" not in r
+                  if fc else "no pool" in (r.get("pool_fallback") or "")
+                  and "pool_skipped" not in r),
+              (rc, r and {k: r.get(k) for k in ("monitor", "pool_skipped", "pool_fallback")},
+               err[-300:]))
     if POOL["sock"]:
         wait_paused()
         rc, r, out, err = wasmbox(cache, "--pool", POOL["sock"], HELLO)
