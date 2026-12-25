@@ -28,7 +28,6 @@ The caller copies the bytes returned; nothing is renamed into place. The log's t
 error, has its control characters replaced.
 """
 import errno
-import hashlib
 import os
 import resource
 import select
@@ -53,6 +52,13 @@ NOFILE = 64
 AOT_MAGIC = b"\0aot"
 AOT_VERSION = 5
 SECTION_TEXT = 2
+
+
+def sha256(data=b""):
+    """hashlib.sha256, loaded at the first hash: a run that hashes nothing (an interpreted
+    run of a wasm no blessed runtime's size matches) doesn't pay for OpenSSL at start (#230)."""
+    import hashlib
+    return hashlib.sha256(data)
 
 
 class CompileError(RuntimeError):
@@ -87,7 +93,7 @@ def verify_bundle(bundle):
         if need not in listed:
             raise CompileError("wamrc bundle: %s not in SHA256SUMS" % need)
     for name, digest in listed.items():
-        h = hashlib.sha256()
+        h = sha256()
         try:
             fd = os.open(os.path.join(bundle, name), os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC)
         except OSError as e:
@@ -97,7 +103,7 @@ def verify_bundle(bundle):
                 h.update(block)
         if h.hexdigest() != digest:
             raise CompileError("wamrc bundle: %s doesn't match SHA256SUMS" % name)
-    return hashlib.sha256(raw).hexdigest()
+    return sha256(raw).hexdigest()
 
 
 def is_lse(w):

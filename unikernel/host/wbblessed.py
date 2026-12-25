@@ -13,7 +13,6 @@ and any .aot the list doesn't name: a refusal leaves no file, never an older one
 Usage: python3 unikernel/host/wbblessed.py build [--only NAME] [--modules DIR]
   --modules DIR  where downloads are kept and reused (default <work>/out/blessed/src)
 """
-import hashlib
 import json
 import os
 import stat
@@ -80,7 +79,7 @@ def load(path=LIST):
 
 
 def sha256(data):
-    return hashlib.sha256(data).hexdigest()
+    return wbaot.sha256(data).hexdigest()
 
 
 def match(path, blessed=None):
