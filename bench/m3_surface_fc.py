@@ -11,9 +11,9 @@ guest code (what a jail must allow, and no more).
 
 Then the comparison ADR 0013 asks for: the calls and ioctl requests Firecracker made with
 the guest running that QEMU's allowlist (ADR 0010, wbjail.RUN_NR) does not hold, and the ones
-in that list Firecracker never made. Firecracker ran under WasmBox's filter for it (unikernel/fc-seccomp.py, since #260; its
-default before) and WasmBox's jail and pre-exec filter throughout; a call outside them would
-have ended the run.
+in that list Firecracker never made. Firecracker ran under WasmBox's filter for it
+(unikernel/fc-seccomp.py, since #260; its default before) and WasmBox's jail and pre-exec
+filter throughout; a call outside them would have ended the run.
 
 Then two things m3_surface.py asks QEMU's monitor for, which Firecracker (run here without
 its API) has no monitor to answer:
@@ -23,8 +23,8 @@ its API) has no monitor to answer:
   a wrapper this script writes: the product never passes it). Firecracker counts the exits
   its vCPU thread handles (MMIO reads and writes: the ones that reach its device emulation)
   and each device's activity; every counter that isn't zero is kept. Exits KVM handles in
-  the kernel (the GIC) aren't in it. A run Firecracker doesn't end itself (a limit) may
-  leave no metrics: recorded as missing.
+  the kernel (the GIC) aren't in it. Firecracker flushes when it ends by itself; a run the
+  launcher stops (a limit) has only earlier flushes or none (`ended_by_itself`, `missing`).
 - **Devices.** Not measured: read from Firecracker's source at the pinned version
   (`devices`, with the files), for the configuration WasmBox gives it. The metrics show
   which of them a run touched.
@@ -90,7 +90,7 @@ DEVICES = {
         "PL061 GPIO, with a gpio-keys node",
     ],
     "in_the_kernel": ["the GIC (KVM's, v2 on a Pi 4)", "the timer", "PSCI"],
-    "guest_memory_only": ["VMGenID", "VMClock"],
+    "guest_memory_and_an_interrupt": ["VMGenID", "VMClock"],
     "absent": ["PCI (pci=off is added to the command line)", "fw_cfg", "flash",
                "empty virtio-mmio transports", "network", "balloon", "vsock", "entropy"],
 }
@@ -133,9 +133,11 @@ def flatten(d, pre=""):
 
 
 def read_metrics(path):
-    """Firecracker's metrics file: one JSON object per flush, counters since the flush
-    before. Summed over the flushes; only what isn't zero is kept."""
-    total, flushes = {}, 0
+    """Firecracker's metrics file: one JSON object per flush. Its counters are since the
+    flush before, so `nonzero` is their sum over the flushes; a few values are absolute
+    (start-up times, the *_agg minima and maxima) and are to be read from
+    `last_flush_nonzero`. Only what isn't zero is kept."""
+    total, last, flushes = {}, {}, 0
     try:
         with open(path) as f:
             for line in f:
@@ -147,14 +149,15 @@ def read_metrics(path):
                 except ValueError:
                     continue
                 flushes += 1
-                for k, v in flatten(d):
-                    if k != "utc_timestamp_ms":
-                        total[k] = total.get(k, 0) + v
+                last = {k: v for k, v in flatten(d) if k != "utc_timestamp_ms"}
+                for k, v in last.items():
+                    total[k] = total.get(k, 0) + v
     except OSError as e:
         return {"missing": "no metrics file: %s" % e.strerror}
     if not flushes:
         return {"missing": "Firecracker wrote no metrics before it ended"}
-    return {"flushes": flushes, "nonzero": {k: v for k, v in sorted(total.items()) if v}}
+    return {"flushes": flushes, "nonzero": {k: v for k, v in sorted(total.items()) if v},
+            "last_flush_nonzero": {k: v for k, v in sorted(last.items()) if v}}
 
 
 def metrics(scratch, mods, env):
@@ -171,11 +174,17 @@ def metrics(scratch, mods, env):
             os.remove(dest)
         p = subprocess.run(cmd, capture_output=True, timeout=1200,
                            env=dict(env, WASMBOX_BENCH_METRICS=dest))
-        r = surface.check(name, "interp", j, p)
+        try:  # one workload's failure keeps the others' metrics
+            r = surface.check(name, "interp", j, p)
+            if r.get("monitor") != "firecracker" or not r.get("confined"):
+                m1.die("not a confined Firecracker run: %s" % r)
+        except SystemExit as e:  # m1.die
+            out[name] = {"error": m1.public(str(e))}
+            continue
         m = read_metrics(dest)
-        m["status"] = r.get("status")
-        if r.get("monitor") != "firecracker" or not r.get("confined"):
-            m1.die("%s: the metrics run wasn't a confined Firecracker run: %s" % (name, r))
+        # Firecracker flushes when it ends by itself; stopped by the launcher (a limit), it
+        # leaves only earlier flushes, if any.
+        m.update(status=r.get("status"), ended_by_itself=r.get("status") in ("exit", "trap"))
         out[name] = m
     return out
 
@@ -249,9 +258,10 @@ def main():
             if not isinstance(m, dict):
                 continue
             nz = m.get("nonzero", {})
-            print("bench: metrics %-13s %s" % (name, m.get("missing") or "MMIO exits %d read, "
-                  "%d written" % (nz.get("vcpu.exit_mmio_read", 0),
-                                  nz.get("vcpu.exit_mmio_write", 0))), file=sys.stderr)
+            print("bench: metrics %-13s %s" % (
+                name, m.get("missing") or m.get("error") or "MMIO exits %d read, %d written" % (
+                    nz.get("vcpu.exit_mmio_read", 0), nz.get("vcpu.exit_mmio_write", 0))),
+                file=sys.stderr)
     finally:
         shutil.rmtree(scratch, ignore_errors=True)
     if m1.MONITORS != {"firecracker"}:
