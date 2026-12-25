@@ -1,6 +1,6 @@
 # WasmBox: a unikernel and a WebAssembly runtime as a sandbox for untrusted code
 
-Technical report, draft of 2026-12-24. Status: **draft for Erika's review**; section 9 lists what is not finished.
+Technical report, draft of 2026-12-25. Status: **draft for Erika's review**; section 9 lists what is not finished.
 
 This is a study, not a definitive evaluation. It reports what was built, what was measured on
 one machine, what a first security evaluation found, and what it leaves open. Section 9 lists
@@ -16,8 +16,11 @@ The use case is running arbitrary third-party code, AI-agent code first. WasmBox
 serverless platform (`design/wasmbox.md`).
 
 **Short answer so far.** Smaller on disk than the VM and container baselines, by a count
-of files that is not like for like. To start, inside their range cold and ahead of them from
-a pool; in memory, level with the microVM and about three times the containers. Much slower
+of files that is not like for like. To start, inside their range cold under QEMU and ahead
+of them from a pool, or cold under Firecracker, which the product now prefers (7.2); in
+memory, level with the microVM and about three times the containers under QEMU; under
+Firecracker the monitor's own peak is a quarter of QEMU's (7.2), a figure not measured
+the way the baselines' were. Much slower
 at computing while it interprets; compiled ahead of time it reaches about the speed of a
 compiling runtime on the one loop compared, and that moves a compiler into the trusted base.
 On isolation: every check in the two corpora held, a few minutes of fuzzing found unchecked
@@ -29,7 +32,7 @@ expose, and the comparison of attack surface is not finished.
 A run is one module in one fresh virtual machine.
 
 ```
-module.wasm ─► wasmbox (CLI, Python) ─► QEMU/KVM ─► Unikraft kernel + WAMR ─► module
+module.wasm ─► wasmbox (CLI, Python) ─► monitor/KVM ─► Unikraft kernel + WAMR ─► module
                   │   input disk (read-only)  ─────────────►  parsed by the guest
                   └◄─ output disk (fixed size) ◄────────────  written by the guest
 ```
@@ -38,9 +41,14 @@ module.wasm ─► wasmbox (CLI, Python) ─► QEMU/KVM ─► Unikraft kernel 
   space at EL1. The product kernel has WAMR's fast interpreter only and its mapping layer never grants
   execute. Two more kernels exist: one with instruction metering (`--fuel`), one that
   loads ahead-of-time compiled modules (ADR 0002, 0005, 0009).
-- **Machine:** QEMU's `virt` board under KVM with `-nodefaults`, no network device, no
-  display, two virtio-blk disks and a serial port for logs. A cold run has no monitor; a
-  pooled slot has a control socket that only the pool reaches.
+- **Monitor:** Firecracker v1.19.0 where it can run (arm64 Linux with KVM), QEMU elsewhere
+  or when asked for (`--monitor qemu`); the result of a run names the one used and why
+  (ADR 0013, 0015). **Sections 2 to 7.1 describe and measure WasmBox under QEMU**, the only
+  monitor until 25 December: where they say QEMU they mean it. 7.2 reports Firecracker
+  and what differs under it.
+- **Machine under QEMU:** the `virt` board under KVM with `-nodefaults`, no network device, no
+  display, two virtio-blk disks and a serial port for logs. A cold run has no control
+  socket; a pooled slot has one that only the pool reaches.
 - **I/O:** the host writes the module, its arguments, environment, stdin and any granted
   directories to a read-only input disk. The guest writes framed stdout and stderr records
   and one final status record to an output disk whose size sets the output cap. The host
@@ -57,7 +65,10 @@ module.wasm ─► wasmbox (CLI, Python) ─► QEMU/KVM ─► Unikraft kernel 
   a grant over its size is refused or not copied back (ADR 0005, 0007).
 - **Pool:** to hide QEMU's start-up, a pool keeps QEMUs that are built but paused before any
   guest code. A run writes its input into a slot's disk and resumes it; each slot is used
-  once. No snapshots, so no state is shared between runs (ADR 0006).
+  once. No snapshots, so no state is shared between runs (ADR 0006). Firecracker has no
+  pool: its cold run is faster than a pooled QEMU's on the one module compared (7.2,
+  ADR 0015), so by default a run that names a pool goes cold under Firecracker and says
+  so; the pool is used with `--monitor qemu` and on hosts without Firecracker.
 - **Ahead-of-time compilation:** two "blessed" language runtimes (CPython 3.15, QuickJS) run
   from `.aot` files built in CI and pinned by hash; the host checks the hash before every
   boot. Any other module is interpreted unless the user asks for `--aot`, in which case the
@@ -93,7 +104,7 @@ Five layers stand between a module and the host:
 | L1, WAMR's interpreter | WebAssembly's semantics: bounds, types, the call stack |
 | L2, the guest | the import allowlist, grants, output framing, memory and fuel limits, W^X |
 | L3, the VM | a small device set and no network |
-| L4, QEMU on the host | seccomp (an allowlist once the guest runs, under KVM), Landlock, per-slot cgroups |
+| L4, the monitor on the host | under QEMU: seccomp (an allowlist once the guest runs, under KVM), Landlock, per-slot cgroups; under Firecracker: seccomp allowlists, Landlock, no cgroup (7.2) |
 | L5, the host's limits and parsers | time and CPU limits, the output parser, the copy-back validator |
 
 A module that breaks L1 owns the guest and every L2 control; L3 to L5 don't depend on the
@@ -103,9 +114,9 @@ That trade is the price of the speed in section 4.3.
 
 Fifteen gaps are tracked (G1 to G15). Closed: seccomp on cold
 runs (G1), read-write grants over WasmBox's own state (G3, for the state
-WasmBox has today, with residual cases listed). Open and stated: an escaped QEMU
+WasmBox has today, with residual cases listed). Open and stated: an escaped monitor, QEMU or Firecracker,
 still runs as the user, inside the jail but not under a separate uid (G2); W^X on the guest
-heap rests on a Unikraft assertion (G4); host QEMU, kernel and firmware are not pinned (G5);
+heap rests on a Unikraft assertion (G4); host QEMU, kernel and firmware are not pinned (G5; Firecracker's binary is, by checksum);
 side channels are not assessed (G6); a broken L1, and any AOT module, can forge its own
 result, which the caller must treat as the module's claim (G8).
 
@@ -416,15 +427,108 @@ Firecracker's memory layout, booted and finished a hello run five times of five
 that only this layout reaches. The spike's times (about 70 ms from start to exit, where
 QEMU takes about 250 ms for the same) and memory (29 MiB peak for the monitor, against
 about 69 MiB) are five runs on a 1 ms clock: sizes, not results. Nothing else was tried
-under Firecracker: no limits, no pool, no containment test, no suite. That work is the
-next milestone (M3.6), after tier 2.
+under Firecracker: no limits, no pool, no containment test, no suite. That work was the
+next milestone (M3.6); 7.2 reports it.
+
+### 7.2 Firecracker as the monitor
+
+*Added 2026-12-25. Everything above this section was measured under QEMU.*
+
+**What was built (ADR 0013).** `wasmbox run` starts the same unikernel and runtime, built
+for Firecracker's memory layout, under Firecracker v1.19.0 run without its API: one
+configuration file, no socket. The limits, the grants, the interpreter's metering and AOT
+with the blessed runtimes all work under it. It is the default where it can run; a run
+that cannot use it (no KVM, another architecture, a kernel of the user's own) falls back
+to QEMU and says why in its result.
+
+**Its confinement.** Three layers, none needing root:
+
+- **A filter of WasmBox's in place of Firecracker's default**: 25 system calls on the main
+  thread and 18 on a vCPU thread, where Firecracker's own list has 59. `ioctl` passes
+  `KVM_RUN` on a vCPU thread and the console's size on the main one. No file can be
+  opened, no socket made, no thread or process started, no executable memory mapped.
+- **A Landlock jail** that holds Firecracker's own binary, its compiled filter, `/dev/kvm`,
+  the CPU's description under `/sys`, the kernel, the initial disk image and the run's directory.
+  Firecracker is one static binary, so nothing of `/usr`, `/etc` or `/proc` is in it.
+- **The pre-exec filter** QEMU also has (no `connect`, no socket but a Unix one).
+
+Firecracker's jailer, which is the tier 2 that 7 left open, is not used: it needs root
+(ADR 0014). What that leaves open is named in the threat model (G2): on a host before
+Linux 6.12, the Pi's 6.8 among them, an escaped Firecracker can signal the user's other
+processes; a cold run's monitor has no memory cap; and the main thread's filter is installed just after the guest
+is resumed, not before.
+
+**Tests.** On the Pi under KVM every suite that starts its guests through `wasmbox run`
+passes under Firecracker, the host-call corpus (840 guests) and the trap corpus (189
+checks) among them. Not run on Firecracker's kernels: the W^X suite, the two suites that
+feed crafted AOT files to the loader, and the pool's. The first three test guest code
+that is the same in both builds, which is an argument and not a run. The filter's two
+lists are pinned by a test that interprets the compiled programs for every call number.
+
+**Speed and memory** (one manual run on the Pi, 15 rounds, medians, middle half in
+brackets; `m2-coldstart-20261225T074428Z`; with the host's huge pages on, which is not
+QEMU's default in the product):
+
+| `wasmbox run hello.wasm`, shell to exit | Whole run | Monitor's part | Monitor's peak RSS |
+|---|---|---|---|
+| QEMU, cold | 462 ms [459–465] | 282 ms | 68.9 MiB (46.4 with huge pages off) |
+| QEMU, pooled | 277 ms [273–279] | 97 ms | not measured per run |
+| Firecracker, cold | 262 ms [257–263] | 82 ms | 11.2 MiB |
+
+- With huge pages off for QEMU, the product's default, the order is the same: 471 ms
+  cold, 283 pooled, 261 under Firecracker, and QEMU's peak is 46.4 MiB against 11.2.
+- A cold Firecracker run ends 15 to 22 ms before a pooled QEMU run, with no slot held ready
+  (27 MiB each) and none to refill (267 ms). So the product prefers cold Firecracker to a
+  QEMU pool, and builds no Firecracker pool (ADR 0015).
+- 169 ms of each row is the Python CLI before any monitor starts. Under Firecracker the
+  CLI is now two thirds of a hello run.
+- Computing is unchanged, as expected of the same guest under the same KVM: 4.201 s
+  against 4.192 s on the compute loop (`m2-cpu-20261225T074220Z`).
+- The limits end a run a little sooner: a timeout overshoots by 8.5 ms against 13, a CPU
+  limit by 25 ms against 33 (`m3-limits-20261225T080159Z`).
+
+**Attack surface** (section 7's method; one run on the Pi,
+`m3-surface-fc-20261225T174404Z-31aec2a41ed2.json`):
+
+| | QEMU | Firecracker |
+|---|---|---|
+| Calls allowed once the guest runs | 47 | 25 (18 on a vCPU thread) |
+| `ioctl` requests allowed | 16 | 2 |
+| Calls seen with the guest running, rare paths included | 34 (cold and pooled, AOT too, three days) | 19 (cold, interpreted, one day) |
+| Devices in the guest's reach | 46, the interrupt controller among them (measured) | 5 emulated, plus KVM's interrupt controller and timer (read from source) |
+| MMIO exits that reach the monitor, a run | 410 to 610 | 594 to 985 |
+
+- **Smaller where it was hoped:** what is gone is what the product never used (the 30
+  empty transports, the PCIe bridge, the flash, the firmware device). What remains: two
+  disks, a serial port, a clock and a GPIO key. Firecracker's list is read from its
+  source, not measured.
+- **Not smaller in exits.** A guest makes more exits into Firecracker than into QEMU: on
+  the three workloads both runs have, 937 against 610 (hello), 594 against 420 (the
+  compute loop) and 660 against 556 (the flood). The counters and the days differ, and
+  where the difference comes from was not looked for. Fewer exits was not shown; less
+  code behind each exit is the claim, it rests on the device list, and it was not
+  measured.
+- **Two of the 19 calls** are Firecracker installing its main thread's filter after the
+  guest has been resumed: the gap named above, seen in the trace.
+
+**What this does not show.** The speed comparison is one module (hello), and the pooled
+QEMU guest has more memory (256 MiB) than the cold ones (161 MiB). One host, one
+Firecracker version, one day's trace: the
+filter was drawn from the Pi's runs and eight reasoned calls, and a path the workloads
+missed would kill an honest run. No escape from Firecracker was attempted. x86 was not
+tried. The baselines' own surfaces are still unmeasured, so the table compares WasmBox
+with itself.
 
 ## 8. Answer to the question, so far
 
 - **Smaller:** yes on disk (31.7 MiB against 68 to 215 MiB for the isolated baselines), by
-  a count that is not like for like (4.2). In
-  memory, level with a microVM and above containers.
-- **Faster:** to start, comparable cold and ahead when pooled. To compute, no: interpreting
+  a count that is not like for like (4.2; the size under Firecracker was not recounted). In
+  memory, under QEMU, level with a microVM and above containers; under Firecracker the
+  monitor peaks at 11.2 MiB for a hello run (7.2), a resident-set figure not comparable
+  with the baselines' cgroup peaks.
+- **Faster:** to start, comparable cold under QEMU and ahead when pooled; cold under
+  Firecracker is ahead of the pool (262 ms end to end, 7.2), and was not run beside the
+  baselines. To compute, no: interpreting
   is 22 to 25 times slower than a compiling runtime. Compiled ahead of time it is 16 to 22
   times faster than its own interpreter, about level with that runtime on one loop, and brings a
   compiler, a blessed list and compiled guest code into the trusted base.
@@ -433,9 +537,11 @@ next milestone (M3.6), after tier 2.
   parsers the attacker reaches gave the fuzzers nothing in the little time they had; the one
   component that did yield bugs is behind a rule that keeps attackers away from it, a rule the
   evaluation relied on and did not test. Against
-  that: QEMU is a large boundary process with devices nobody uses, running as the user,
-  under an allowlist only once the guest runs and only since 23 December (7.1); and a VM
-  escape was neither attempted nor assessed.
+  that: under QEMU the boundary process is large, with devices nobody uses, running as the
+  user, under an allowlist only once the guest runs (7.1). Under Firecracker, the default
+  since 25 December, it is small, with five devices and a 25-call list (7.2), still
+  running as the user and a few days old in this role. A VM escape was neither attempted
+  nor assessed under either.
 
 ## 9. Limits of this study
 
@@ -447,10 +553,11 @@ next milestone (M3.6), after tier 2.
 - **Not attempted:** a VM escape, attacks on KVM or the host kernel, side channels (the
   guest's clock resolves about 18 ns), speculative execution, denial of service against the
   host beyond the stated limits.
-- **Not finished:** anything measured for the baselines' attack surface; the week of nightly fuzzing; G2 tier 2; Firecracker beyond a five-run spike.
+- **Not finished:** anything measured for the baselines' attack surface; the week of nightly fuzzing; G2 tier 2 (no jailer, no uid of its own: ADR 0012, 0014); the baselines comparison with Firecracker as WasmBox's monitor.
+- **Firecracker** became the default on the last day of the work reported here: one version, one host, its filter drawn from one day's traces, its device list read and not measured.
 - **The allowlist** was drawn from one host and one QEMU version, and is not in force under emulation, where most of the suites' development runs happen.
 - **The threat model is a draft**, with fifteen stated gaps, most of them open.
-- **Trusted without test:** the host kernel, KVM, firmware, the host's QEMU build (not
+- **Trusted without test:** the host kernel, KVM, firmware, Firecracker's release binary (pinned by checksum, not built here), the host's QEMU build (not
   pinned on the Pi), the user's own account.
 - **The baselines comparison** is one run, taken before later changes to WasmBox's CLI, and
   compares subjects that are not built alike.
@@ -464,7 +571,7 @@ next milestone (M3.6), after tier 2.
 
 | Claim | Evidence |
 |---|---|
-| Design decisions | `design/adr/0001` to `0012` |
+| Design decisions | `design/adr/0001` to `0015` |
 | Threat model, gaps | `design/threat-model.md` |
 | Performance | `bench/README.md`, `bench/results/*.json` |
 | Corpora | `tests/security/traps/`, `tests/security/README.md` |
@@ -472,4 +579,5 @@ next milestone (M3.6), after tier 2.
 | Attack-surface method | `design/threat-model.md` section 9, `bench/m3_surface.py` |
 | The allowlist, its tests and cost | `design/adr/0010-qemu-allowlist.md`, `tests/security/qemu/`, `bench/README.md` |
 | The smaller machine, the Firecracker spike | `design/adr/0011-*.md`, `bench/fc_spike.py` |
+| Firecracker as the monitor: decisions, filter, tests, numbers, surface | `design/adr/0013` to `0015`, `unikernel/fc-seccomp.py`, `tests/security/qemu/`, `bench/README.md`, `bench/m3_surface_fc.py` |
 | Milestone reviews | `design/milestones/` |

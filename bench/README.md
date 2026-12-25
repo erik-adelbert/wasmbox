@@ -733,12 +733,33 @@ Both scripts now record `opened_before_guest`: the files the monitor opened befo
 guest code, which is what its jail must allow. The host's time zone file is recorded as
 `/usr/share/zoneinfo/*`.
 
-Since #242 it also records the filter in force (per thread kind, from the build's `seccomp.json`), Firecracker's device set for WasmBox's configuration (`devices`: read from its source at the pinned version, not measured, since Firecracker has no monitor to ask without its API), and, from one more untraced run of each common workload with Firecracker's own metrics file, the exits its vCPU thread handled and each device's activity (`results.metrics`). The metrics file is added by a wrapper the script writes; the product never passes it. Not run yet with these (`design/erika.md` 6z).
+Since #242 it also records the filter in force (per thread kind, from the build's `seccomp.json`), Firecracker's device set for WasmBox's configuration (`devices`: read from its source at the pinned version, not measured, since Firecracker has no monitor to ask without its API), and, from one more untraced run of each common workload with Firecracker's own metrics file, the exits its vCPU thread handled and each device's activity (`results.metrics`). The metrics file is added by a wrapper the script writes; the product never passes it.
 
 First run on the Pi (2026-12-24, `m3-surface-fc-20261224T211707Z-bf7c0865bcd3.json`, 6 common
 and 11 rare workloads): with the guest running, Firecracker made 19 distinct system calls
 and two `ioctl` requests (`KVM_RUN`, `TIOCGWINSZ`); 36 calls before. It opened 26 distinct
 files before any guest code, none under `/usr`. Nothing was refused by a filter.
+
+Second run on the Pi (2026-12-25, `m3-surface-fc-20261225T174404Z-31aec2a41ed2.json`, main at
+`31aec2a`), now under WasmBox's own filter for Firecracker (#260) and with the metrics:
+
+- **System calls:** the same sets as the first run: 36 before the first `KVM_RUN`, 19 with
+  the guest running, 42 in all, two `ioctl` requests with the guest running, nothing
+  refused, every workload ending as it should. Two of the 19 are Firecracker installing
+  its main thread's filter just after it resumes the guest; the other 17 are in the
+  filter's 25, and eight of the 25 were not made with the guest running (four of them at
+  no time: `fsync`, `mremap`, `restart_syscall`, `sched_yield`).
+- **Exits Firecracker's vCPU thread handled** (MMIO reads + writes), one untraced run each:
+  hello 465 + 472, compute 298 + 296, grant_write 327 + 316, trap 489 + 496; the flood
+  stopped at its output cap 341 + 319. The CPU-limit run, which the launcher kills, left
+  one flush with nothing in it.
+- **Devices' activity in those runs:** the serial port 112 to 219 writes, the input disk 19
+  to 69 reads, the output disk 4 to 65 writes, 25 to 84 interrupts raised. Only the two
+  disks, the serial port, the interrupts and the vCPU have counters that moved.
+- **Against QEMU** (`m3-surface-20261222T201138Z`: 410 to 610 MMIO exits to QEMU a run, by
+  KVM's counters): not fewer under Firecracker. On the three workloads both files have
+  it is more each time: hello 937 against 610, compute 594 against 420, the flood 660
+  against 556. The counters and the days differ. `design/threat-model.md` section 9 has the table.
 
 - **`results.cold`, `results.pooled`** (each `interp` and `aot`): QEMU's system calls over
   six workloads under `strace -f`: `before_guest` and `guest_running` (split at each QEMU's

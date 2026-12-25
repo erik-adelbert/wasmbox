@@ -761,11 +761,11 @@ The last measurement of M3.6: the same trace as 6r, now under WasmBox's own filt
 the guest's exit counts from Firecracker's metrics. Same procedure as 6r, same few minutes.
 **Wait until I say the script is on main and its run is green.** Not while a bench runs.
 
-- [ ] On the Pi, as your admin user. First, alone:
+- [X] On the Pi, as your admin user. First, alone:
   ```bash
   sudo -v
   ```
-- [ ] Then this block:
+- [X] Then this block:
   ```bash
   cd ~
   R=erik-adelbert/wasmbox
@@ -797,7 +797,7 @@ case each and name QEMU for their pool cases; the workflow sets QEMU for the ste
 don't name Firecracker. The workflow commit is last and local; your push carries it. The
 Pi's job after merge is the first run of the Firecracker side; I fix forward.
 
-- [ ] On your Mac, in the repo:
+- [X] On your Mac, in the repo:
   ```bash
   git switch feat/241-auto-default
   make lock

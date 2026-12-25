@@ -468,7 +468,77 @@ From the code and from the script's run on the Pi under KVM, 2026-12-22 (QEMU 8.
   window, no device behind it, and no PCI in the kernel), `fw_cfg`, the two flash banks (never written),
   the PL061 GPIO and its power key, and the GIC's v2m frame. The PL031 clock is accessed
   three times at boot (two reads, one write). Removing these takes another machine model, not an option: ADR 0011's
-  Firecracker spike is the next step.
+  Firecracker spike was the next step, and Firecracker is now the default where it runs
+  ("WasmBox's rows under Firecracker" below).
+
+### WasmBox's rows under Firecracker (M3.6, #242)
+
+Since ADR 0013 and 0015 the boundary process is Firecracker v1.19.0 wherever it can run
+(arm64 Linux with KVM), and QEMU elsewhere, or when `--monitor qemu` asks for it (a pool
+is QEMU's; under the default a run that names one goes cold under Firecracker). The same method, with two
+differences: Firecracker is run without its API, so it has no monitor to ask, and its
+devices are read from its source at the pinned version while its exits come from its own
+metrics file. From the Pi under KVM, 2026-12-25, main at `31aec2a`
+(`bench/results/m3-surface-fc-20261225T174404Z-31aec2a41ed2.json`, `bench/m3_surface_fc.py`):
+six common and eleven rare workloads, cold and interpreted, every one ending as it should.
+
+- **By policy:** an allowlist per thread kind, WasmBox's in place of Firecracker's default
+  (`unikernel/fc-seccomp.py`), default action: a trap, on which Firecracker's own handler
+  exits. 18 calls on a vCPU
+  thread, where `ioctl` passes `KVM_RUN` and nothing else; 25 on the main thread, where
+  `ioctl` passes the console's size (`TIOCGWINSZ`) and nothing else; 25 distinct in all.
+  No `openat`, no `socket`, no `clone`, no `execve`, no executable or file-backed mapping.
+  Under it, WasmBox's pre-exec filter and the Landlock jail (L4, G2).
+- **Observed, system calls:** 42 distinct over a run: 36 while Firecracker sets up and
+  **19 while the guest runs**. Two of the 19 (`prctl`, `seccomp`, once a run) are
+  Firecracker installing its main thread's filter: without its API it resumes the guest
+  first and installs that filter before it enters its event loop (`src/firecracker/src/main.rs`,
+  `run_without_api`). The other 17 are all in the list; eight of the list's 25 were not made
+  with the guest running (`brk`, `clock_gettime`, `fsync`, `madvise`, `mmap`, `mremap`,
+  `restart_syscall`, `sched_yield`: the reasoned ones; four of them, `fsync`, `mremap`,
+  `restart_syscall` and `sched_yield`, not at any time). The rare workloads added no call to the common ones'
+  set. No call was refused.
+- **Observed, KVM:** with the guest running, two `ioctl` requests: `KVM_RUN` and
+  `TIOCGWINSZ`. QEMU's list holds 16.
+- **Devices** (read, not measured): Firecracker emulates five for WasmBox's configuration:
+  two virtio-mmio block devices (the input disk, read-only, and the output disk), a serial
+  port, a PL031 clock and a PL061 GPIO with its key. The interrupt controller, the timer
+  and PSCI are KVM's, in the kernel. VMGenID and VMClock are guest memory and an
+  interrupt, with no emulated register. No PCI, `fw_cfg`, flash, empty transport, network,
+  balloon, vsock or entropy device. QEMU's `virt` gives 46 devices. The device list rests on a reading of Firecracker's source, which is not in this
+  repository (the files are named in the result). The metrics show the runs touching the
+  two disks and the serial port; no counter of the clock's or the GPIO's was non-zero,
+  which doesn't show the guest left them alone.
+- **Observed, exits:** a run that ends by itself causes 594 to 985 MMIO exits that
+  Firecracker's vCPU thread handles (298 to 489 reads, 296 to 496 writes), by its own
+  count. Under QEMU the same class was 410 to 610, by KVM's count. On the three
+  workloads both files have, Firecracker is higher each time: hello 937 against 610, the
+  compute loop 594 against 420, the flood stopped at its cap 660 against 556. **So
+  Firecracker does not lower the number of exits that reach the monitor; on these runs it
+  is 1.2 to 1.5 times QEMU's.** Where the difference comes from wasn't looked for: the
+  serial port takes 112 to 219 writes a run by Firecracker's counter and the disks 25 to
+  77 requests, and QEMU's were not counted by device. What Firecracker should lower is
+  the code those exits can reach, five devices' against the board's; that follows from
+  the device list and was not measured. The figures are not like for like (two counters,
+  two days), and exits KVM handles in the kernel aren't in Firecracker's metrics at all.
+  The run killed at its CPU limit left no counters: Firecracker writes them when it ends
+  by itself.
+- **What the trace doesn't show:** which thread made which call (the script doesn't split
+  by thread, so the per-thread lists are checked by `tests/security/qemu/test_filter.py`,
+  not here); AOT (the same monitor, another guest kernel); a pool (there is none under
+  Firecracker). What is seen is a lower bound on what hostile code can make Firecracker do.
+
+Before and after, for the product's default on a host with KVM:
+
+| | QEMU (22 and 23 December) | Firecracker (25 December) |
+|---|---|---|
+| Filter once the guest runs | allowlist from the first `KVM_RUN`: 47 calls, two more answered with an error | allowlist: 18 calls on a vCPU thread; 25 on the main thread, from just after the guest is resumed |
+| Filter before that | two denylists | WasmBox's pre-exec denylist; the vCPU thread's list from that thread's start |
+| `ioctl` requests allowed | 16 | 2 |
+| Calls seen with the guest running | cold: 24 on the common workloads; 34 over three days with the rare paths, pooled runs and AOT; 32 under the list | cold, interpreted, one day, rare paths included: 19 (17 without the filter's installation) |
+| Devices in the guest's reach | 46, the interrupt controller among them (measured) | 5 emulated, plus KVM's interrupt controller and timer (read) |
+| MMIO exits to the monitor, a run | 410 to 610 (hello 610) | 594 to 985 (hello 937) |
+| Files readable by an escaped monitor | its installation (`/usr`, `/lib`, `/bin`), `/etc`, `/sys`, parts of `/proc`, the kernel and initrd, its run's directory | itself, its compiled filter, `/sys/devices/system/cpu`, the kernel and initrd, its run's directory |
 
 ### The baselines, by policy (#187)
 
@@ -479,7 +549,8 @@ only: none of these rows is measured yet, and a filter's length is not its stren
 |---|---|---|---|---|
 | WasmBox (QEMU), while it sets up | two denylists, and Landlock for files | everything not named; 48 seen | any request | allowed |
 | WasmBox (QEMU), from the first `KVM_RUN` (#212; KVM on arm64 Linux) | an allowlist over the two denylists, default: the process is killed | 47, and two answered with an error number | 16 named requests | none: no `PROT_EXEC`, no file mapping |
-| Firecracker v1.19.0 | allowlist per thread kind, default: the process exits | 59 in all (VMM thread 59, vCPU threads 29, API thread 33) | named requests only: 11 on a vCPU thread, 41 on the VMM thread | every `mmap` and `mprotect` rule excludes `PROT_EXEC` |
+| Firecracker v1.19.0, its default filter | allowlist per thread kind, default: the process exits | 59 in all (VMM thread 59, vCPU threads 29, API thread 33) | named requests only: 11 on a vCPU thread, 41 on the VMM thread | every `mmap` and `mprotect` rule excludes `PROT_EXEC` |
+| WasmBox (Firecracker, the default where it runs; M3.6) | WasmBox's allowlist per thread kind in place of Firecracker's, default: a trap, and the process exits | 25 in all (main thread 25, vCPU thread 18, no API thread) | `KVM_RUN` on a vCPU thread, `TIOCGWINSZ` on the main thread | none: no `PROT_EXEC`, no file mapping |
 | gVisor 20261214.0, Sentry | allowlist, default: the process is killed | 59 at the least; 66 as the bench runs it (systrap, no host network); 82 with a writable host filesystem | 11 terminal requests, 3 more with systrap | a deny rule ahead of the allowlist kills `PROT_EXEC` |
 | gVisor, its Gofer | allowlist, as above | 42 to 66 with the host filesystem access given | none at all | as the Sentry |
 | iwasm, wasmtime | none | everything | any | allowed |
@@ -519,5 +590,6 @@ only: none of these rows is measured yet, and a filter's length is not its stren
   host-call corpus (840 checks) and the bench jobs under the list, all passing. Its cost on the Pi,
   one commit (`bench/README.md`): about 14 ms on a cold run (3%), about 7 ms on a pooled one, no memory.
 - **Not compared:** the devices and exits the baselines give their guests, and anything
-  observed. gVisor has no VM devices at all; Firecracker's device set is small by design;
-  neither was counted here.
+  observed of them. gVisor has no VM devices at all. Firecracker's device set was counted
+  since, for WasmBox's own configuration of it ("WasmBox's rows under Firecracker" above),
+  not for the bench's Firecracker baseline, which boots Linux with other devices.

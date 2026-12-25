@@ -1,0 +1,1266 @@
+{
+  "benchmark": "m3-surface-fc",
+  "date": "2026-12-25T17:44:04+00:00",
+  "commit": "31aec2a41ed2527301110dd5d1f298360d2576e5",
+  "script_sha256": "7e7cbe18014bef67b6cde5f31d7e0ba49c8d31b89b893308725959396a068688",
+  "parser_sha256": "42f54643177036b5ba11acaf55ccf67badb858b1672994d524c358664f6a0f17",
+  "kvm": true,
+  "machine": {
+    "model": "Raspberry Pi 4 Model B Rev 1.5",
+    "cpu": "0xd08",
+    "lscpu_model": "Cortex-A72",
+    "cpus": 4,
+    "ram": "7989300 kB",
+    "arch": "aarch64"
+  },
+  "kernel": "6.8.0-1068-raspi",
+  "toolchain": {
+    "firecracker": "v1.19.0",
+    "firecracker_sha256": "ac5ea76a9751955a0c181c0fb4574426ff948c10d332eca6fc8a2e01539aa574",
+    "strace": "strace -- version 6.8",
+    "unikernel": "binutils 2.44-3\ngcc-14 14.2.0-19\nqemu-system-arm 1:10.0.13+ds-0+deb13u1\nfirecracker v1.19.0",
+    "python": "3.12.3"
+  },
+  "method": "Firecracker's system calls under WasmBox, measured (#239, ADR 0013 decision 5).\n\nWith `wasmbox run --monitor firecracker`, what hostile code in the guest can reach on the\nhost is Firecracker: through it the host kernel's system calls and KVM. This traces the same\nworkloads as m3_surface.py (cold, interpreted: what Firecracker runs today), each under\n`strace -f`, and reads Firecracker's own calls out of the trace with m3_surface's parser:\nbefore its first ioctl(KVM_RUN) and with the guest running, with counts, the ioctl requests,\nthe arguments an allowlist would test, the calls refused, and the files it opened before any\nguest code (what a jail must allow, and no more).\n\nThen the comparison ADR 0013 asks for: the calls and ioctl requests Firecracker made with\nthe guest running that QEMU's allowlist (ADR 0010, wbjail.RUN_NR) does not hold, and the ones\nin that list Firecracker never made. Firecracker ran under WasmBox's filter for it\n(unikernel/fc-seccomp.py, since #260; its default before) and WasmBox's jail and pre-exec\nfilter throughout; a call outside them would have ended the run.\n\nThen two things m3_surface.py asks QEMU's monitor for, which Firecracker (run here without\nits API) has no monitor to answer:\n\n- **Exits.** Each common workload runs once more, untraced, with Firecracker's own metrics\n  file (`--metrics-path`, a file in the run's directory, added to the launcher's command by\n  a wrapper this script writes: the product never passes it). Firecracker counts the exits\n  its vCPU thread handles (MMIO reads and writes: the ones that reach its device emulation)\n  and each device's activity; every counter that isn't zero is kept. Exits KVM handles in\n  the kernel (the GIC) aren't in it. Firecracker flushes when it ends by itself; a run the\n  launcher stops (a limit) has only earlier flushes or none (`ended_by_itself`, `missing`).\n- **Devices.** Not measured: read from Firecracker's source at the pinned version\n  (`devices`, with the files), for the configuration WasmBox gives it. The metrics show\n  which of them a run touched.\n\nAlso recorded: the filter in force, per thread kind (`policy.firecracker_filter`, from the\nbuild's seccomp.json).\n\nNot measured: pooled runs (none under Firecracker) and AOT (the same monitor; the guest's\nkernel differs). What is seen is what these workloads make Firecracker do: a lower bound.\n\nNeeds KVM, strace, the fc kernel and Firecracker (unikernel/build.sh fc) and the test modules.\n\nUsage: bench/m3_surface_fc.py [--out FILE]\n",
+  "workloads": {
+    "hello": {
+      "module": "hello.wasm",
+      "flags": [],
+      "args": [],
+      "status": "exit",
+      "rw_grant": false
+    },
+    "compute": {
+      "module": "cpu_work.wasm",
+      "flags": [],
+      "args": [],
+      "status": "exit",
+      "rw_grant": false
+    },
+    "output_limit": {
+      "module": "io_flood.wasm",
+      "flags": [
+        "--max-output",
+        "65536"
+      ],
+      "args": [
+        "1000000"
+      ],
+      "status": "output-limit",
+      "rw_grant": false
+    },
+    "grant_write": {
+      "module": "fs_probe.wasm",
+      "flags": [
+        "--dir-out-max",
+        "64K"
+      ],
+      "args": [
+        "write",
+        "/g/new.txt",
+        "new",
+        "mkdir",
+        "/g/d"
+      ],
+      "status": "exit",
+      "rw_grant": true
+    },
+    "trap": {
+      "module": "oob.wasm",
+      "flags": [],
+      "args": [],
+      "status": "trap",
+      "rw_grant": false
+    },
+    "cpu_limit": {
+      "module": "loop.wasm",
+      "flags": [
+        "--cpu-ms",
+        "1000"
+      ],
+      "args": [],
+      "status": "cpu-limit",
+      "rw_grant": false
+    }
+  },
+  "rare_workloads": {
+    "timeout": {
+      "module": "loop.wasm",
+      "flags": [
+        "--timeout",
+        "3"
+      ],
+      "args": [],
+      "status": "timeout",
+      "rw_grant": false,
+      "stdin_bytes": 0
+    },
+    "sleep": {
+      "module": "io_sleep.wasm",
+      "flags": [],
+      "args": [
+        "1"
+      ],
+      "status": "exit",
+      "rw_grant": false,
+      "stdin_bytes": 0
+    },
+    "exit_code": {
+      "module": "exit3.wasm",
+      "flags": [],
+      "args": [],
+      "status": "exit",
+      "rw_grant": false,
+      "stdin_bytes": 0
+    },
+    "recursion": {
+      "module": "recurse.wasm",
+      "flags": [],
+      "args": [],
+      "status": "trap",
+      "rw_grant": false,
+      "stdin_bytes": 0
+    },
+    "bad_module": {
+      "module": "bad.wasm",
+      "flags": [],
+      "args": [],
+      "status": "refused",
+      "rw_grant": false,
+      "stdin_bytes": 0
+    },
+    "memory_limit": {
+      "module": "mem_limit.wasm",
+      "flags": [
+        "--memory",
+        "16M"
+      ],
+      "args": [
+        "16777216"
+      ],
+      "status": "exit",
+      "rw_grant": false,
+      "stdin_bytes": 0
+    },
+    "heap_exhausted": {
+      "module": "heapoom.wasm",
+      "flags": [
+        "--memory",
+        "16M"
+      ],
+      "args": [],
+      "status": "exit",
+      "rw_grant": false,
+      "stdin_bytes": 0
+    },
+    "large_memory": {
+      "module": "mem_limit.wasm",
+      "flags": [
+        "--memory",
+        "256M"
+      ],
+      "args": [
+        "268435456"
+      ],
+      "status": "exit",
+      "rw_grant": false,
+      "stdin_bytes": 0
+    },
+    "large_output": {
+      "module": "io_flood.wasm",
+      "flags": [
+        "--max-output",
+        "33554432"
+      ],
+      "args": [
+        "25165824"
+      ],
+      "status": "exit",
+      "rw_grant": false,
+      "stdin_bytes": 0
+    },
+    "large_stdin": {
+      "module": "io_echo.wasm",
+      "flags": [
+        "--max-output",
+        "2097152"
+      ],
+      "args": [],
+      "status": "exit",
+      "rw_grant": false,
+      "stdin_bytes": 1048576
+    },
+    "grant_over_cap": {
+      "module": "fs_probe.wasm",
+      "flags": [
+        "--dir-out-max",
+        "1M"
+      ],
+      "args": [
+        "big",
+        "/g/big",
+        "2"
+      ],
+      "status": "exit",
+      "rw_grant": true,
+      "stdin_bytes": 0
+    }
+  },
+  "policy": {
+    "monitor": "firecracker",
+    "firecracker_filter": {
+      "what": "WasmBox's allowlist for Firecracker (unikernel/fc-seccomp.py), given with --seccomp-filter; never --no-seccomp",
+      "sha256": "105eb86c58abb87a806cfd154bbc21ba04a318546db7f9382718adb136cdd245",
+      "threads": {
+        "api": {
+          "default_action": "trap",
+          "calls": [],
+          "count": 0,
+          "ioctl_requests": []
+        },
+        "vcpu": {
+          "default_action": "trap",
+          "calls": [
+            "brk",
+            "clock_gettime",
+            "close",
+            "exit",
+            "exit_group",
+            "futex",
+            "ioctl",
+            "madvise",
+            "mmap",
+            "mremap",
+            "munmap",
+            "restart_syscall",
+            "rt_sigprocmask",
+            "rt_sigreturn",
+            "sched_yield",
+            "sigaltstack",
+            "tkill",
+            "write"
+          ],
+          "count": 18,
+          "ioctl_requests": [
+            "KVM_RUN"
+          ]
+        },
+        "vmm": {
+          "default_action": "trap",
+          "calls": [
+            "brk",
+            "clock_gettime",
+            "close",
+            "epoll_ctl",
+            "epoll_pwait",
+            "exit",
+            "exit_group",
+            "fsync",
+            "futex",
+            "ioctl",
+            "madvise",
+            "mmap",
+            "mremap",
+            "munmap",
+            "pread64",
+            "pwrite64",
+            "read",
+            "restart_syscall",
+            "rt_sigprocmask",
+            "rt_sigreturn",
+            "sched_yield",
+            "sigaltstack",
+            "timerfd_settime",
+            "tkill",
+            "write"
+          ],
+          "count": 25,
+          "ioctl_requests": [
+            "TIOCGWINSZ"
+          ]
+        }
+      }
+    },
+    "jail_seccomp": {
+      "EACCES": [
+        "connect"
+      ],
+      "ENOSYS": [
+        "io_uring_setup"
+      ],
+      "socket": "AF_UNIX only",
+      "foreign_abi": "killed"
+    },
+    "qemus_list": {
+      "calls": [
+        "brk",
+        "clock_gettime",
+        "clock_nanosleep",
+        "clone",
+        "clone3",
+        "close",
+        "eventfd2",
+        "exit",
+        "exit_group",
+        "fcntl",
+        "fdatasync",
+        "fstat",
+        "fsync",
+        "futex",
+        "getpid",
+        "getrandom",
+        "getsockname",
+        "gettid",
+        "ioctl",
+        "lseek",
+        "madvise",
+        "mmap",
+        "mprotect",
+        "munmap",
+        "nanosleep",
+        "newfstatat",
+        "openat",
+        "ppoll",
+        "pread64",
+        "preadv",
+        "preadv2",
+        "pwrite64",
+        "pwritev",
+        "pwritev2",
+        "read",
+        "readv",
+        "recvmsg",
+        "restart_syscall",
+        "rseq",
+        "rt_sigprocmask",
+        "rt_sigreturn",
+        "sched_yield",
+        "sendmsg",
+        "set_robust_list",
+        "sigaltstack",
+        "tgkill",
+        "unlinkat",
+        "write",
+        "writev"
+      ],
+      "ioctl_requests": [
+        "KVM_GET_MP_STATE",
+        "KVM_GET_ONE_REG",
+        "KVM_GET_VCPU_EVENTS",
+        "KVM_IOEVENTFD",
+        "KVM_IRQ_LINE",
+        "KVM_RUN",
+        "KVM_SET_DEVICE_ATTR",
+        "KVM_SET_MP_STATE",
+        "KVM_SET_ONE_REG",
+        "KVM_SET_VCPU_EVENTS",
+        "TCGETS",
+        "TCGETS2",
+        "TCSETS",
+        "TCSETS2",
+        "TCSETSF2",
+        "TCSETSW2"
+      ]
+    }
+  },
+  "devices": {
+    "source": "read from Firecracker v1.19.0's source, not asked of a running Firecracker",
+    "files": [
+      "src/vmm/src/builder.rs (build_microvm_for_boot)",
+      "src/vmm/src/device_manager/mod.rs (attach_legacy_devices_aarch64)",
+      "src/vmm/src/arch/aarch64/fdt.rs",
+      "src/vmm/src/arch/aarch64/layout.rs"
+    ],
+    "emulated_in_firecracker": [
+      "virtio-mmio transport, block (the input disk, read-only)",
+      "virtio-mmio transport, block (the output disk)",
+      "serial port (ns16550a), because the command line has console=",
+      "PL031 clock",
+      "PL061 GPIO, with a gpio-keys node"
+    ],
+    "in_the_kernel": [
+      "the GIC (KVM's, v2 on a Pi 4)",
+      "the timer",
+      "PSCI"
+    ],
+    "guest_memory_and_an_interrupt": [
+      "VMGenID",
+      "VMClock"
+    ],
+    "absent": [
+      "PCI (pci=off is added to the command line)",
+      "fw_cfg",
+      "flash",
+      "empty virtio-mmio transports",
+      "network",
+      "balloon",
+      "vsock",
+      "entropy"
+    ]
+  },
+  "results": {
+    "common": {
+      "qemu_processes": 6,
+      "split_at_kvm_run": true,
+      "opened_before_guest": {
+        "\"$WASMBOX_WORK/out/fc/wasmbox_fc-arm64\", O_RDONLY|O_LARGEFILE|O_CLOEXEC": 6,
+        "\"$WASMBOX_WORK/out/firecracker/seccomp.bpf\", O_RDONLY|O_LARGEFILE|O_CLOEXEC": 6,
+        "\"/dev/kvm\", O_RDWR|O_LARGEFILE|O_CLOEXEC": 6,
+        "\"/sys/devices/system/cpu/cpu0/cache/index0/coherency_line_size\", O_RDONLY|O_LARGEFILE|O_CLOEXEC": 6,
+        "\"/sys/devices/system/cpu/cpu0/cache/index0/level\", O_RDONLY|O_LARGEFILE|O_CLOEXEC": 6,
+        "\"/sys/devices/system/cpu/cpu0/cache/index0/number_of_sets\", O_RDONLY|O_LARGEFILE|O_CLOEXEC": 6,
+        "\"/sys/devices/system/cpu/cpu0/cache/index0/shared_cpu_map\", O_RDONLY|O_LARGEFILE|O_CLOEXEC": 6,
+        "\"/sys/devices/system/cpu/cpu0/cache/index0/size\", O_RDONLY|O_LARGEFILE|O_CLOEXEC": 6,
+        "\"/sys/devices/system/cpu/cpu0/cache/index0/type\", O_RDONLY|O_LARGEFILE|O_CLOEXEC": 6,
+        "\"/sys/devices/system/cpu/cpu0/cache/index1/coherency_line_size\", O_RDONLY|O_LARGEFILE|O_CLOEXEC": 6,
+        "\"/sys/devices/system/cpu/cpu0/cache/index1/level\", O_RDONLY|O_LARGEFILE|O_CLOEXEC": 6,
+        "\"/sys/devices/system/cpu/cpu0/cache/index1/number_of_sets\", O_RDONLY|O_LARGEFILE|O_CLOEXEC": 6,
+        "\"/sys/devices/system/cpu/cpu0/cache/index1/shared_cpu_map\", O_RDONLY|O_LARGEFILE|O_CLOEXEC": 6,
+        "\"/sys/devices/system/cpu/cpu0/cache/index1/size\", O_RDONLY|O_LARGEFILE|O_CLOEXEC": 6,
+        "\"/sys/devices/system/cpu/cpu0/cache/index1/type\", O_RDONLY|O_LARGEFILE|O_CLOEXEC": 6,
+        "\"/sys/devices/system/cpu/cpu0/cache/index2/coherency_line_size\", O_RDONLY|O_LARGEFILE|O_CLOEXEC": 6,
+        "\"/sys/devices/system/cpu/cpu0/cache/index2/level\", O_RDONLY|O_LARGEFILE|O_CLOEXEC": 6,
+        "\"/sys/devices/system/cpu/cpu0/cache/index2/number_of_sets\", O_RDONLY|O_LARGEFILE|O_CLOEXEC": 6,
+        "\"/sys/devices/system/cpu/cpu0/cache/index2/shared_cpu_map\", O_RDONLY|O_LARGEFILE|O_CLOEXEC": 6,
+        "\"/sys/devices/system/cpu/cpu0/cache/index2/size\", O_RDONLY|O_LARGEFILE|O_CLOEXEC": 6,
+        "\"/sys/devices/system/cpu/cpu0/cache/index2/type\", O_RDONLY|O_LARGEFILE|O_CLOEXEC": 6,
+        "\"/sys/devices/system/cpu/cpu0/cache/index3/level\", O_RDONLY|O_LARGEFILE|O_CLOEXEC": 6,
+        "\"/tmp/wasmbox.*/fc.json\", O_RDONLY|O_LARGEFILE|O_CLOEXEC": 6,
+        "\"/tmp/wasmbox.*/in.img\", O_RDONLY|O_LARGEFILE|O_CLOEXEC": 6,
+        "\"/tmp/wasmbox.*/out.img\", O_RDWR|O_LARGEFILE|O_CLOEXEC": 6,
+        "\"/tmp/wasmbox.*/rootfs.cpio\", O_RDONLY|O_LARGEFILE|O_CLOEXEC": 6
+      },
+      "arguments": {
+        "futex": {
+          "FUTEX_WAIT": 5,
+          "FUTEX_WAIT_BITSET_PRIVATE": 22,
+          "FUTEX_WAIT_PRIVATE": 5,
+          "FUTEX_WAKE_PRIVATE": 39
+        },
+        "ioctl": {
+          "KVM_RUN": 4684,
+          "TIOCGWINSZ": 5
+        },
+        "prctl": {
+          "PR_SET_NO_NEW_PRIVS": 6
+        },
+        "seccomp": {
+          "SECCOMP_SET_MODE_FILTER": 6
+        }
+      },
+      "before_guest": {
+        "brk": 12,
+        "clock_gettime": 6,
+        "clone": 6,
+        "close": 138,
+        "dup": 6,
+        "dup3": 6,
+        "epoll_create1": 6,
+        "epoll_ctl": 30,
+        "eventfd2": 72,
+        "fcntl": 210,
+        "fstat": 150,
+        "futex": 33,
+        "getrandom": 24,
+        "gettid": 18,
+        "ioctl": 252,
+        "lseek": 30,
+        "madvise": 18,
+        "mmap": 168,
+        "mprotect": 18,
+        "munmap": 42,
+        "newfstatat": 6,
+        "openat": 156,
+        "ppoll": 6,
+        "prctl": 18,
+        "prlimit64": 6,
+        "read": 258,
+        "rt_sigaction": 84,
+        "rt_sigprocmask": 42,
+        "rt_sigreturn": 6,
+        "seccomp": 6,
+        "set_tid_address": 6,
+        "sigaltstack": 24,
+        "timerfd_create": 18,
+        "tkill": 6,
+        "uname": 6,
+        "write": 6
+      },
+      "guest_running": {
+        "close": 132,
+        "epoll_ctl": 36,
+        "epoll_pwait": 307,
+        "exit": 5,
+        "exit_group": 5,
+        "futex": 71,
+        "ioctl": 4689,
+        "munmap": 65,
+        "prctl": 6,
+        "pread64": 196,
+        "pwrite64": 87,
+        "read": 312,
+        "rt_sigprocmask": 15,
+        "rt_sigreturn": 5,
+        "seccomp": 6,
+        "sigaltstack": 5,
+        "timerfd_settime": 6,
+        "tkill": 5,
+        "write": 1232
+      },
+      "ioctl_requests": {
+        "KVM_ARM_PREFERRED_TARGET": 6,
+        "KVM_ARM_SET_DEVICE_ADDR or KVM_GET_ONE_REG": 6,
+        "KVM_ARM_VCPU_INIT": 6,
+        "KVM_CHECK_EXTENSION": 72,
+        "KVM_CREATE_DEVICE": 12,
+        "KVM_CREATE_VCPU": 6,
+        "KVM_CREATE_VM": 6,
+        "KVM_GET_API_VERSION": 6,
+        "KVM_GET_VCPU_MMAP_SIZE": 6,
+        "KVM_HAS_DEVICE_ATTR": 6,
+        "KVM_IOEVENTFD": 12,
+        "KVM_IRQFD": 36,
+        "KVM_RUN": 4684,
+        "KVM_SET_DEVICE_ATTR": 30,
+        "KVM_SET_ONE_REG": 24,
+        "KVM_SET_USER_MEMORY_REGION": 6,
+        "TIOCGWINSZ": 17
+      },
+      "refused": {},
+      "workloads": {
+        "hello": {
+          "accel": "kvm",
+          "code": 0,
+          "stdout_bytes": 16,
+          "calls": 1342
+        },
+        "compute": {
+          "accel": "kvm",
+          "code": 0,
+          "stdout_bytes": 38,
+          "calls": 1005
+        },
+        "output_limit": {
+          "accel": "kvm",
+          "code": 0,
+          "stdout_bytes": 65408,
+          "calls": 1236
+        },
+        "grant_write": {
+          "accel": "kvm",
+          "code": 0,
+          "stdout_bytes": 36,
+          "calls": 1179
+        },
+        "trap": {
+          "accel": "kvm",
+          "code": 0,
+          "stdout_bytes": 35,
+          "calls": 1402
+        },
+        "cpu_limit": {
+          "accel": "kvm",
+          "code": null,
+          "stdout_bytes": 12,
+          "calls": 1021
+        }
+      },
+      "against_qemus_list": {
+        "phase": "guest_running",
+        "calls_not_in_qemus_list": [
+          "epoll_ctl",
+          "epoll_pwait",
+          "prctl",
+          "seccomp",
+          "timerfd_settime",
+          "tkill"
+        ],
+        "qemus_list_calls_not_made": [
+          "brk",
+          "clock_gettime",
+          "clock_nanosleep",
+          "clone",
+          "clone3",
+          "eventfd2",
+          "fcntl",
+          "fdatasync",
+          "fstat",
+          "fsync",
+          "getpid",
+          "getrandom",
+          "getsockname",
+          "gettid",
+          "lseek",
+          "madvise",
+          "mmap",
+          "mprotect",
+          "nanosleep",
+          "newfstatat",
+          "openat",
+          "ppoll",
+          "preadv",
+          "preadv2",
+          "pwritev",
+          "pwritev2",
+          "readv",
+          "recvmsg",
+          "restart_syscall",
+          "rseq",
+          "sched_yield",
+          "sendmsg",
+          "set_robust_list",
+          "tgkill",
+          "unlinkat",
+          "writev"
+        ],
+        "ioctl_requests_not_in_qemus_list": [
+          "TIOCGWINSZ"
+        ],
+        "qemus_list_ioctl_requests_not_made": [
+          "KVM_GET_MP_STATE",
+          "KVM_GET_ONE_REG",
+          "KVM_GET_VCPU_EVENTS",
+          "KVM_IOEVENTFD",
+          "KVM_IRQ_LINE",
+          "KVM_SET_DEVICE_ATTR",
+          "KVM_SET_MP_STATE",
+          "KVM_SET_ONE_REG",
+          "KVM_SET_VCPU_EVENTS",
+          "TCGETS",
+          "TCGETS2",
+          "TCSETS",
+          "TCSETS2",
+          "TCSETSF2",
+          "TCSETSW2"
+        ]
+      }
+    },
+    "rare": {
+      "qemu_processes": 11,
+      "split_at_kvm_run": true,
+      "opened_before_guest": {
+        "\"$WASMBOX_WORK/out/fc/wasmbox_fc-arm64\", O_RDONLY|O_LARGEFILE|O_CLOEXEC": 11,
+        "\"$WASMBOX_WORK/out/firecracker/seccomp.bpf\", O_RDONLY|O_LARGEFILE|O_CLOEXEC": 11,
+        "\"/dev/kvm\", O_RDWR|O_LARGEFILE|O_CLOEXEC": 11,
+        "\"/sys/devices/system/cpu/cpu0/cache/index0/coherency_line_size\", O_RDONLY|O_LARGEFILE|O_CLOEXEC": 11,
+        "\"/sys/devices/system/cpu/cpu0/cache/index0/level\", O_RDONLY|O_LARGEFILE|O_CLOEXEC": 11,
+        "\"/sys/devices/system/cpu/cpu0/cache/index0/number_of_sets\", O_RDONLY|O_LARGEFILE|O_CLOEXEC": 11,
+        "\"/sys/devices/system/cpu/cpu0/cache/index0/shared_cpu_map\", O_RDONLY|O_LARGEFILE|O_CLOEXEC": 11,
+        "\"/sys/devices/system/cpu/cpu0/cache/index0/size\", O_RDONLY|O_LARGEFILE|O_CLOEXEC": 11,
+        "\"/sys/devices/system/cpu/cpu0/cache/index0/type\", O_RDONLY|O_LARGEFILE|O_CLOEXEC": 11,
+        "\"/sys/devices/system/cpu/cpu0/cache/index1/coherency_line_size\", O_RDONLY|O_LARGEFILE|O_CLOEXEC": 11,
+        "\"/sys/devices/system/cpu/cpu0/cache/index1/level\", O_RDONLY|O_LARGEFILE|O_CLOEXEC": 11,
+        "\"/sys/devices/system/cpu/cpu0/cache/index1/number_of_sets\", O_RDONLY|O_LARGEFILE|O_CLOEXEC": 11,
+        "\"/sys/devices/system/cpu/cpu0/cache/index1/shared_cpu_map\", O_RDONLY|O_LARGEFILE|O_CLOEXEC": 11,
+        "\"/sys/devices/system/cpu/cpu0/cache/index1/size\", O_RDONLY|O_LARGEFILE|O_CLOEXEC": 11,
+        "\"/sys/devices/system/cpu/cpu0/cache/index1/type\", O_RDONLY|O_LARGEFILE|O_CLOEXEC": 11,
+        "\"/sys/devices/system/cpu/cpu0/cache/index2/coherency_line_size\", O_RDONLY|O_LARGEFILE|O_CLOEXEC": 11,
+        "\"/sys/devices/system/cpu/cpu0/cache/index2/level\", O_RDONLY|O_LARGEFILE|O_CLOEXEC": 11,
+        "\"/sys/devices/system/cpu/cpu0/cache/index2/number_of_sets\", O_RDONLY|O_LARGEFILE|O_CLOEXEC": 11,
+        "\"/sys/devices/system/cpu/cpu0/cache/index2/shared_cpu_map\", O_RDONLY|O_LARGEFILE|O_CLOEXEC": 11,
+        "\"/sys/devices/system/cpu/cpu0/cache/index2/size\", O_RDONLY|O_LARGEFILE|O_CLOEXEC": 11,
+        "\"/sys/devices/system/cpu/cpu0/cache/index2/type\", O_RDONLY|O_LARGEFILE|O_CLOEXEC": 11,
+        "\"/sys/devices/system/cpu/cpu0/cache/index3/level\", O_RDONLY|O_LARGEFILE|O_CLOEXEC": 11,
+        "\"/tmp/wasmbox.*/fc.json\", O_RDONLY|O_LARGEFILE|O_CLOEXEC": 11,
+        "\"/tmp/wasmbox.*/in.img\", O_RDONLY|O_LARGEFILE|O_CLOEXEC": 11,
+        "\"/tmp/wasmbox.*/out.img\", O_RDWR|O_LARGEFILE|O_CLOEXEC": 11,
+        "\"/tmp/wasmbox.*/rootfs.cpio\", O_RDONLY|O_LARGEFILE|O_CLOEXEC": 11
+      },
+      "arguments": {
+        "futex": {
+          "FUTEX_WAIT": 10,
+          "FUTEX_WAIT_BITSET_PRIVATE": 42,
+          "FUTEX_WAIT_PRIVATE": 10,
+          "FUTEX_WAKE_PRIVATE": 74
+        },
+        "ioctl": {
+          "KVM_RUN": 58430,
+          "TIOCGWINSZ": 10
+        },
+        "prctl": {
+          "PR_SET_NO_NEW_PRIVS": 11
+        },
+        "seccomp": {
+          "SECCOMP_SET_MODE_FILTER": 11
+        }
+      },
+      "before_guest": {
+        "brk": 22,
+        "clock_gettime": 11,
+        "clone": 11,
+        "close": 254,
+        "dup": 11,
+        "dup3": 11,
+        "epoll_create1": 11,
+        "epoll_ctl": 55,
+        "eventfd2": 132,
+        "fcntl": 385,
+        "fstat": 275,
+        "futex": 53,
+        "getrandom": 44,
+        "gettid": 33,
+        "ioctl": 462,
+        "lseek": 55,
+        "madvise": 33,
+        "mmap": 308,
+        "mprotect": 33,
+        "munmap": 77,
+        "newfstatat": 11,
+        "openat": 286,
+        "ppoll": 11,
+        "prctl": 33,
+        "prlimit64": 11,
+        "read": 473,
+        "rt_sigaction": 154,
+        "rt_sigprocmask": 77,
+        "rt_sigreturn": 11,
+        "seccomp": 11,
+        "set_tid_address": 11,
+        "sigaltstack": 44,
+        "timerfd_create": 33,
+        "tkill": 11,
+        "uname": 11,
+        "write": 11
+      },
+      "guest_running": {
+        "close": 261,
+        "epoll_ctl": 66,
+        "epoll_pwait": 25499,
+        "exit": 10,
+        "exit_group": 10,
+        "futex": 136,
+        "ioctl": 58440,
+        "munmap": 130,
+        "prctl": 11,
+        "pread64": 621,
+        "pwrite64": 24834,
+        "read": 25509,
+        "rt_sigprocmask": 30,
+        "rt_sigreturn": 10,
+        "seccomp": 11,
+        "sigaltstack": 10,
+        "timerfd_settime": 11,
+        "tkill": 10,
+        "write": 27189
+      },
+      "ioctl_requests": {
+        "KVM_ARM_PREFERRED_TARGET": 11,
+        "KVM_ARM_SET_DEVICE_ADDR or KVM_GET_ONE_REG": 11,
+        "KVM_ARM_VCPU_INIT": 11,
+        "KVM_CHECK_EXTENSION": 132,
+        "KVM_CREATE_DEVICE": 22,
+        "KVM_CREATE_VCPU": 11,
+        "KVM_CREATE_VM": 11,
+        "KVM_GET_API_VERSION": 11,
+        "KVM_GET_VCPU_MMAP_SIZE": 11,
+        "KVM_HAS_DEVICE_ATTR": 11,
+        "KVM_IOEVENTFD": 22,
+        "KVM_IRQFD": 66,
+        "KVM_RUN": 58430,
+        "KVM_SET_DEVICE_ATTR": 55,
+        "KVM_SET_ONE_REG": 44,
+        "KVM_SET_USER_MEMORY_REGION": 11,
+        "TIOCGWINSZ": 32
+      },
+      "refused": {},
+      "workloads": {
+        "timeout": {
+          "accel": "kvm",
+          "code": null,
+          "stdout_bytes": 12,
+          "calls": 1021
+        },
+        "sleep": {
+          "accel": "kvm",
+          "code": 0,
+          "stdout_bytes": 38,
+          "calls": 1023
+        },
+        "exit_code": {
+          "accel": "kvm",
+          "code": 3,
+          "stdout_bytes": 0,
+          "calls": 1246
+        },
+        "recursion": {
+          "accel": "kvm",
+          "code": 0,
+          "stdout_bytes": 15,
+          "calls": 1480
+        },
+        "bad_module": {
+          "accel": "kvm",
+          "code": 0,
+          "stdout_bytes": 0,
+          "calls": 845
+        },
+        "memory_limit": {
+          "accel": "kvm",
+          "code": 0,
+          "stdout_bytes": 132,
+          "calls": 1064
+        },
+        "heap_exhausted": {
+          "accel": "kvm",
+          "code": 1,
+          "stdout_bytes": 89,
+          "calls": 957
+        },
+        "large_memory": {
+          "accel": "kvm",
+          "code": 0,
+          "stdout_bytes": 135,
+          "calls": 1064
+        },
+        "large_output": {
+          "accel": "kvm",
+          "code": 0,
+          "stdout_bytes": 25165824,
+          "calls": 147722
+        },
+        "large_stdin": {
+          "accel": "kvm",
+          "code": 0,
+          "stdout_bytes": 1048576,
+          "calls": 4784
+        },
+        "grant_over_cap": {
+          "accel": "kvm",
+          "code": 0,
+          "stdout_bytes": 15,
+          "grant_error": "2097392 bytes, over --dir-out-max",
+          "calls": 1592
+        }
+      },
+      "against_qemus_list": {
+        "phase": "guest_running",
+        "calls_not_in_qemus_list": [
+          "epoll_ctl",
+          "epoll_pwait",
+          "prctl",
+          "seccomp",
+          "timerfd_settime",
+          "tkill"
+        ],
+        "qemus_list_calls_not_made": [
+          "brk",
+          "clock_gettime",
+          "clock_nanosleep",
+          "clone",
+          "clone3",
+          "eventfd2",
+          "fcntl",
+          "fdatasync",
+          "fstat",
+          "fsync",
+          "getpid",
+          "getrandom",
+          "getsockname",
+          "gettid",
+          "lseek",
+          "madvise",
+          "mmap",
+          "mprotect",
+          "nanosleep",
+          "newfstatat",
+          "openat",
+          "ppoll",
+          "preadv",
+          "preadv2",
+          "pwritev",
+          "pwritev2",
+          "readv",
+          "recvmsg",
+          "restart_syscall",
+          "rseq",
+          "sched_yield",
+          "sendmsg",
+          "set_robust_list",
+          "tgkill",
+          "unlinkat",
+          "writev"
+        ],
+        "ioctl_requests_not_in_qemus_list": [
+          "TIOCGWINSZ"
+        ],
+        "qemus_list_ioctl_requests_not_made": [
+          "KVM_GET_MP_STATE",
+          "KVM_GET_ONE_REG",
+          "KVM_GET_VCPU_EVENTS",
+          "KVM_IOEVENTFD",
+          "KVM_IRQ_LINE",
+          "KVM_SET_DEVICE_ATTR",
+          "KVM_SET_MP_STATE",
+          "KVM_SET_ONE_REG",
+          "KVM_SET_VCPU_EVENTS",
+          "TCGETS",
+          "TCGETS2",
+          "TCSETS",
+          "TCSETS2",
+          "TCSETSF2",
+          "TCSETSW2"
+        ]
+      }
+    },
+    "metrics": {
+      "hello": {
+        "flushes": 2,
+        "nonzero": {
+          "block.no_avail_buffer": 2,
+          "block.queue_event_count": 27,
+          "block.read_agg.sum_us": 201,
+          "block.read_bytes": 78848,
+          "block.read_count": 21,
+          "block.write_agg.sum_us": 112,
+          "block.write_bytes": 2048,
+          "block.write_count": 4,
+          "block_in.no_avail_buffer": 1,
+          "block_in.queue_event_count": 22,
+          "block_in.read_agg.max_us": 31,
+          "block_in.read_agg.min_us": 5,
+          "block_in.read_agg.sum_us": 201,
+          "block_in.read_bytes": 78848,
+          "block_in.read_count": 21,
+          "block_out.no_avail_buffer": 1,
+          "block_out.queue_event_count": 5,
+          "block_out.write_agg.max_us": 85,
+          "block_out.write_agg.min_us": 7,
+          "block_out.write_agg.sum_us": 112,
+          "block_out.write_bytes": 2048,
+          "block_out.write_count": 4,
+          "interrupts.triggers": 25,
+          "uart.write_count": 207,
+          "vcpu.exit_mmio_read": 465,
+          "vcpu.exit_mmio_read_agg.max_us": 2,
+          "vcpu.exit_mmio_read_agg.sum_us": 11,
+          "vcpu.exit_mmio_write": 472,
+          "vcpu.exit_mmio_write_agg.max_us": 31,
+          "vcpu.exit_mmio_write_agg.min_us": 7,
+          "vcpu.exit_mmio_write_agg.sum_us": 1575
+        },
+        "last_flush_nonzero": {
+          "block.no_avail_buffer": 2,
+          "block.queue_event_count": 27,
+          "block.read_agg.sum_us": 201,
+          "block.read_bytes": 78848,
+          "block.read_count": 21,
+          "block.write_agg.sum_us": 112,
+          "block.write_bytes": 2048,
+          "block.write_count": 4,
+          "block_in.no_avail_buffer": 1,
+          "block_in.queue_event_count": 22,
+          "block_in.read_agg.max_us": 31,
+          "block_in.read_agg.min_us": 5,
+          "block_in.read_agg.sum_us": 201,
+          "block_in.read_bytes": 78848,
+          "block_in.read_count": 21,
+          "block_out.no_avail_buffer": 1,
+          "block_out.queue_event_count": 5,
+          "block_out.write_agg.max_us": 85,
+          "block_out.write_agg.min_us": 7,
+          "block_out.write_agg.sum_us": 112,
+          "block_out.write_bytes": 2048,
+          "block_out.write_count": 4,
+          "interrupts.triggers": 25,
+          "uart.write_count": 207,
+          "vcpu.exit_mmio_read": 465,
+          "vcpu.exit_mmio_read_agg.max_us": 2,
+          "vcpu.exit_mmio_read_agg.sum_us": 11,
+          "vcpu.exit_mmio_write": 472,
+          "vcpu.exit_mmio_write_agg.max_us": 31,
+          "vcpu.exit_mmio_write_agg.min_us": 7,
+          "vcpu.exit_mmio_write_agg.sum_us": 1575
+        },
+        "status": "exit",
+        "ended_by_itself": true
+      },
+      "compute": {
+        "flushes": 2,
+        "nonzero": {
+          "block.no_avail_buffer": 2,
+          "block.queue_event_count": 50,
+          "block.read_agg.sum_us": 350,
+          "block.read_bytes": 171520,
+          "block.read_count": 44,
+          "block.write_agg.sum_us": 116,
+          "block.write_bytes": 2048,
+          "block.write_count": 4,
+          "block_in.no_avail_buffer": 1,
+          "block_in.queue_event_count": 45,
+          "block_in.read_agg.max_us": 32,
+          "block_in.read_agg.min_us": 5,
+          "block_in.read_agg.sum_us": 350,
+          "block_in.read_bytes": 171520,
+          "block_in.read_count": 44,
+          "block_out.no_avail_buffer": 1,
+          "block_out.queue_event_count": 5,
+          "block_out.write_agg.max_us": 86,
+          "block_out.write_agg.min_us": 7,
+          "block_out.write_agg.sum_us": 116,
+          "block_out.write_bytes": 2048,
+          "block_out.write_count": 4,
+          "interrupts.triggers": 48,
+          "uart.write_count": 112,
+          "vcpu.exit_mmio_read": 298,
+          "vcpu.exit_mmio_read_agg.max_us": 8,
+          "vcpu.exit_mmio_read_agg.sum_us": 19,
+          "vcpu.exit_mmio_write": 296,
+          "vcpu.exit_mmio_write_agg.max_us": 34,
+          "vcpu.exit_mmio_write_agg.min_us": 6,
+          "vcpu.exit_mmio_write_agg.sum_us": 836
+        },
+        "last_flush_nonzero": {
+          "block.no_avail_buffer": 2,
+          "block.queue_event_count": 50,
+          "block.read_agg.sum_us": 350,
+          "block.read_bytes": 171520,
+          "block.read_count": 44,
+          "block.write_agg.sum_us": 116,
+          "block.write_bytes": 2048,
+          "block.write_count": 4,
+          "block_in.no_avail_buffer": 1,
+          "block_in.queue_event_count": 45,
+          "block_in.read_agg.max_us": 32,
+          "block_in.read_agg.min_us": 5,
+          "block_in.read_agg.sum_us": 350,
+          "block_in.read_bytes": 171520,
+          "block_in.read_count": 44,
+          "block_out.no_avail_buffer": 1,
+          "block_out.queue_event_count": 5,
+          "block_out.write_agg.max_us": 86,
+          "block_out.write_agg.min_us": 7,
+          "block_out.write_agg.sum_us": 116,
+          "block_out.write_bytes": 2048,
+          "block_out.write_count": 4,
+          "interrupts.triggers": 48,
+          "uart.write_count": 112,
+          "vcpu.exit_mmio_read": 298,
+          "vcpu.exit_mmio_read_agg.max_us": 8,
+          "vcpu.exit_mmio_read_agg.sum_us": 19,
+          "vcpu.exit_mmio_write": 296,
+          "vcpu.exit_mmio_write_agg.max_us": 34,
+          "vcpu.exit_mmio_write_agg.min_us": 6,
+          "vcpu.exit_mmio_write_agg.sum_us": 836
+        },
+        "status": "exit",
+        "ended_by_itself": true
+      },
+      "output_limit": {
+        "flushes": 2,
+        "nonzero": {
+          "block.no_avail_buffer": 2,
+          "block.queue_event_count": 86,
+          "block.read_agg.sum_us": 208,
+          "block.read_bytes": 70656,
+          "block.read_count": 19,
+          "block.write_agg.sum_us": 766,
+          "block.write_bytes": 82432,
+          "block.write_count": 65,
+          "block_in.no_avail_buffer": 1,
+          "block_in.queue_event_count": 20,
+          "block_in.read_agg.max_us": 35,
+          "block_in.read_agg.min_us": 6,
+          "block_in.read_agg.sum_us": 208,
+          "block_in.read_bytes": 70656,
+          "block_in.read_count": 19,
+          "block_out.no_avail_buffer": 1,
+          "block_out.queue_event_count": 66,
+          "block_out.write_agg.max_us": 74,
+          "block_out.write_agg.min_us": 7,
+          "block_out.write_agg.sum_us": 766,
+          "block_out.write_bytes": 82432,
+          "block_out.write_count": 65,
+          "interrupts.triggers": 84,
+          "uart.write_count": 115,
+          "vcpu.exit_mmio_read": 341,
+          "vcpu.exit_mmio_read_agg.max_us": 15,
+          "vcpu.exit_mmio_read_agg.sum_us": 33,
+          "vcpu.exit_mmio_write": 319,
+          "vcpu.exit_mmio_write_agg.max_us": 33,
+          "vcpu.exit_mmio_write_agg.sum_us": 954
+        },
+        "last_flush_nonzero": {
+          "block.no_avail_buffer": 2,
+          "block.queue_event_count": 86,
+          "block.read_agg.sum_us": 208,
+          "block.read_bytes": 70656,
+          "block.read_count": 19,
+          "block.write_agg.sum_us": 766,
+          "block.write_bytes": 82432,
+          "block.write_count": 65,
+          "block_in.no_avail_buffer": 1,
+          "block_in.queue_event_count": 20,
+          "block_in.read_agg.max_us": 35,
+          "block_in.read_agg.min_us": 6,
+          "block_in.read_agg.sum_us": 208,
+          "block_in.read_bytes": 70656,
+          "block_in.read_count": 19,
+          "block_out.no_avail_buffer": 1,
+          "block_out.queue_event_count": 66,
+          "block_out.write_agg.max_us": 74,
+          "block_out.write_agg.min_us": 7,
+          "block_out.write_agg.sum_us": 766,
+          "block_out.write_bytes": 82432,
+          "block_out.write_count": 65,
+          "interrupts.triggers": 84,
+          "uart.write_count": 115,
+          "vcpu.exit_mmio_read": 341,
+          "vcpu.exit_mmio_read_agg.max_us": 15,
+          "vcpu.exit_mmio_read_agg.sum_us": 33,
+          "vcpu.exit_mmio_write": 319,
+          "vcpu.exit_mmio_write_agg.max_us": 33,
+          "vcpu.exit_mmio_write_agg.sum_us": 954
+        },
+        "status": "output-limit",
+        "ended_by_itself": false
+      },
+      "grant_write": {
+        "flushes": 2,
+        "nonzero": {
+          "block.no_avail_buffer": 2,
+          "block.queue_event_count": 79,
+          "block.read_agg.sum_us": 568,
+          "block.read_bytes": 270848,
+          "block.read_count": 69,
+          "block.write_agg.sum_us": 162,
+          "block.write_bytes": 4096,
+          "block.write_count": 8,
+          "block_in.no_avail_buffer": 1,
+          "block_in.queue_event_count": 70,
+          "block_in.read_agg.max_us": 31,
+          "block_in.read_agg.min_us": 4,
+          "block_in.read_agg.sum_us": 568,
+          "block_in.read_bytes": 270848,
+          "block_in.read_count": 69,
+          "block_out.no_avail_buffer": 1,
+          "block_out.queue_event_count": 9,
+          "block_out.write_agg.max_us": 85,
+          "block_out.write_agg.min_us": 7,
+          "block_out.write_agg.sum_us": 162,
+          "block_out.write_bytes": 4096,
+          "block_out.write_count": 8,
+          "interrupts.triggers": 77,
+          "uart.write_count": 112,
+          "vcpu.exit_mmio_read": 327,
+          "vcpu.exit_mmio_read_agg.max_us": 2,
+          "vcpu.exit_mmio_read_agg.sum_us": 11,
+          "vcpu.exit_mmio_write": 316,
+          "vcpu.exit_mmio_write_agg.max_us": 38,
+          "vcpu.exit_mmio_write_agg.min_us": 6,
+          "vcpu.exit_mmio_write_agg.sum_us": 981
+        },
+        "last_flush_nonzero": {
+          "block.no_avail_buffer": 2,
+          "block.queue_event_count": 79,
+          "block.read_agg.sum_us": 568,
+          "block.read_bytes": 270848,
+          "block.read_count": 69,
+          "block.write_agg.sum_us": 162,
+          "block.write_bytes": 4096,
+          "block.write_count": 8,
+          "block_in.no_avail_buffer": 1,
+          "block_in.queue_event_count": 70,
+          "block_in.read_agg.max_us": 31,
+          "block_in.read_agg.min_us": 4,
+          "block_in.read_agg.sum_us": 568,
+          "block_in.read_bytes": 270848,
+          "block_in.read_count": 69,
+          "block_out.no_avail_buffer": 1,
+          "block_out.queue_event_count": 9,
+          "block_out.write_agg.max_us": 85,
+          "block_out.write_agg.min_us": 7,
+          "block_out.write_agg.sum_us": 162,
+          "block_out.write_bytes": 4096,
+          "block_out.write_count": 8,
+          "interrupts.triggers": 77,
+          "uart.write_count": 112,
+          "vcpu.exit_mmio_read": 327,
+          "vcpu.exit_mmio_read_agg.max_us": 2,
+          "vcpu.exit_mmio_read_agg.sum_us": 11,
+          "vcpu.exit_mmio_write": 316,
+          "vcpu.exit_mmio_write_agg.max_us": 38,
+          "vcpu.exit_mmio_write_agg.min_us": 6,
+          "vcpu.exit_mmio_write_agg.sum_us": 981
+        },
+        "status": "exit",
+        "ended_by_itself": true
+      },
+      "trap": {
+        "flushes": 2,
+        "nonzero": {
+          "block.no_avail_buffer": 2,
+          "block.queue_event_count": 27,
+          "block.read_agg.sum_us": 183,
+          "block.read_bytes": 78848,
+          "block.read_count": 21,
+          "block.write_agg.sum_us": 124,
+          "block.write_bytes": 2048,
+          "block.write_count": 4,
+          "block_in.no_avail_buffer": 1,
+          "block_in.queue_event_count": 22,
+          "block_in.read_agg.max_us": 30,
+          "block_in.read_agg.min_us": 5,
+          "block_in.read_agg.sum_us": 183,
+          "block_in.read_bytes": 78848,
+          "block_in.read_count": 21,
+          "block_out.no_avail_buffer": 1,
+          "block_out.queue_event_count": 5,
+          "block_out.write_agg.max_us": 88,
+          "block_out.write_agg.min_us": 7,
+          "block_out.write_agg.sum_us": 124,
+          "block_out.write_bytes": 2048,
+          "block_out.write_count": 4,
+          "interrupts.triggers": 25,
+          "uart.write_count": 219,
+          "vcpu.exit_mmio_read": 489,
+          "vcpu.exit_mmio_read_agg.max_us": 3,
+          "vcpu.exit_mmio_read_agg.sum_us": 12,
+          "vcpu.exit_mmio_write": 496,
+          "vcpu.exit_mmio_write_agg.max_us": 28,
+          "vcpu.exit_mmio_write_agg.sum_us": 1452
+        },
+        "last_flush_nonzero": {
+          "block.no_avail_buffer": 2,
+          "block.queue_event_count": 27,
+          "block.read_agg.sum_us": 183,
+          "block.read_bytes": 78848,
+          "block.read_count": 21,
+          "block.write_agg.sum_us": 124,
+          "block.write_bytes": 2048,
+          "block.write_count": 4,
+          "block_in.no_avail_buffer": 1,
+          "block_in.queue_event_count": 22,
+          "block_in.read_agg.max_us": 30,
+          "block_in.read_agg.min_us": 5,
+          "block_in.read_agg.sum_us": 183,
+          "block_in.read_bytes": 78848,
+          "block_in.read_count": 21,
+          "block_out.no_avail_buffer": 1,
+          "block_out.queue_event_count": 5,
+          "block_out.write_agg.max_us": 88,
+          "block_out.write_agg.min_us": 7,
+          "block_out.write_agg.sum_us": 124,
+          "block_out.write_bytes": 2048,
+          "block_out.write_count": 4,
+          "interrupts.triggers": 25,
+          "uart.write_count": 219,
+          "vcpu.exit_mmio_read": 489,
+          "vcpu.exit_mmio_read_agg.max_us": 3,
+          "vcpu.exit_mmio_read_agg.sum_us": 12,
+          "vcpu.exit_mmio_write": 496,
+          "vcpu.exit_mmio_write_agg.max_us": 28,
+          "vcpu.exit_mmio_write_agg.sum_us": 1452
+        },
+        "status": "trap",
+        "ended_by_itself": true
+      },
+      "cpu_limit": {
+        "flushes": 1,
+        "nonzero": {},
+        "last_flush_nonzero": {},
+        "status": "cpu-limit",
+        "ended_by_itself": false
+      }
+    }
+  }
+}
