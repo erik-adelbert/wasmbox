@@ -645,7 +645,7 @@ class TestImports(unittest.TestCase):
         import subprocess
         # Against what the bare interpreter already holds (a site hook may load some).
         code = ("import sys; sys.path.insert(0, %r); had = set(sys.modules); import wbcli; "
-                "print(' '.join(m for m in ('ctypes', 'wbjail', 'platform', 'secrets') "
+                "print(' '.join(m for m in ('ctypes', 'wbjail', 'platform', 'secrets', 'hashlib', '_hashlib') "
                 "if m in sys.modules and m not in had))"
                 % os.path.dirname(os.path.abspath(__file__)))
         r = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True)

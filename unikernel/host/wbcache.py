@@ -18,7 +18,6 @@
   entries go first (a hit touches its .json). Concurrent compiles of one key race harmlessly:
   the last rename wins, with the same bytes.
 """
-import hashlib
 import json
 import os
 import stat
@@ -108,7 +107,7 @@ def bundle_identity(bundle):
     wamrc.txt records. A compile checks the files against SHA256SUMS first (verify_bundle)."""
     try:
         with open(os.path.join(bundle, "SHA256SUMS"), "rb") as f:
-            sums = hashlib.sha256(f.read()).hexdigest()
+            sums = wbaot.sha256(f.read()).hexdigest()
         with open(os.path.join(bundle, "wamrc.txt")) as f:
             image = [ln.split()[-1] for ln in f.read().splitlines() if ln.startswith("image:")]
     except OSError as e:
@@ -119,7 +118,7 @@ def bundle_identity(bundle):
 
 
 def key(module_sha256, bundle_sums, image_digest, flags=wbaot.WAMRC_FLAGS):
-    h = hashlib.sha256()
+    h = wbaot.sha256()
     for part in ("wasmbox-aot-cache", str(VERSION), module_sha256, bundle_sums, image_digest) \
             + tuple(flags):
         h.update(part.encode() + b"\0")
@@ -169,7 +168,7 @@ def get(cache, k):
         if not isinstance(m, dict) or m.get("v") != VERSION:
             raise wbaot.CompileError("metadata of another version")
         data = wbaot.read_output(aot)
-        if len(data) != m.get("size") or hashlib.sha256(data).hexdigest() != m.get("sha256"):
+        if len(data) != m.get("size") or wbaot.sha256(data).hexdigest() != m.get("sha256"):
             raise wbaot.CompileError("the .aot doesn't match its recorded sha256")
     except FileNotFoundError:
         remove(cache, k)
@@ -205,7 +204,7 @@ def put(cache, k, data, limit=None):
     aot, meta = _paths(cache, k)
     _write_atomic(cache, aot, data)
     _write_atomic(cache, meta, json.dumps(
-        {"v": VERSION, "sha256": hashlib.sha256(data).hexdigest(), "size": len(data)},
+        {"v": VERSION, "sha256": wbaot.sha256(data).hexdigest(), "size": len(data)},
         sort_keys=True).encode())
     evict(cache, max_bytes() if limit is None else limit, keep=k)
 
@@ -267,7 +266,7 @@ def compiled(module_bytes, bundle, cache=None, compile_kw=None, info=None):
     info = {} if info is None else info
     limit = max_bytes()  # a bad value fails before any compile
     cache = open_dir(cache or default_dir())
-    module_sha = hashlib.sha256(module_bytes).hexdigest()
+    module_sha = wbaot.sha256(module_bytes).hexdigest()
     info["module_sha256"] = module_sha
     sums, image = bundle_identity(bundle)
     k = key(module_sha, sums, image)
@@ -285,5 +284,5 @@ def compiled(module_bytes, bundle, cache=None, compile_kw=None, info=None):
             put(cache, k, data, limit)
         except (OSError, CacheError) as e:
             info["aot_cache"] = "%s (not stored: %s)" % (why, e)
-    info["aot_sha256"] = hashlib.sha256(data).hexdigest()
+    info["aot_sha256"] = wbaot.sha256(data).hexdigest()
     return data
