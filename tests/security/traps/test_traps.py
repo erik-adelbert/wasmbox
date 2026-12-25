@@ -40,6 +40,8 @@ import tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(HERE)))
+sys.path.insert(0, os.path.dirname(HERE))  # tests/security, for wbmon
+import wbmon  # noqa: E402
 HOST = os.path.join(ROOT, "unikernel", "host")
 WASMBOX = os.path.join(HOST, "wasmbox")
 sys.path.insert(0, HOST)
@@ -300,7 +302,7 @@ class Runner:
         r = {}
         if os.path.exists(j):
             with open(j) as f:
-                r = json.load(f)
+                r = wbmon.note(json.load(f))
         c = b""
         if os.path.exists(con):
             with open(con, "rb") as f:
@@ -347,6 +349,7 @@ def main():
                        err[-300:], con[-400:]))
     finally:
         shutil.rmtree(scratch, ignore_errors=True)
+    wbmon.report(check)
     print("test_traps: %d/%d passed" % (count - len(failures), count))
     return 1 if failures else 0
 

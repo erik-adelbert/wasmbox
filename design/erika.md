@@ -705,6 +705,23 @@ past the output disk's size. The checks are in a protected test.
   gh pr merge 263 --squash --auto
   ```
 
+## 6w. The security suites under Firecracker: sign it (#240)
+
+CI builds the fuel and AOT kernels for Firecracker, and the Pi runs eight security suites a
+second time with Firecracker as the monitor. The Pi's job grows from about 47 to about 65
+minutes a push. The workflow change is a commit in your checkout that Claude can't push:
+your `git push` carries it, so don't pull first.
+
+- [ ] On your Mac, in the repo:
+  ```bash
+  git switch test/240-fc-suites
+  make lock
+  git add harness.lock
+  git commit -S -m "chore(harness): lock for the suites under Firecracker"
+  git push
+  gh pr merge PRNUM --squash --auto
+  ```
+
 ## 7. Your recurring role
 
 - Sign PRs labeled `harness`. Claude pushes them with a stale `harness.lock` (the hooks only warn),

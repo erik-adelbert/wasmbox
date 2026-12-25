@@ -26,6 +26,8 @@ import tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(HERE)))
+sys.path.insert(0, os.path.dirname(HERE))  # tests/security, for wbmon
+import wbmon  # noqa: E402
 WASMBOX = os.path.join(ROOT, "unikernel", "host", "wasmbox")
 SCRATCH = tempfile.mkdtemp(prefix="wasmbox-sec.")
 failures, count = [], 0
@@ -102,10 +104,12 @@ def bound(what, r, past_ms):
 
 def run(mod, *flags):
     j = os.path.join(SCRATCH, "r.json")
+    if os.path.exists(j):  # a run that writes no result must not be read as the last one
+        os.remove(j)
     p = subprocess.run([sys.executable, WASMBOX, "run", "--json", j, *flags, mod],
                        capture_output=True, timeout=900)
     with open(j) as f:
-        return p, json.load(f)
+        return p, wbmon.note(json.load(f))
 
 
 LOOP = b"\x03\x40\x0c\x00\x0b"  # loop br 0 end
@@ -160,5 +164,6 @@ p, r = run(os.path.join(SCRATCH, "wrongsig.wasm"), "--fuel", "1000000", "--timeo
 check("fuel: calling an import left unlinked (wrong signature) is a trap, not fuel",
       r["status"] == "trap" and p.returncode == 125, r)
 
+wbmon.report(check)
 print("test_cpu: %d/%d passed" % (count - len(failures), count))
 sys.exit(1 if failures else 0)

@@ -24,6 +24,8 @@ import tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(HERE)))
+sys.path.insert(0, os.path.dirname(HERE))  # tests/security, for wbmon
+import wbmon  # noqa: E402
 HOST = os.path.join(ROOT, "unikernel", "host")
 WASMBOX = os.path.join(HOST, "wasmbox")
 WASMBOX_TEST = os.path.join(os.path.dirname(HOST), "tests", "wasmbox-test")  # --input-disk
@@ -107,11 +109,13 @@ def module(path, writes=(), code=0, pages=1, max_pages=None, grow=False, start=F
 
 def run(mod, *flags):
     j = os.path.join(SCRATCH, "r.json")
+    if os.path.exists(j):  # a run that writes no result must not be read as the last one
+        os.remove(j)
     cli = WASMBOX_TEST if "--input-disk" in flags else WASMBOX
     p = subprocess.run([sys.executable, cli, "run", "--json", j, *flags, mod],
                        capture_output=True, timeout=900)
     with open(j) as f:
-        return p, json.load(f)
+        return p, wbmon.note(json.load(f))
 
 
 # --- a valid run first: the crafted disks start from it ----------------------------------------
@@ -445,5 +449,6 @@ p, r = run(mod, "--input-disk", good, "--kernel", elsewhere)
 check("control: a kernel outside out/ boots an unmarked crafted disk", r["status"] == "exit"
       and r["code"] == 3, r)
 
+wbmon.report(check)
 print("test_runio: %d/%d passed" % (count - len(failures), count))
 sys.exit(1 if failures else 0)

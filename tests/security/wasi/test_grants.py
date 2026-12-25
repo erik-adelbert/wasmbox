@@ -26,6 +26,8 @@ import tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(HERE)))
+sys.path.insert(0, os.path.dirname(HERE))  # tests/security, for wbmon
+import wbmon  # noqa: E402
 HOST = os.path.join(ROOT, "unikernel", "host")
 WASMBOX = os.path.join(HOST, "wasmbox")
 WASMBOX_TEST = os.path.join(os.path.dirname(HOST), "tests", "wasmbox-test")  # --input-disk
@@ -200,7 +202,7 @@ def run(mod, *flags):
     r = {"status": "usage"}
     if os.path.exists(j):
         with open(j) as f:
-            r = json.load(f)
+            r = wbmon.note(json.load(f))
     return p, r
 
 
@@ -739,5 +741,6 @@ out = wbio.parse_output(path, size)
 check("output: a skip record after a grant's records voids them", out.trees[0]["skip"] ==
       (2, 5, 0), out.trees)
 
+wbmon.report(check)
 print("test_grants: %d/%d passed" % (count - len(failures), count))
 sys.exit(1 if failures else 0)
