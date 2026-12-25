@@ -18,6 +18,8 @@ For each limit, a module that crosses it, run through `wasmbox run` cold, interp
 - --memory M: a module that grows memory one page at a time until memory.grow returns -1, then
   exits with the pages it reached. memory.grow fails synchronously: the check is that the
   module never holds more than M, so no latency applies.
+Where the host can run Firecracker (ADR 0013), every subject runs under it as well, in the
+same rounds (results_firecracker; its qemu_cpu_ms is Firecracker's CPU time).
 Cold runs only: a pooled slot enforces the same limits in the same code (ADR 0006).
 Benchmarks don't run per merge (bench/README.md). Needs qemu-system-aarch64 and KVM (or
 --allow-tcg, whose numbers aren't to be published: CLAUDE.md), the product and aot kernels and
@@ -131,7 +133,7 @@ EXACT = module(b"\x03\x40" + WRITE + b"\x20\x00\x41\x01\x6a\x22\x00\x41" +
 GROW = module(b"\x03\x40\x41\x01\x40\x00\x41\x7f\x46\x04\x40\x3f\x00\x10\x01\x0b\x0c\x00\x0b")
 
 
-def run_once(scratch, wasm, mode, flags, env):
+def run_once(scratch, wasm, mode, flags, env, monitor="qemu"):
     path = os.path.join(scratch, "m.wasm")
     with open(path, "wb") as f:
         f.write(wasm)
@@ -139,6 +141,7 @@ def run_once(scratch, wasm, mode, flags, env):
     if os.path.exists(j):
         os.remove(j)
     p = subprocess.run([sys.executable, WASMBOX, "run", "--json", j, "--thp", "off",
+                        "--monitor", monitor,
                         "--aot" if mode == "aot" else "--interp"] + flags + [path],
                        capture_output=True, timeout=600, env=env)
     try:
@@ -146,8 +149,9 @@ def run_once(scratch, wasm, mode, flags, env):
             r = m1.note_filter(json.load(f))
     except (OSError, ValueError):
         m1.die("no result: %s" % m1.public(p.stderr.decode(errors="replace")[-400:]))
-    if r.get("mode") != mode:
-        m1.die("ran %s, not %s" % (r.get("mode"), mode))
+    if r.get("mode") != mode or r.get("monitor") != monitor:
+        m1.die("ran %s under %s, not %s under %s" % (r.get("mode"), r.get("monitor"), mode,
+                                                     monitor))
     return {"status": r.get("status"), "code": r.get("code"), "seconds": r.get("seconds"),
             "qemu_cpu_ms": r.get("qemu_cpu_ms"), "stdout_bytes": len(p.stdout),
             "accel": r.get("accel")}
@@ -188,35 +192,43 @@ def main():
     env = dict(os.environ, PYTHONDONTWRITEBYTECODE="1",
                WASMBOX_AOT_CACHE=os.path.join(scratch, "aotcache"))
     cpufreq_before = m1.cpufreq()
-    keys = [(s, m) for s in SUBJECTS for m in ("interp", "aot")]
+    # #241: every subject again with Firecracker as the monitor, where this host can.
+    fc_why = m1.fc_ready(wbcli, "kvm" if kvm else "tcg")
+    if not fc_why:  # compiled runs need its aot kernel too
+        fc_why = wbcli.fc_missing(argparse.Namespace(accel="kvm", kernel=None, pool=None,
+                                                     fuel=None, aot=True, qemu_filter=None))
+    print("bench: Firecracker: %s" % (fc_why or "measured beside QEMU"), file=sys.stderr)
+    monitors = ("qemu",) if fc_why else ("qemu", "firecracker")
+    keys = [(s, m, mon) for s in SUBJECTS for m in ("interp", "aot") for mon in monitors]
     samples = {k: [] for k in keys}
     try:
-        for s, m in keys:  # warm-up: compiles each module once into the cache
-            run_once(scratch, SUBJECTS[s][0], m, SUBJECTS[s][1], env)
+        for s, m, mon in keys:  # warm-up: compiles each module once into the cache
+            run_once(scratch, SUBJECTS[s][0], m, SUBJECTS[s][1], env, mon)
         disk0 = m1.diskstats()
         for i in range(a.runs):
             k0 = i % len(keys)
-            for s, m in keys[k0:] + keys[:k0]:
-                r = run_once(scratch, SUBJECTS[s][0], m, SUBJECTS[s][1], env)
+            for s, m, mon in keys[k0:] + keys[:k0]:
+                r = run_once(scratch, SUBJECTS[s][0], m, SUBJECTS[s][1], env, mon)
                 if r["status"] != SUBJECTS[s][2]:
-                    m1.die("%s %s: status %s, expected %s (%s)" % (s, m, r["status"],
-                                                                   SUBJECTS[s][2], r))
+                    m1.die("%s %s %s: status %s, expected %s (%s)" % (
+                        s, m, mon, r["status"], SUBJECTS[s][2], r))
                 if s == "cpu" and (r["qemu_cpu_ms"] is None or
                                    r["qemu_cpu_ms"] >= BACKSTOP_S * 1000):
-                    m1.die("cpu %s: QEMU's CPU time %s: the backstop, not the poll" %
-                           (m, r["qemu_cpu_ms"]))
-                samples[(s, m)].append(r)
+                    m1.die("cpu %s %s: the monitor's CPU time %s: the backstop, not the poll" %
+                           (m, mon, r["qemu_cpu_ms"]))
+                samples[(s, m, mon)].append(r)
         disk_io = m1.disk_delta(disk0, m1.diskstats())
     finally:
         shutil.rmtree(scratch, ignore_errors=True)
 
-    res = {}
-    for m in ("interp", "aot"):
-        t = samples[("timeout", m)]
-        c = samples[("cpu", m)]
-        fl = samples[("output_flood", m)]
-        ex = samples[("output_exact", m)]
-        mem = samples[("memory", m)]
+    by_monitor = {}
+    for mon, m in ((mon, m) for mon in monitors for m in ("interp", "aot")):
+        res = by_monitor.setdefault(mon, {})
+        t = samples[("timeout", m, mon)]
+        c = samples[("cpu", m, mon)]
+        fl = samples[("output_flood", m, mon)]
+        ex = samples[("output_exact", m, mon)]
+        mem = samples[("memory", m, mon)]
         res[m] = {
             "timeout": {"overshoot_s": m1.stats([round(x["seconds"] - TIMEOUT_S, 3) for x in t])},
             "cpu": {"overshoot_ms": m1.stats([x["qemu_cpu_ms"] - CPU_MS for x in c
@@ -230,15 +242,15 @@ def main():
             "memory": {"pages_reached": sorted({x["code"] for x in mem}),
                        "expected_pages": MEMORY_MIB * 16},
         }
-        print("bench: %-6s timeout +%.3f s, cpu +%d ms, output %d bytes (cap %d), stop %+.3f s, "
+        print("bench: %-11s %-6s timeout +%.3f s, cpu +%d ms, output %d bytes (cap %d), stop %+.3f s, "
               "memory %s pages (limit %d)" % (
-                  m, res[m]["timeout"]["overshoot_s"]["median"],
+                  mon, m, res[m]["timeout"]["overshoot_s"]["median"],
                   res[m]["cpu"]["overshoot_ms"]["median"], res[m]["output"]["bytes_received_max"],
                   MAX_OUTPUT, res[m]["output"]["stop_cost_s"], res[m]["memory"]["pages_reached"],
                   MEMORY_MIB * 16), file=sys.stderr)
         if res[m]["output"]["bytes_received_max"] > MAX_OUTPUT or \
                 res[m]["memory"]["pages_reached"] != [MEMORY_MIB * 16]:
-            m1.die("%s: a limit didn't hold: %s" % (m, res[m]))
+            m1.die("%s %s: a limit didn't hold: %s" % (mon, m, res[m]))
 
     commit = m1.sh(["git", "-C", ROOT, "rev-parse", "HEAD"]) or os.environ.get("GITHUB_SHA")
     now = datetime.datetime.now(datetime.timezone.utc)
@@ -263,8 +275,11 @@ def main():
         "params": {"runs": a.runs, "timeout_s": TIMEOUT_S, "cpu_ms": CPU_MS,
                    "max_output": MAX_OUTPUT, "memory_mib": MEMORY_MIB},
         "method": METHOD,
-        "results": res,
-        "samples": {"%s_%s" % k: v for k, v in samples.items()},
+        "results": by_monitor["qemu"],
+        # The same under Firecracker (#241), or why this host didn't measure it
+        "results_firecracker": by_monitor.get("firecracker") or fc_why,
+        "samples": {"%s_%s" % k[:2] if k[2] == "qemu" else "fc_%s_%s" % k[:2]: v
+                    for k, v in samples.items()},
         "disk_io": disk_io,
         "filesystems": {"tmp": m1.fs_of(tempfile.gettempdir()), "work": m1.fs_of(work)},
     })

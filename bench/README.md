@@ -597,6 +597,26 @@ What it means for ADR 0009 (#123):
   both modes to it). QEMU's peak RSS was lower under AOT: 142 against 320 MiB for CPython, 56
   against 78 MiB for QuickJS (medians of the work runs).
 
+## M3.6: Firecracker beside QEMU (#241)
+
+No bench of its own: three of the benches above measure Firecracker in the same rounds as
+QEMU, on one commit, where the host can run it (arm64 Linux with KVM, `unikernel/build.sh fc
+fcaot`). Each result says whether it did, or why not.
+
+| What | Bench | In the result |
+|---|---|---|
+| cold start end to end, against cold and pooled QEMU; the monitor's peak RSS | `m2_coldstart.py` | `cli.fc` and `cli_thp_off.fc` beside `cold` and `pooled`; `cli_firecracker` |
+| CPU-bound work | `m2_cpu.py` | `results.fc_product`, `overhead.fc_product` against the product kernel under QEMU; `firecracker` |
+| limits (timeout, CPU, output, memory), interpreted and `--aot` | `m3_limits.py` | `results_firecracker` beside `results` |
+
+The Firecracker subject is `wasmbox run --monitor firecracker`, as a user gets it: the
+pinned binary, its jail, WasmBox's seccomp filter for it. In the CLI's JSON the fields named
+for QEMU (`qemu_cpu_ms`, `qemu_peak_rss_kib`) are the monitor's, Firecracker's here. CI's
+artifact drops the binary's exec bit; a bench sets it back only where the file's SHA-256 is
+the one the build recorded beside it.
+
+No results yet: the next manual run on the Pi gives the first (`design/erika.md` 6x).
+
 ## M2: baselines (#45)
 
 `bench/m2_baselines.py` compares WasmBox (cold, and pooled) with WAMR's iwasm, and with wasmtime

@@ -80,6 +80,11 @@ METHOD = {
     "cli": "The product path end to end. A `wasmbox pool --size 2` runs beside the bench, in its "
            "own cgroup when the runner delegates one (pool_cgroup). Each round, in a shuffled "
            "order: `wasmbox run --json hello.wasm` (cold) and the same with --pool (pooled), "
+           "and, where the host can (cli_firecracker), a third subject, fc: the same cold run "
+           "with --monitor firecracker, on the fc kernel, under its jail and WasmBox's filter "
+           "for it (ADR 0013; its qemu_peak_rss_kib is Firecracker's peak RSS, which can't read "
+           "below what the CLI itself held when it forked: the kernel carries that mark across "
+           "exec, about 16 MiB where tried), "
            "each with the product's defaults for its path: cold sizes guest RAM for the module, "
            "a slot has the pool's --guest-ram (guest_ram_mib per run; pool_limits). t_cli_ms "
            "is the CLI process from spawn to exit, so it includes Python's start (both alike). "
@@ -416,9 +421,10 @@ def bytecode_current(src):
         word(8) == int(st.st_mtime) & 0xFFFFFFFF and word(12) == st.st_size & 0xFFFFFFFF
 
 
-def cli_bench(accel, runs, warmup, rng, tmp, thp="host", qfilter=None):
+def cli_bench(accel, runs, warmup, rng, tmp, thp="host", qfilter=None, fc=False):
     """The "cli" section: `wasmbox run` cold against pooled, end to end (METHOD["cli"]); thp:
-    the pool's and the CLI's --thp; qfilter: their --qemu-filter, None for the default."""
+    the pool's and the CLI's --thp; qfilter: their --qemu-filter, None for the default; fc:
+    a third subject, the same cold run with Firecracker as the monitor (#241)."""
     tag = thp + ("-filter-" + qfilter if qfilter else "")
     asked = ["--qemu-filter", qfilter] if qfilter else []
     cli = os.path.join(ROOT, "unikernel", "host", "wasmbox")
@@ -501,11 +507,13 @@ def cli_bench(accel, runs, warmup, rng, tmp, thp="host", qfilter=None):
             out.append(m)
         return out
 
-    def one(pooled):
+    def one(kind):
+        pooled, monitor = kind == "pooled", "firecracker" if kind == "fc" else "qemu"
         j = os.path.join(tmp, "cli.json")
         if os.path.exists(j):
             os.remove(j)
-        cmd = [sys.executable, cli, "run", "--json", j, "--accel", accel, "--thp", thp] + asked
+        cmd = [sys.executable, cli, "run", "--json", j, "--accel", accel, "--thp", thp,
+               "--monitor", monitor] + (asked if monitor == "qemu" else [])
         if pooled:
             cmd += ["--pool", sock]
         t0 = time.monotonic()
@@ -526,8 +534,10 @@ def cli_bench(accel, runs, warmup, rng, tmp, thp="host", qfilter=None):
         if not qfilter:  # the header's qemu_filter_cli: the default sections only
             m1.note_filter(res)
         if res.get("status") != "exit" or res.get("code") != 0 or res.get("thp") != thp or \
-                stdout != b"hello from wasm\n":
+                stdout != b"hello from wasm\n" or res.get("monitor") != monitor:
             m1.die("cli run failed: %s %s" % (res, stderr[-500:]))
+        if monitor != "qemu":  # no QEMU, no allowlist of QEMU's: its own filter instead
+            return t0, t_cli, res
         filters.add(res.get("qemu_filter", "not reported"))
         if qfilter and res.get("qemu_filter") != qfilter:
             m1.die("cli run asked for --qemu-filter %s and reports %r" % (
@@ -550,20 +560,22 @@ def cli_bench(accel, runs, warmup, rng, tmp, thp="host", qfilter=None):
         return out
 
     samples = {"cold": [], "pooled": []}
+    if fc:
+        samples["fc"] = []
     refill, ages, mem, fallbacks = [], [], [], 0
     filters = set()  # what this section's runs reported: one value, or the comparison is off
     try:
         limits = full()["limits"]
-        one(False)  # unmeasured: the CLI's bytecode is written here (METHOD["cli"])
+        one("cold")  # unmeasured: the CLI's bytecode is written here (METHOD["cli"])
         cached = bytecode_current(wasmbox.__file__)
         for rnd in range(warmup + runs):
-            order = ["cold", "pooled"]
+            order = sorted(samples)
             rng.shuffle(order)
             for n in order:
                 full()
                 if rnd >= warmup and n == "pooled":
                     mem += paused_memory()
-                t_spawn, t_cli, res = one(n == "pooled")
+                t_spawn, t_cli, res = one(n)
                 if n == "pooled":
                     if res.get("path") != "pooled":
                         fallbacks += 1
@@ -624,9 +636,16 @@ def cli_bench(accel, runs, warmup, rng, tmp, thp="host", qfilter=None):
         for k in ("rss_anon_kib", "pss_kib", "rss_kib", "cgroup_anon_kib", "cgroup_file_kib")
         if any(m.get(k) is not None for m in mem)}
     pm = out["paused_slot_memory"]
-    if samples["cold"] and all(x["qemu_peak_rss_kib"] for x in samples["cold"]):
-        out["cold"]["qemu_peak_rss_kib"] = m1.stats([x["qemu_peak_rss_kib"]
-                                                     for x in samples["cold"]])
+    for n in ("cold", "fc"):  # the monitor's peak RSS (the CLI names the field for QEMU)
+        if samples.get(n) and all(x["qemu_peak_rss_kib"] for x in samples[n]):
+            out[n]["qemu_peak_rss_kib"] = m1.stats([x["qemu_peak_rss_kib"]
+                                                    for x in samples[n]])
+    if fc:
+        print("bench: cli (THP %s) Firecracker cold %7.1f ms (CLI, median); run %.1f ms; peak "
+              "RSS %s KiB" % (thp, out["fc"]["t_cli_ms"]["median"],
+                              out["fc"]["seconds_ms"]["median"],
+                              out["fc"].get("qemu_peak_rss_kib", {}).get("median")),
+              file=sys.stderr)
     print("bench: cli (THP %s, allowlist %s) cold %7.1f ms  pooled %7.1f ms (CLI, medians); runs %.1f / %.1f ms; "
           "refill %.1f ms; paused slot: anon %s KiB, pss %s KiB%s" % (
               thp, out["qemu_filter"], out["cold"]["t_cli_ms"]["median"], out["pooled"]["t_cli_ms"]["median"],
@@ -767,9 +786,13 @@ def main():
         cli_order = sorted(legs)
         rng.shuffle(cli_order)  # none always last (a warmer cache, cpufreq drift)
         clis = {}
+        fc_why = m1.fc_ready(wasmbox, accel)
+        print("bench: Firecracker beside QEMU in the cli sections: %s" % (fc_why or "yes"),
+              file=sys.stderr)
         for leg in cli_order:
             thp, qfilter = legs[leg]
-            clis[leg] = cli_bench(accel, a.runs, a.warmup, rng, tmp, thp, qfilter)
+            clis[leg] = cli_bench(accel, a.runs, a.warmup, rng, tmp, thp, qfilter,
+                                  fc=not fc_why and not qfilter)
             clis[leg]["cpufreq_after"] = m1.cpufreq()
         cli_result, cli_thp_off = clis["host"], clis["off"]
         cli_filter_off = clis.get("filter-off")
@@ -811,6 +834,8 @@ def main():
         # None where the list doesn't apply (emulation, another architecture)
         "cli_filter_off": cli_filter_off,
         "cli_order": cli_order,
+        # The "fc" subject of cli and cli_thp_off: there, or why not (ADR 0013, #241)
+        "cli_firecracker": fc_why or "measured",
     })
     path = a.out or os.path.join(
         ROOT, "bench", "results",
