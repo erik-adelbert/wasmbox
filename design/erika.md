@@ -730,11 +730,28 @@ Firecracker beside cold and pooled QEMU (the pool decision waits for them). Star
 the bench PR for #241 is merged (Claude says when). It takes a couple of hours on the Pi;
 nothing to do meanwhile.
 
-- [ ] On your Mac, in the repo:
+- [x] On your Mac, in the repo:
   ```bash
   gh workflow run unikernel.yml --ref main
   ```
   Then tell Claude "the run is started".
+
+Done 2026-12-25 (run 51733577644, all green): #240 closed; #241's numbers are in
+`bench/README.md`; #230 got half of its 22 ms back and stays open.
+
+## 6y. Decide: the pool, and the default monitor (ADR 0015, #241)
+
+On the Pi a cold Firecracker run of hello takes 262 ms end to end, a pooled QEMU run 277 ms,
+a cold QEMU run 462 ms. Firecracker's peak memory is 11 MiB against 69. Two decisions, both
+answered in the chat, no command to type:
+
+- [ ] **The pool** (`design/adr/0015-pool-after-firecracker.md`): A, B, C or D. I recommend
+  A: no Firecracker pool; with `--monitor auto` a run prefers cold Firecracker to a QEMU
+  pool; the pool stays for hosts without Firecracker. Answer "adr 15: A" (or another letter).
+- [ ] **The default monitor** (ADR 0013, decision 1): Firecracker was opt-in until #240's
+  suites passed on the Pi; they now do. Answer "default: auto" to make `--monitor auto` the
+  default (Firecracker where it runs, QEMU elsewhere, the result saying which), or
+  "default: qemu" to keep it opt-in.
 
 ## 7. Your recurring role
 

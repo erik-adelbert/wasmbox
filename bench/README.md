@@ -615,7 +615,51 @@ for QEMU (`qemu_cpu_ms`, `qemu_peak_rss_kib`) are the monitor's, Firecracker's h
 artifact drops the binary's exec bit; a bench sets it back only where the file's SHA-256 is
 the one the build recorded beside it.
 
-No results yet: the next manual run on the Pi gives the first (`design/erika.md` 6x).
+### Results on the Pi (manual run 51733577644, main at `d17c04c`)
+
+Files `*-d17c04c5195f.json`, all from one run: the Pi 4 under KVM, CPU at 1.8 GHz before and
+after each bench. Medians, middle half in brackets.
+
+**Cold start, end to end** (`m2-coldstart-20261225T074428Z-d17c04c5195f.json`, `cli`:
+`wasmbox run hello.wasm` from the shell's spawn to the CLI's exit, 15 rounds, the three taking
+turns, `--thp host`, QEMU under its allowlist, Firecracker in its jail under its filter):
+
+| | Whole run | Monitor's part | Monitor's peak RSS |
+|---|---|---|---|
+| QEMU, cold | 462 ms [459–465] | 282 ms (spawn to reaped) | 68.9 MiB |
+| QEMU, pooled | 277 ms [273–279] | 97 ms (`cont` to reaped) | not measured per run |
+| Firecracker, cold | **262 ms** [257–263] | 82 ms (spawn to reaped) | **11.2 MiB** |
+
+- A cold Firecracker run ends 15 ms before a pooled QEMU run and 200 ms before a cold one.
+  With `--thp off` the order is the same: 261 ms, against 283 pooled and 471 cold.
+- The first 169 ms of each are the CLI itself (Python starts by 68 ms, its imports end at
+  160, arguments parsed at 169), the same for all three. Under Firecracker the monitor and
+  guest are now a third of a hello run.
+- The pool's standing cost, which a cold run doesn't have: each paused slot holds 27.2 MiB of
+  anonymous memory (35.4 MiB PSS) while it waits, and refilling a slot takes 267 ms after
+  each run.
+- Peak RSS is `ru_maxrss` of the monitor's process: with `--thp off` QEMU's is 46.4 MiB and
+  Firecracker's unchanged. A pooled run's peak isn't in this result per run.
+
+**CPU-bound work** (`m2-cpu-20261225T074220Z-d17c04c5195f.json`, `cpu_work` 2000 rounds, 5
+runs): 4.201 s of work under Firecracker against 4.192 s under QEMU (+0.2%, inside the
+runs' spread). The guest's code is the same and both use KVM, so none was expected. The
+start it is net of: 0.091 s against 0.292 s.
+
+**Limits** (`m3-limits-20261225T080159Z-d17c04c5195f.json`, 20 runs each):
+
+| | QEMU, interpreted | QEMU, `--aot` | Firecracker, interpreted | Firecracker, `--aot` |
+|---|---|---|---|---|
+| past a 2 s timeout | 13 ms (max 15) | 13 ms (max 16) | 8.5 ms (max 11) | 8 ms (max 11) |
+| past a 1500 ms CPU limit | 33 ms (max 39) | 32 ms (max 49) | 25 ms (max 27) | 26 ms (max 28) |
+| a run stopped at 64 KiB of output | 0.306 s | 0.307 s | 0.086 s | 0.089 s |
+| pages reached under a 4 MiB limit | 64 of 64 | 64 of 64 | 64 of 64 | 64 of 64 |
+
+Every limit holds under Firecracker inside #181's 100 ms bound, a little tighter than under
+QEMU; the output cap delivers the same 65408 bytes.
+
+Not measured here: AOT's speed under Firecracker (`aot.py` runs QEMU only; the guest code
+is the same, as for `cpu_work`), and memory per limit (`m2_mem.py`, QEMU only).
 
 ## M2: baselines (#45)
 
