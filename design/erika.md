@@ -702,7 +702,7 @@ past the output disk's size. The checks are in a protected test.
   git add harness.lock
   git commit -S -m "chore(harness): lock for the core and file-size limits"
   git push
-  gh pr merge PRNUM --squash --auto
+  gh pr merge 263 --squash --auto
   ```
 
 ## 7. Your recurring role
