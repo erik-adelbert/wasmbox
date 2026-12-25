@@ -1,6 +1,6 @@
 # ADR 0015: the pool, now that Firecracker starts cold faster
 
-- Status: proposed
+- Status: accepted (Erika, 2026-12-25: "adr 15: A")
 - Date: 2026-12-25
 - Deciders: Erika
 - Issue: #241 (milestone M3.6)

@@ -745,13 +745,49 @@ On the Pi a cold Firecracker run of hello takes 262 ms end to end, a pooled QEMU
 a cold QEMU run 462 ms. Firecracker's peak memory is 11 MiB against 69. Two decisions, both
 answered in the chat, no command to type:
 
-- [ ] **The pool** (`design/adr/0015-pool-after-firecracker.md`): A, B, C or D. I recommend
+- [x] **The pool** (`design/adr/0015-pool-after-firecracker.md`): A, B, C or D. I recommend
   A: no Firecracker pool; with `--monitor auto` a run prefers cold Firecracker to a QEMU
   pool; the pool stays for hosts without Firecracker. Answer "adr 15: A" (or another letter).
-- [ ] **The default monitor** (ADR 0013, decision 1): Firecracker was opt-in until #240's
+- [x] **The default monitor** (ADR 0013, decision 1): Firecracker was opt-in until #240's
   suites passed on the Pi; they now do. Answer "default: auto" to make `--monitor auto` the
   default (Firecracker where it runs, QEMU elsewhere, the result saying which), or
   "default: qemu" to keep it opt-in.
+
+Decided 2026-12-25: "adr 15: A, default: auto".
+
+## 6z. Pi: Firecracker's surface, second pass (#242)
+
+The last measurement of M3.6: the same trace as 6r, now under WasmBox's own filter, plus
+the guest's exit counts from Firecracker's metrics. Same procedure as 6r, same few minutes.
+**Wait until I say the script is on main and its run is green.** Not while a bench runs.
+
+- [ ] On the Pi, as your admin user. First, alone:
+  ```bash
+  sudo -v
+  ```
+- [ ] Then this block:
+  ```bash
+  cd ~
+  R=erik-adelbert/wasmbox
+  Q='.[0]|"\(.databaseId) \(.headSha)"'
+  J=databaseId,headSha
+  read -r RUN SHA < <(gh run list -R $R -w unikernel -b main -s success -L 1 --json $J -q "$Q")
+  rm -rf ~/wb-surface ~/wb-surface-work
+  git clone -q https://github.com/$R ~/wb-surface
+  git -C ~/wb-surface checkout -q "$SHA"
+  gh run download "$RUN" -R $R -n uk-m1 -D ~/wb-surface-work/out
+  (cd ~/wb-surface-work/out/firecracker && sha256sum -c SHA256SUMS)
+  chmod 755 ~/wb-surface-work/out/firecracker/firecracker
+  cd ~/wb-surface
+  grep -q metrics-path bench/m3_surface_fc.py || echo "STOP: old script, tell Claude"
+  export WASMBOX_WORK=~/wb-surface-work
+  sudo sysctl -w kernel.yama.ptrace_scope=1
+  grep -q metrics-path bench/m3_surface_fc.py && bench/m3_surface_fc.py --out ~/m3-fc2.json
+  sudo sysctl -w kernel.yama.ptrace_scope=2
+  ```
+  The last line must read `kernel.yama.ptrace_scope = 2`; if the script stops with an
+  error, run that last line by hand and paste the error to Claude. Then copy
+  `~/m3-fc2.json` into `bench/results/` on your Mac and tell Claude.
 
 ## 7. Your recurring role
 

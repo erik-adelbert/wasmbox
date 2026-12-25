@@ -733,6 +733,8 @@ Both scripts now record `opened_before_guest`: the files the monitor opened befo
 guest code, which is what its jail must allow. The host's time zone file is recorded as
 `/usr/share/zoneinfo/*`.
 
+Since #242 it also records the filter in force (per thread kind, from the build's `seccomp.json`), Firecracker's device set for WasmBox's configuration (`devices`: read from its source at the pinned version, not measured, since Firecracker has no monitor to ask without its API), and, from one more untraced run of each common workload with Firecracker's own metrics file, the exits its vCPU thread handled and each device's activity (`results.metrics`). The metrics file is added by a wrapper the script writes; the product never passes it. Not run yet with these (`design/erika.md` 6z).
+
 First run on the Pi (2026-12-24, `m3-surface-fc-20261224T211707Z-bf7c0865bcd3.json`, 6 common
 and 11 rare workloads): with the guest running, Firecracker made 19 distinct system calls
 and two `ioctl` requests (`KVM_RUN`, `TIOCGWINSZ`); 36 calls before. It opened 26 distinct

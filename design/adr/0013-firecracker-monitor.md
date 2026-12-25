@@ -52,6 +52,8 @@ Three facts from reading Firecracker shape the design:
 - The result's JSON names the monitor on every run, and a fallback under `auto` says why.
 - Until #240's suites pass on the Pi, the default stays `qemu` and Firecracker is opt-in.
   The default changes in its own PR, once.
+  **Decided (Erika, 2026-12-25, "default: auto"):** the suites pass on the Pi (#240), so
+  the default becomes `auto`.
 
 **2. Two kernel images.** Unikraft chooses its platform code at build time, and the
 Firecracker image is linked 2 MiB higher. So: `out/product` for QEMU as today, `out/fc`
