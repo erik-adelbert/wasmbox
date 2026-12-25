@@ -281,7 +281,8 @@ def note_filter(res):
     """Record whether this run's QEMU was under its system-call allowlist (ADR 0010): the
     CLI's runs are, by default, under KVM on arm64 Linux; QEMU started by a bench itself is
     not. Returns res."""
-    CLI_FILTER.add(res.get("qemu_filter", "not reported"))
+    if res.get("monitor") != "firecracker":  # no QEMU there: its "off" says nothing of the list
+        CLI_FILTER.add(res.get("qemu_filter", "not reported"))
     MONITORS.add(res.get("monitor", "not reported"))
     return res
 
@@ -289,6 +290,25 @@ def note_filter(res):
 def cli_filter():
     """For a result file's header: what the CLI's runs reported, e.g. ["on"]."""
     return sorted(CLI_FILTER)
+
+
+def fc_ready(wbcli, accel):
+    """Can this host's `wasmbox run` go under Firecracker (ADR 0013)? None, or why not, as
+    the CLI (wbcli, the caller's import of it) decides. The binary first: CI's artifact
+    drops its exec bit, so where the file is the one the build recorded (SHA256SUMS beside
+    it), the bench sets it."""
+    fc = wbcli.fc_binary()
+    try:
+        with open(os.path.join(os.path.dirname(fc), "SHA256SUMS")) as f:
+            want = [line.split()[0] for line in f if line.split()[1:] == ["firecracker"]]
+        if not os.path.islink(fc) and want == [sha256(fc)] and not os.access(fc, os.X_OK):
+            os.chmod(fc, 0o755)
+    except (OSError, IndexError):
+        pass
+    if os.path.isfile(fc) and not os.access(fc, os.X_OK):
+        return "Firecracker isn't executable, and isn't the file its build recorded"
+    return wbcli.fc_missing(argparse.Namespace(accel=accel, kernel=None, pool=None, fuel=None,
+                                               aot=False, qemu_filter=None))
 
 
 def machine():

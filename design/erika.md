@@ -725,8 +725,10 @@ your `git push` carries it, so don't pull first.
 ## 6x. One manual run on the Pi (#240, #230)
 
 The host-call corpus under Firecracker and the benches run only on manual and weekly runs.
-One manual run closes #240 and gives #230 its measurement. It takes a couple of
-hours on the Pi; nothing to do meanwhile.
+One manual run closes #240, gives #230 its measurement, and gives #241 its numbers:
+Firecracker beside cold and pooled QEMU (the pool decision waits for them). Start it once
+the bench PR for #241 is merged (Claude says when). It takes a couple of hours on the Pi;
+nothing to do meanwhile.
 
 - [ ] On your Mac, in the repo:
   ```bash

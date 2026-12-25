@@ -29,6 +29,7 @@ sys.path.insert(0, HERE)
 sys.path.insert(0, os.path.join(ROOT, "unikernel", "host"))
 sys.dont_write_bytecode = True
 import m1  # noqa: E402
+import wbcli  # noqa: E402
 import wbio  # noqa: E402
 
 WASMBOX = os.path.join(ROOT, "unikernel", "host", "wasmbox")
@@ -49,6 +50,10 @@ METHOD = {
            "with the flags in aot_build, delivered on a marked input disk (version 3) built "
            "beforehand (wasmbox-test run --input-disk; the module still sizes guest RAM). Same "
            "rounds, same checksum, same timing as the rest.",
+    "firecracker": "#241: fc_product is the product's code built for Firecracker (the fc kernel) "
+                   "under `wasmbox run --monitor firecracker`, in turn with the rest; firecracker "
+                   "says whether this host measured it, or why not. Its qemu_cpu_ms is "
+                   "Firecracker's CPU time.",
     "native": "#94: cpu_work under iwasm on the host, no VM, in turn with the rest: iwasm "
               "(the unikernel's WAMR configuration at -O2, as Unikraft's CONFIG_OPTIMIZE_PERF "
               "compiles it), iwasm-Os (the same at CMake MinSizeRel's -Os, iwasm before #94), "
@@ -73,9 +78,10 @@ def native(binary, mod, rounds):
 
 
 def once(kernel, mod, rounds, fuel, thp="host", disk=None):
-    cmd = [sys.executable, WASMBOX_TEST if disk else WASMBOX, "run", "--kernel", kernel, "--json",
-           "-", "--timeout", "600",
-           "--thp", thp]
+    """kernel None: Firecracker as the monitor, on its own build of the product's code."""
+    cmd = [sys.executable, WASMBOX_TEST if disk else WASMBOX, "run", "--json", "-", "--timeout",
+           "600", "--thp", thp] + (
+               ["--monitor", "qemu", "--kernel", kernel] if kernel else ["--monitor", "firecracker"])
     if disk:  # #111: AOT code on a prepared input disk (wasmbox run itself takes only wasm)
         cmd += ["--input-disk", disk]
     if fuel:
@@ -83,7 +89,7 @@ def once(kernel, mod, rounds, fuel, thp="host", disk=None):
     p = subprocess.run(cmd + [mod, str(rounds)], capture_output=True)
     res = m1.note_filter(json.loads(p.stderr[p.stderr.index(b"{"):]))
     if res.get("status") != "exit" or res.get("code") != 0 or b"checksum" not in p.stdout or \
-            res.get("thp") != thp:
+            res.get("thp") != thp or res.get("monitor") != ("qemu" if kernel else "firecracker"):
         m1.die("%s rounds=%d fuel=%s: %s" % (kernel, rounds, fuel, m1.public(json.dumps(res))))
     return res["seconds"], res.get("qemu_cpu_ms"), p.stdout.decode().strip()
 
@@ -118,6 +124,11 @@ def main():
         aot_mod = None
         print("bench: no aot kernel or cpu_work.aot in this artifact: AOT not measured",
               file=sys.stderr)
+    # #241: the product's code under Firecracker, where this host can (KVM, arm64, built).
+    fc_why = m1.fc_ready(wbcli, "kvm" if os.access("/dev/kvm", os.R_OK | os.W_OK) else "tcg")
+    if not fc_why:
+        configs["fc_product"] = (None, None, "host")
+    print("bench: Firecracker: %s" % (fc_why or "measured (fc_product)"), file=sys.stderr)
     files = wbio.read_cpio(os.path.join(out, "tests", "tests.cpio"))
     tmp = tempfile.mkdtemp(prefix="wasmbox-bench.")
     try:
@@ -163,7 +174,7 @@ def main():
         results = {}
         for c in configs:
             med = {r: statistics.median(s["seconds"] for s in samples[c][r]) for r in samples[c]}
-            results[c] = {"kernel": configs[c][0], "fuel": configs[c][1], "thp": configs[c][2],
+            results[c] = {"kernel": configs[c][0] or wbcli.fc_kernel(), "fuel": configs[c][1], "thp": configs[c][2],
                           "module": "cpu_work.aot" if c == "aot_kernel_aot" else "cpu_work.wasm",
                           "samples": samples[c],
                           "boot_s_median": med[0], "total_s_median": med[a.rounds],
@@ -181,7 +192,7 @@ def main():
                   file=sys.stderr)
         overhead = {c: round(results[c]["work_s"] / base - 1, 4)
                     for c in ("fuel_kernel", "fuel_kernel_limit", "product_thp_off",
-                              "aot_kernel_aot") if c in results}
+                              "aot_kernel_aot", "fc_product") if c in results}
         for c, v in results.items():
             print("bench: %-12s work %.3f s (boot %.3f s)" % (c, v["work_s"], v["boot_s_median"]),
                   file=sys.stderr)
@@ -198,6 +209,7 @@ def main():
         "date": now.isoformat(timespec="seconds"),
         "commit": commit,
         "kvm": os.access("/dev/kvm", os.R_OK | os.W_OK),
+        "firecracker": fc_why or "measured",  # the fc_product subject (#241)
         "machine": m1.machine(),
         "kernel": platform.release(),
         # wasmbox run's QEMUs: under the allowlist (ADR 0010) or not; a bench's own aren't
