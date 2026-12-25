@@ -62,8 +62,8 @@ jobs:
       # The product's code for Firecracker and the pinned Firecracker itself (ADR 0013). It
       # has no emulation, so no guest runs under it here (the Pi's job does); m1-test's
       # confinement test probes its jail with the binary, so it comes first.
-      - name: Build the fc kernel, fetch Firecracker (issue 238)
-        run: unikernel/build.sh fc
+      - name: Build the fc and fcfuel kernels, fetch Firecracker (issues 238, 240)
+        run: unikernel/build.sh fc fcfuel
       - name: make m1-test (TCG)
         run: make m1-test
       - name: make m1-run (TCG)
@@ -119,6 +119,7 @@ jobs:
             ${{ runner.temp }}/uk/out/fuel/wasmbox_qemu-arm64
             ${{ runner.temp }}/uk/out/quiet/wasmbox_qemu-arm64
             ${{ runner.temp }}/uk/out/fc/wasmbox_fc-arm64
+            ${{ runner.temp }}/uk/out/fcfuel/wasmbox_fc-arm64
             ${{ runner.temp }}/uk/out/firecracker/
             ${{ runner.temp }}/uk/out/hello.cpio
             ${{ runner.temp }}/uk/out/tests/tests.cpio
@@ -141,8 +142,9 @@ jobs:
         run: |
           echo "WASMBOX_WORK=$RUNNER_TEMP/uk" >> "$GITHUB_ENV"
           echo "WASMBOX_ACCEL=tcg" >> "$GITHUB_ENV"
+      # fcaot: the aot kernel's code for Firecracker (issue 240); only the Pi's job boots it.
       - name: Build the kernels (product, fuel, aot and its test kernels; issues 146, 148)
-        run: unikernel/build.sh product fuel aot aottest aotdeny sealprobe aotsep
+        run: unikernel/build.sh product fuel aot aottest aotdeny sealprobe aotsep fcaot
       - name: Build the test modules
         run: MODULES_ONLY=1 unikernel/tests/run-tests.sh
       # The product's wamrc (issue 147): the pinned bundle, out/wamrc/, and its jail's tests
@@ -184,6 +186,7 @@ jobs:
             ${{ runner.temp }}/uk/out/aotdeny/wasmbox_qemu-arm64
             ${{ runner.temp }}/uk/out/sealprobe/wasmbox_qemu-arm64
             ${{ runner.temp }}/uk/out/aotsep/wasmbox_qemu-arm64
+            ${{ runner.temp }}/uk/out/fcaot/wasmbox_fc-arm64
             ${{ runner.temp }}/uk/out/wamrc/
             ${{ runner.temp }}/uk/out/wamrc-fake/
             ${{ runner.temp }}/uk/out/blessed/*.aot
@@ -195,8 +198,9 @@ jobs:
     needs: [build, build-aot]
     if: vars.KVM_RUNNER == 'true' && github.event_name != 'pull_request'
     runs-on: [self-hosted, linux, arm64, kvm]
-    # A push to main takes about 30 minutes; manual and weekly runs add the host-call corpus.
-    timeout-minutes: 75
+    # A push to main takes about 65 minutes, a third of it the suites again under
+    # Firecracker; manual and weekly runs add the host-call corpus, under both monitors.
+    timeout-minutes: 150
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -239,7 +243,7 @@ jobs:
       - name: Behaviour tests (KVM)
         run: SKIP_MODULE_BUILD=1 unikernel/tests/run-tests.sh
       # The run suite again with Firecracker as the monitor (ADR 0013): auto, so the cases
-      # Firecracker doesn't do yet (--fuel, --pool, AOT) run under QEMU and say so, and the
+      # Firecracker doesn't do (--pool, --kernel) run under QEMU and say so, and the
       # suite fails if a plain run falls back on this host. The artifact drops exec bits;
       # the binary is checked against the digest the build recorded.
       - name: Run tests under Firecracker (KVM, issue 238)
@@ -311,11 +315,41 @@ jobs:
       - name: WASM trap corpus, interpreted and --aot (KVM, issue 179)
         if: ${{ !cancelled() }}
         run: PYTHONDONTWRITEBYTECODE=1 tests/security/traps/test_traps.py
+      # The security suites that start their guests through `wasmbox run`, again with
+      # Firecracker as the monitor (issue 240): limits, I/O, WASI and grants, AOT (compiled
+      # and blessed), the trap corpus. Each suite fails if a run that could go under
+      # Firecracker went under QEMU (tests/security/wbmon.py). Not here: the suites that
+      # boot test kernels or crafted disks with QEMU directly, the pool's, QEMU's own
+      # filter and jail (tests/security/README.md).
+      - name: Security suites under Firecracker (KVM, issue 240)
+        if: ${{ !cancelled() }}
+        env:
+          WASMBOX_MONITOR: auto
+          WASMBOX_EXPECT_MONITOR: firecracker
+          PYTHONDONTWRITEBYTECODE: "1"
+        run: |
+          (cd "$WASMBOX_WORK/out/firecracker" && sha256sum -c SHA256SUMS)
+          chmod 755 "$WASMBOX_WORK/out/firecracker/firecracker" \
+            "$WASMBOX_WORK/out/wamrc/lib/ld-linux-aarch64.so.1"
+          rc=0
+          for t in runio/test_runio.py limits/test_cpu.py wasi/test_wasi.py wasi/test_grants.py \
+            aot/test_aot_cli.py aot/test_blessed_run.py aot/test_blessed_suites.py \
+            traps/test_traps.py; do
+            echo "::group::$t under Firecracker"
+            "tests/security/$t" || { rc=1; echo "::error::$t failed under Firecracker"; }
+            echo "::endgroup::"
+          done
+          exit "$rc"
       # 1,680 boots, about 25 minutes on the Pi: not per merge (the TCG job runs it on every
       # pull request and push), on manual and weekly runs.
       - name: WASI host-call abuse corpus, interpreted and --aot (KVM, issue 180)
         if: ${{ !cancelled() && github.event_name != 'push' }}
         run: PYTHONDONTWRITEBYTECODE=1 tests/security/traps/test_hostcalls.py
+      - name: WASI host-call abuse corpus under Firecracker (KVM, issue 240)
+        if: ${{ !cancelled() && github.event_name != 'push' }}
+        run: |
+          WASMBOX_MONITOR=auto WASMBOX_EXPECT_MONITOR=firecracker PYTHONDONTWRITEBYTECODE=1 \
+            tests/security/traps/test_hostcalls.py
       - name: Upload KVM logs
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
