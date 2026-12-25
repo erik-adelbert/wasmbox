@@ -57,10 +57,10 @@ Usage: wasmbox run [options] MODULE.wasm [ARG...]
   --json FILE          write the result as JSON ('-' = stderr)
   --console FILE       save the guest's console log
   --accel kvm|tcg      default: kvm if /dev/kvm is usable, else tcg ($WASMBOX_ACCEL overrides)
-  --monitor M          qemu (default), firecracker, or auto ($WASMBOX_MONITOR; ADR 0013).
-                       Firecracker: arm64 Linux with KVM, built by unikernel/build.sh fc
-                       (fcfuel for --fuel, fcaot for compiled runs), cold runs only for
-                       now. The result's "monitor" says
+  --monitor M          auto (default), firecracker, or qemu ($WASMBOX_MONITOR; ADR 0013).
+                       auto: Firecracker where it can run, else QEMU. Firecracker: arm64
+                       Linux with KVM, built by unikernel/build.sh fc (fcfuel for --fuel,
+                       fcaot for compiled runs), cold runs only. The result's "monitor" says
                        which ran, and "monitor_fallback" why auto took QEMU.
   --kernel FILE        default: $WASMBOX_WORK/out/product/wasmbox_qemu-arm64
   --rootfs FILE        default: a generated initrd holding only /dev and /tmp
@@ -69,6 +69,9 @@ Usage: wasmbox run [options] MODULE.wasm [ARG...]
                        the guest is released, and the JSON's path is "pooled". With no pool,
                        no paused slot, --fuel, --kernel or --rootfs, or a run that needs more
                        than a slot offers, the run goes cold (path "cold", pool_fallback why).
+                       The pool is QEMU's: under --monitor auto, where Firecracker can run,
+                       the run goes cold under Firecracker instead, which is faster (ADR
+                       0015; the result's pool_skipped says so). --monitor qemu uses the pool.
 
 wasmbox pool --dir DIR [--size N] [--memory SIZE] [--max-output BYTES] [--dir-out-max SIZE]
              [--guest-ram MIB] [--input-size SIZE] [--accel kvm|tcg] [--aot] [--kernel FILE]
@@ -279,9 +282,11 @@ def state_dirs(opts):
         if f:
             out += [(what, os.path.dirname(os.path.abspath(f)), "file"),
                     (what, os.path.dirname(os.path.realpath(f)), "file")]
-    if opts.pool:
-        out += [("the pool's directory", os.path.dirname(os.path.abspath(opts.pool)), "pool"),
-                ("the pool's directory", os.path.dirname(os.path.realpath(opts.pool)), "pool")]
+    # A pool named but left unused (auto, ADR 0015) is still other runs' state.
+    pool = opts.pool or getattr(opts, "pool_skipped", None)
+    if pool:
+        out += [("the pool's directory", os.path.dirname(os.path.abspath(pool)), "pool"),
+                ("the pool's directory", os.path.dirname(os.path.realpath(pool)), "pool")]
     return out
 
 
@@ -457,9 +462,14 @@ def fc_kernel(opts=None):
                         "wasmbox_fc-arm64")
 
 
-def fc_missing(opts):
+# In the result of an auto run that named a pool and ran under Firecracker (ADR 0015).
+POOL_SKIPPED = ("a cold Firecracker run starts faster than a pooled QEMU (ADR 0015): the pool "
+                "wasn't used; --monitor qemu uses it")
+
+
+def fc_missing(opts, pool_ok=False):
     """Why this run can't go under Firecracker: a sentence, or None if it can. The host first,
-    then what Firecracker runs don't do yet (#241)."""
+    then what Firecracker runs don't do. pool_ok: a --pool doesn't count (auto, ADR 0015)."""
     if not sys.platform.startswith("linux") or os.uname().machine != "aarch64":
         return "Firecracker needs an arm64 Linux host"
     if opts.accel == "tcg":
@@ -468,9 +478,10 @@ def fc_missing(opts):
         return "Firecracker needs KVM (/dev/kvm isn't usable)"
     if getattr(opts, "qemu_filter", None) == "on":
         return "--qemu-filter on is QEMU's: Firecracker runs under its own filters"
-    for on, what in ((opts.kernel, "--kernel"), (opts.pool, "--pool")):
-        if on:
-            return "%s: not under Firecracker yet" % what
+    if opts.kernel:
+        return "--kernel: not under Firecracker yet"
+    if opts.pool and not pool_ok:
+        return "--pool: a QEMU pool; Firecracker runs cold (ADR 0015)"
     v = fc_variant(opts)
     for f, what, built in ((fc_binary(), "the Firecracker binary", "fc"),
                            (fc_kernel(opts), "the %s kernel" % v, v),
@@ -483,11 +494,17 @@ def fc_missing(opts):
 
 def pick_monitor(opts):
     """(monitor, why not Firecracker or None). qemu: as asked. firecracker: it or an error.
-    auto: Firecracker where it can run, else QEMU with the reason."""
+    auto: Firecracker where it can run, else QEMU with the reason. Under auto a cold
+    Firecracker run is preferred to a QEMU pool (ADR 0015): the pool named is then not used
+    (opts.pool_skipped), and --monitor qemu is how to use it."""
+    opts.pool_skipped = None
     if opts.monitor == "qemu":
         return "qemu", None
-    why = fc_missing(opts)
+    auto = opts.monitor == "auto"
+    why = fc_missing(opts, pool_ok=auto)
     if why is None:
+        if auto and opts.pool:
+            opts.pool_skipped, opts.pool = opts.pool, None
         return "firecracker", None
     if opts.monitor == "firecracker":
         raise RuntimeError("--monitor firecracker: %s" % why)
@@ -1254,11 +1271,11 @@ def main(start=None, test=False):
                    "($WASMBOX_QEMU_FILTER); off is for diagnosis; with --pool, a slot must "
                    "match only when this is given")
     r.add_argument("--monitor", choices=MONITORS,
-                   default=os.environ.get("WASMBOX_MONITOR") or "qemu",
-                   help="what runs the guest (ADR 0013): qemu (the default for now), "
-                   "firecracker (arm64 Linux with KVM, after unikernel/build.sh fc; an error "
-                   "where it can't run), or auto (Firecracker where it can run, else QEMU, the "
-                   "result saying why)")
+                   default=os.environ.get("WASMBOX_MONITOR") or "auto",
+                   help="what runs the guest (ADR 0013): auto (the default: Firecracker where "
+                   "it can run, else QEMU, the result saying why), firecracker (arm64 Linux "
+                   "with KVM, after unikernel/build.sh fc; an error where it can't run), or "
+                   "qemu")
     r.add_argument("--kernel")
     r.add_argument("--rootfs")
     r.add_argument("--pool", help="a pool's socket: run in one of its paused QEMUs if one "
@@ -1443,6 +1460,8 @@ def main(start=None, test=False):
     result.setdefault("monitor", opts.monitor_used)
     if opts.monitor_why:
         result.setdefault("monitor_fallback", opts.monitor_why)
+    if opts.pool_skipped:
+        result["pool_skipped"] = POOL_SKIPPED
     result["mode"] = "aot-blessed" if opts.blessed else "aot" if opts.aot else "interp"
     result.update(opts.aot_info)
     if blessed_note:

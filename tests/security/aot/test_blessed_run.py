@@ -71,7 +71,7 @@ def wasmbox(work, cache, *args, env=None):
                            capture_output=True, env=e, timeout=1200)
         try:
             with open(j.name) as f:
-                result = wbmon.note(json.load(f))
+                result = wbmon.note(json.load(f), pinned="--monitor" in args)
         except (OSError, ValueError):
             result = None
     return p.returncode, result or {}, p.stdout, p.stderr
@@ -298,14 +298,28 @@ def pool_checks(scratch, w, wasm, expect, cache):
             ready = wait_paused(pool, sock)
             with open(logf, "rb") as f:
                 check("(control: the pool has a paused slot)", ready, f.read()[-500:])
-            rc, r, out, err = wasmbox(w, cache(), "--pool", sock, wasm, *ARGS)
+            # The pool is QEMU's (ADR 0015): its cases name QEMU, whatever the suite's monitor.
+            rc, r, out, err = wasmbox(w, cache(), "--monitor", "qemu", "--pool", sock, wasm, *ARGS)
             check("with a pool running, a blessed run goes cold, saying why",
                   rc == 0 and r.get("mode") == "aot-blessed" and r.get("path") == "cold" and
                   "blessed" in (r.get("pool_fallback") or "") and out == expect,
                   (rc, r, err[-300:]))
-            rc, r, out, err = wasmbox(w, cache(), "--pool", sock, "--interp", wasm, *ARGS)
+            rc, r, out, err = wasmbox(w, cache(), "--monitor", "qemu", "--pool", sock,
+                                      "--interp", wasm, *ARGS)
             check("(control: the same wasm with --interp is pooled)",
                   rc == 0 and r.get("path") == "pooled" and out == expect, (rc, r, err[-300:]))
+            if wbmon.ASKED == "auto":
+                wait_paused(pool, sock)  # the control took the only slot
+                # auto prefers a cold Firecracker run to the pool and says so; where
+                # Firecracker can't run, the pool is used as above.
+                rc, r, out, err = wasmbox(w, cache(), "--pool", sock, "--interp", wasm, *ARGS)
+                fc = r.get("monitor") == "firecracker"
+                check("auto with a pool running: cold under Firecracker, the pool unused and "
+                      "said so; or QEMU, pooled",
+                      rc == 0 and out == expect and (
+                          r.get("path") == "cold" and "ADR 0015" in (r.get("pool_skipped") or "")
+                          if fc else r.get("path") == "pooled" and "pool_skipped" not in r),
+                      (rc, r, err[-300:]))
         finally:
             pool.terminate()
             try:

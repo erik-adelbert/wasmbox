@@ -33,6 +33,11 @@ on:
 permissions:
   contents: read
 
+# wasmbox's own default is auto (ADR 0013, ADR 0015): Firecracker where it can run. The suites
+# and benches here are QEMU's unless a step says otherwise; the Firecracker steps name it.
+env:
+  WASMBOX_MONITOR: qemu
+
 # A push or pull request cancels its ref's earlier run. Manual and weekly runs (the benchmarks)
 # share one group that never cancels: one at a time, a later one waits, and pushes don't touch
 # them.
@@ -243,7 +248,7 @@ jobs:
       - name: Behaviour tests (KVM)
         run: SKIP_MODULE_BUILD=1 unikernel/tests/run-tests.sh
       # The run suite again with Firecracker as the monitor (ADR 0013): auto, so the cases
-      # Firecracker doesn't do (--pool, --kernel) run under QEMU and say so, and the
+      # Firecracker doesn't do (--kernel) run under QEMU and say so, and the
       # suite fails if a plain run falls back on this host. The artifact drops exec bits;
       # the binary is checked against the digest the build recorded.
       - name: Run tests under Firecracker (KVM, issue 238)

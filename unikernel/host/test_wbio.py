@@ -700,7 +700,6 @@ class TestMonitor(Tmp):
     @unittest.skipUnless(os.uname().machine == "aarch64", "arm64 only")
     def test_each_missing_condition_falls_back_with_its_reason(self):
         cases = [(dict(accel="tcg"), "no emulation"), (dict(kernel="k"), "--kernel"),
-                 (dict(pool="p"), "--pool"),
                  (dict(fuel=5), "the fcfuel kernel isn't built (unikernel/build.sh fcfuel)"),
                  (dict(aot=True), "the fcaot kernel isn't built (unikernel/build.sh fcaot)")]
         for kw, word in cases:
@@ -711,6 +710,48 @@ class TestMonitor(Tmp):
                 self.assertIn(word, got[1])
                 with self.assertRaisesRegex(RuntimeError, "--monitor firecracker: "):
                     self.pick(monitor="firecracker")
+
+    @unittest.skipUnless(os.uname().machine == "aarch64", "arm64 only")
+    def test_auto_prefers_cold_firecracker_to_a_pool(self):
+        """ADR 0015: the pool is QEMU's. auto leaves it unused where Firecracker runs, and
+        says so; firecracker with a pool is an error; qemu uses the pool; and where
+        Firecracker can't run, auto keeps the pool."""
+        self.assertEqual(self.pick(pool="p"), ("firecracker", None))
+        self.assertEqual((self.opts.pool, self.opts.pool_skipped), (None, "p"))
+        self.opts = self.fresh()
+        with self.assertRaisesRegex(RuntimeError, "--monitor firecracker: --pool: a QEMU pool"):
+            self.pick(monitor="firecracker", pool="p")
+        self.opts = self.fresh()
+        self.assertEqual(self.pick(monitor="qemu", pool="p"), ("qemu", None))
+        self.assertEqual((self.opts.pool, self.opts.pool_skipped), ("p", None))
+        self.opts = self.fresh()
+        got = self.pick(pool="p", accel="tcg")
+        self.assertEqual((got[0], self.opts.pool, self.opts.pool_skipped), ("qemu", "p", None))
+        self.assertIn("no emulation", got[1])
+
+    @unittest.skipUnless(os.uname().machine == "aarch64", "arm64 only")
+    def test_an_unused_pools_directory_is_still_state(self):
+        """G3: a grant over the directory of a pool that auto left unused is refused as
+        before (other runs' disks are there)."""
+        d = self.path("pooldir")
+        os.makedirs(d)
+        self.pick(pool=os.path.join(d, "pool.sock"))
+        self.opts.rootfs = None
+        self.assertEqual(self.opts.pool, None)
+        self.assertIn(("the pool's directory", os.path.realpath(d), "pool"),
+                      [(w, os.path.realpath(p), k) for w, p, k in self.wb.state_dirs(self.opts)])
+
+    def test_the_default_is_auto(self):
+        """ADR 0013 decision 1, decided 2026-12-25: auto unless $WASMBOX_MONITOR says."""
+        import subprocess
+        exe = os.path.join(os.path.dirname(os.path.abspath(__file__)), "wasmbox")
+        env = {k: v for k, v in os.environ.items() if k != "WASMBOX_MONITOR"}
+        r = subprocess.run([sys.executable, exe, "run", "--help"], capture_output=True,
+                           text=True, env=env)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        with open(os.path.join(os.path.dirname(exe), "wbcli.py")) as f:
+            src = f.read()
+        self.assertIn('default=os.environ.get("WASMBOX_MONITOR") or "auto"', src)
 
     @unittest.skipUnless(os.uname().machine == "aarch64", "arm64 only")
     def test_fuel_and_compiled_runs_take_their_own_kernels(self):

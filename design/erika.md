@@ -789,6 +789,25 @@ the guest's exit counts from Firecracker's metrics. Same procedure as 6r, same f
   error, run that last line by hand and paste the error to Claude. Then copy
   `~/m3-fc2.json` into `bench/results/` on your Mac and tell Claude.
 
+## 6aa. The auto default and option A: sign it (#241, PR 271)
+
+Your two decisions, implemented: `--monitor` defaults to `auto`, and under `auto` a run
+that names a pool goes cold under Firecracker where it can run. Two protected suites gain a
+case each and name QEMU for their pool cases; the workflow sets QEMU for the steps that
+don't name Firecracker. The workflow commit is last and local; your push carries it. The
+Pi's job after merge is the first run of the Firecracker side; I fix forward.
+
+- [ ] On your Mac, in the repo:
+  ```bash
+  git switch feat/241-auto-default
+  make lock
+  git add harness.lock
+  git commit -S -m "chore(harness): lock for the auto default"
+  git push
+  gh pr merge 271 --squash --auto
+  ```
+  Then tell Claude "pushed".
+
 ## 7. Your recurring role
 
 - Sign PRs labeled `harness`. Claude pushes them with a stale `harness.lock` (the hooks only warn),

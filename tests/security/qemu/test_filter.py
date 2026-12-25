@@ -49,6 +49,10 @@ import sys
 import tempfile
 import time
 
+# QEMU's own suite: wasmbox's default monitor is auto (ADR 0013), and under it a run that
+# names a pool goes cold under Firecracker (ADR 0015).
+os.environ["WASMBOX_MONITOR"] = "qemu"
+
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(HERE)))
 HOST = os.path.join(ROOT, "unikernel", "host")
