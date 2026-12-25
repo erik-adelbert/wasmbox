@@ -661,6 +661,27 @@ QEMU; the output cap delivers the same 65408 bytes.
 Not measured here: AOT's speed under Firecracker (`aot.py` runs QEMU only; the guest code
 is the same, as for `cpu_work`), and memory per limit (`m2_mem.py`, QEMU only).
 
+### The CLI's imports after #230 (manual run 51831569394, main at `6e255d0`)
+
+Files `*-6e255d08159b.json`, the same Pi, the evening of the same day. One thing is read
+from them: the `imported` mark of `m2-coldstart`'s `cli` section, net of Python's own
+start, which is what the CLI's imports cost.
+
+| Run | Imports end, after Python's start | Cold QEMU, whole run | Pooled | Cold Firecracker |
+|---|---|---|---|---|
+| 19 December | 81.0 ms | 455.3 ms | 263.4 ms | |
+| 23 and 24 December | 103.0 ms | 461.7 ms | 284.2 ms | |
+| 25 December, morning (`d17c04c`) | 92.7 ms | 462 ms | 277 ms | 262 ms |
+| 25 December, evening (`6e255d0`) | 84.3 ms | 451.6 ms [447–457] | 269.1 ms [266–273] | 254.4 ms [253–257] |
+
+- Of the 22 ms the imports had grown by, 19 are back: the AOT module's jail and `ctypes`
+  (#230's first change) and `hashlib` (its second) load when first used, not with the CLI.
+- The 3 ms left were not looked for; the CLI has also gained code since 19 December (the
+  Firecracker path).
+- The whole run follows: each monitor ends 8 ms sooner than in the morning. The 19
+  December figures were taken with huge pages off and before QEMU's allowlist, so that
+  row's whole-run times are not this table's like for like.
+
 ## M2: baselines (#45)
 
 `bench/m2_baselines.py` compares WasmBox (cold, and pooled) with WAMR's iwasm, and with wasmtime
