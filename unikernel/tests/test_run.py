@@ -429,8 +429,9 @@ p, r = run("cpu_work.wasm", "3", flags=["--cpu-ms", "30000", "--fuel", str(1 << 
 check("cpu-ms and fuel above what the work needs: exit 0", r["status"] == "exit" and
       r["code"] == 0, r)
 p, r = run("loop.wasm", flags=["--fuel", "1000"])
-check("fuel: runs on the fuel kernel by default", r.get("kernel") == "fuel" and
-      r["status"] == "fuel", r)
+# (under Firecracker the fuel kernel's code is fcfuel, where the build made it: #240)
+check("fuel: runs on the fuel kernel by default", r.get("kernel") == (
+    "fcfuel" if r.get("monitor") == "firecracker" else "fuel") and r["status"] == "fuel", r)
 # The product kernel, found as wasmbox finds it (run-tests.sh requires it: no skip).
 WORK = os.environ.get("WASMBOX_WORK") or os.path.join(
     os.environ.get("XDG_CACHE_HOME") or os.path.join(os.path.expanduser("~"), ".cache"),

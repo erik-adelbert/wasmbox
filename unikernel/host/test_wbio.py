@@ -700,8 +700,9 @@ class TestMonitor(Tmp):
     @unittest.skipUnless(os.uname().machine == "aarch64", "arm64 only")
     def test_each_missing_condition_falls_back_with_its_reason(self):
         cases = [(dict(accel="tcg"), "no emulation"), (dict(kernel="k"), "--kernel"),
-                 (dict(pool="p"), "--pool"), (dict(fuel=5), "--fuel"),
-                 (dict(aot=True), "AOT")]
+                 (dict(pool="p"), "--pool"),
+                 (dict(fuel=5), "the fcfuel kernel isn't built (unikernel/build.sh fcfuel)"),
+                 (dict(aot=True), "the fcaot kernel isn't built (unikernel/build.sh fcaot)")]
         for kw, word in cases:
             with self.subTest(word):
                 self.opts = self.fresh()
@@ -710,6 +711,38 @@ class TestMonitor(Tmp):
                 self.assertIn(word, got[1])
                 with self.assertRaisesRegex(RuntimeError, "--monitor firecracker: "):
                     self.pick(monitor="firecracker")
+
+    @unittest.skipUnless(os.uname().machine == "aarch64", "arm64 only")
+    def test_fuel_and_compiled_runs_take_their_own_kernels(self):
+        """--fuel and AOT under Firecracker (#240): the fuel and aot kernels' code built for
+        it, never the product's (no metering, no AOT loader)."""
+        for kw, variant in ((dict(), "fc"), (dict(fuel=5), "fcfuel"), (dict(aot=True), "fcaot")):
+            with self.subTest(variant):
+                self.opts = self.fresh()
+                d = os.path.join(self.work, "out", variant)
+                os.makedirs(d, exist_ok=True)
+                open(os.path.join(d, "wasmbox_fc-arm64"), "w").close()
+                self.assertEqual(self.pick(**kw), ("firecracker", None))
+                self.assertEqual(self.wb.fc_kernel(self.opts),
+                                 os.path.join(d, "wasmbox_fc-arm64"))
+        self.assertEqual(self.wb.fc_kernel(),
+                         os.path.join(self.work, "out", "fc", "wasmbox_fc-arm64"))
+        # A link in the kernel's place is not the build's file.
+        self.opts = self.fresh()
+        k = os.path.join(self.work, "out", "fcaot", "wasmbox_fc-arm64")
+        os.remove(k)
+        os.symlink(os.path.join(self.work, "out", "fc", "wasmbox_fc-arm64"), k)
+        self.assertIn("the fcaot kernel isn't built", self.pick(aot=True)[1])
+
+    def test_fuel_reaches_the_guests_command_line(self):
+        import json
+        run = self.path("run-fuel")
+        os.mkdir(run)
+        self.wb.fc_command("/k/kernel", "/r/rootfs.cpio", run, "ab" * 8, 161, 64 << 20, fuel=77)
+        with open(os.path.join(run, "fc.json")) as f:
+            args = json.load(f)["boot-source"]["boot_args"]
+        self.assertRegex(args, r" -f 77( |$)")
+        self.assertIn(" console=ttyS0 ", args.split(" -- ")[0] + " ")
 
     @unittest.skipUnless(os.uname().machine == "aarch64", "arm64 only")
     def test_no_kvm_no_binary_no_kernel(self):
@@ -770,8 +803,10 @@ class TestMonitor(Tmp):
         self.assertEqual(got[0], "qemu")
         self.assertIn("--qemu-filter on", got[1])
         self.opts = self.fresh()
+        # A blessed runtime is a compiled run like another: the fcaot kernel or the reason.
         got = self.pick(aot=True, blessed={"name": "x"})
-        self.assertIn("--interp", got[1])
+        self.assertEqual(got[0], "qemu")
+        self.assertIn("the fcaot kernel isn't built", got[1])
 
     @unittest.skipUnless(os.uname().machine == "aarch64", "arm64 only")
     def test_a_link_in_place_of_the_binary_is_not_the_binary(self):
