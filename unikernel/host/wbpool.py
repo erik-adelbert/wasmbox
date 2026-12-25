@@ -333,7 +333,8 @@ def _slot_child(parent, cgroup_procs, thp="host", jail=None):
                 _write("/proc/self/oom_score_adj", str(QEMU_OOM_SCORE_ADJ))
         except (OSError, ValueError):
             pass
-        resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
+        hard = resource.getrlimit(resource.RLIMIT_CORE)[1]  # as wbcli.no_core (ADR 0014)
+        resource.setrlimit(resource.RLIMIT_CORE, (min(1, hard),) * 2 if hard >= 0 else (1, 1))
         if thp_off:
             thp_off()
         if prctl(PR_SET_PDEATHSIG, signal.SIGKILL, 0, 0, 0) != 0:

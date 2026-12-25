@@ -304,7 +304,15 @@ contained only by the checks compiled into that fixed code. The other points app
   `ioctl` reach only `KVM_RUN` and the console's size. Firecracker's default allows 59 calls, sockets and `io_uring` among them. The lists
   are pinned by `tests/security/qemu/test_filter.py` (every call number interpreted against
   the compiled programs, and the kernel on a child under each), so a wider filter needs a
-  signed change; on the Pi the run suite passes under it (90/90).
+  signed change; on the Pi the run suite passes under it (90/90). **Left open, without root
+  (ADR 0014, option A accepted)**: on a host before Linux 6.12 a compromised Firecracker
+  can signal the user's other processes (`tkill` with `SIGABRT` or signal 35; from 6.12
+  the jail's Landlock scope refuses it); a cold run's monitor has no memory cap; the main
+  thread's filter is installed just after the guest is resumed. Closed by limits: no core
+  of guest memory, to a file or a piped handler (a core limit of 1 byte, for QEMU on the
+  host too; not where the host's hard limit is already 0, where only QEMU's
+  `dump-guest-core=off` holds),
+  and no file grown past the output disk's size (`RLIMIT_FSIZE`).
 - **G3. Grants over WasmBox's own state** (#134). The CLI refuses a `:rw` grant that is, holds
   or lies in WasmBox's code (`unikernel/`), the work directory and the default one, or the
   CLI's bytecode cache if `PYTHONPYCACHEPREFIX` moves it; one that is or holds the kernel's or

@@ -279,9 +279,11 @@ def compile(wasm, work, bundle, timeout=TIMEOUT_S, memory=MEMORY, cpu=CPU_S,
         raise CompileError("wamrc's jail: no prctl: %s" % e)
     # The CPU limit's hard value is 5 s past its soft one: SIGXCPU first, so the error names it
     # (at the hard limit the kernel sends SIGKILL). The output size limit caps the log too.
+    hard = resource.getrlimit(resource.RLIMIT_CORE)[1]
+    core = min(1, hard) if hard >= 0 else 1  # as wbcli.no_core (ADR 0014)
     limits = [(resource.RLIMIT_FSIZE, out_max, out_max), (resource.RLIMIT_AS, memory, memory),
               (resource.RLIMIT_CPU, cpu, cpu + 5), (resource.RLIMIT_NOFILE, NOFILE, NOFILE),
-              (resource.RLIMIT_CORE, 0, 0)]
+              (resource.RLIMIT_CORE, core, core)]
     argv = [os.path.join(bundle, LOADER), "--inhibit-cache", "--library-path",
             os.path.join(bundle, "lib"), prog, *WAMRC_FLAGS, "--stack-usage=" + su,
             "-o", out, mod]

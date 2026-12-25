@@ -428,6 +428,7 @@ FC_KERNEL_ARGS = "console=ttyS0 ns16550.base=%#x" % FC_SERIAL
 FC_ENV = {"TZ": "UTC0"}
 FC_SYS_CPU = "/sys/devices/system/cpu"  # read while it builds the guest's device tree
 FC_BAD_SYSCALL = 148
+FC_SIGXFSZ = 151
 FC_SIGXCPU = 154
 
 
@@ -513,9 +514,10 @@ def qemu_command(accel, kernel, rootfs, tmp, timeout, tag, ram_mib, memory, fuel
     # highmem=off (ADR 0011): no PCIe window above 4 GiB, one emulated region fewer in the
     # guest's reach. It is all `virt` lets us remove. It leaves 3 GiB for RAM: a guest
     # larger than that (--memory from about 1.5G: RAM is twice the limit and more) keeps it.
-    # dump-guest-core=off (#244): guest RAM is left out of a core dump of QEMU. A core
-    # limit of 0 (spawn, wbpool) stops a core file, but not a core piped to a handler
-    # (systemd-coredump, apport), which gets the image whatever the limit.
+    # dump-guest-core=off (#244): guest RAM is left out of a core dump of QEMU. A second
+    # wall behind the core limit (no_core), and the only one where that limit is 0 (the
+    # container; a host whose hard limit is 0): a limit of 0 stops a core file but not a
+    # core piped to a handler (systemd-coredump, apport).
     low = ",dump-guest-core=off" + (",highmem=off" if ram_mib <= HIGHMEM_OFF_MAX_MIB else "")
     if accel == "kvm":
         machine = ["-machine", "virt,gic-version=host" + low, "-accel", "kvm", "-cpu", "host"]
@@ -663,27 +665,41 @@ def run_ram_mib(opts, module):
     return ram
 
 
-def spawn(cmd, cpu_ms_limit, container, jail=None, env=None):
+def no_core():
+    """This process and what it starts write no core, to a file or to a handler (ADR 0014).
+    A limit of 0 stops a core file, but the kernel ignores it where core_pattern pipes to a
+    handler (systemd-coredump, apport). A limit of exactly 1 byte stops both: the kernel
+    skips the pipe for it (fs/coredump.c: the value it gives its own helpers) and no core
+    file is that small. Where the hard limit is already 0, it stays."""
+    hard = resource.getrlimit(resource.RLIMIT_CORE)[1]
+    resource.setrlimit(resource.RLIMIT_CORE, (min(1, hard),) * 2 if hard >= 0 else (1, 1))
+
+
+def spawn(cmd, cpu_ms_limit, container, jail=None, env=None, fsize=None):
     """Start QEMU (or its container) with its console on a pipe. On host QEMU with a CPU
     limit, the kernel's backstop: RLIMIT_CPU in whole seconds (SIGXCPU).
     With a jail (wbjail, host QEMU on Linux), QEMU is confined last, just before exec.
     No core file of QEMU (#244): a signal that kills it (SIGXCPU, its allowlist's SIGSYS, a
-    crash) would write one. The limit is set on this process and inherited, so no
-    preexec_fn is needed for it (a pool's slots set their own, wbpool; the container's is
-    in its command). A host whose core_pattern pipes to a handler ignores the limit: there
-    the machine's dump-guest-core=off keeps guest RAM out (qemu_command)."""
+    crash) would write one. The limit (no_core) is set on this process and inherited, so
+    no preexec_fn is needed for it (a pool's slots set their own, wbpool; the container's
+    is in its command, where it is 0: there the machine's dump-guest-core=off keeps guest
+    RAM out of a piped core, qemu_command).
+    fsize: the largest file the monitor may write (RLIMIT_FSIZE; Firecracker, ADR 0014: the
+    output disk's size, so a compromised one can't grow it to fill the user's disk)."""
     backstop_s = -(-cpu_ms_limit // 1000) + 1 if cpu_ms_limit else None
-    resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
+    no_core()
 
     def setup():
         if cpu_ms_limit:
             resource.setrlimit(resource.RLIMIT_CPU, (backstop_s, backstop_s + 1))
+        if fsize:
+            resource.setrlimit(resource.RLIMIT_FSIZE, (fsize, fsize))
         if jail:
             jail.setup()
 
     proc = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                             stderr=subprocess.STDOUT, start_new_session=True, env=env,
-                            preexec_fn=setup if (cpu_ms_limit or jail) and not container
+                            preexec_fn=setup if (cpu_ms_limit or jail or fsize) and not container
                             else None)
     return proc, backstop_s
 
@@ -743,6 +759,8 @@ def filter_missing(pid):
 MONITOR_NAME = {"qemu": "QEMU", "firecracker": "Firecracker"}
 UNFILTERED = "the guest ran without QEMU's system-call allowlist (ADR 0010)"
 FILTER_KILL = "QEMU made a system call outside its allowlist and was killed (ADR 0010)"
+FC_FSIZE_KILL = ("Firecracker tried to write a file past its size limit and was stopped "
+                 "(ADR 0014)")
 FC_FILTER_KILL = "Firecracker made a system call outside its filters and was stopped (ADR 0013)"
 
 
@@ -786,6 +804,9 @@ def finish(opts, result, out_path, out_size, proc, container, stopped, console, 
         # Its own filter (exit 148, from its SIGSYS handler) or ours under it: as below.
         result.update(status="host-error", error=FC_FILTER_KILL, console_tail=console.text(),
                       monitor_filter_kill=True)
+    elif result.get("monitor") == "firecracker" and rc in (FC_SIGXFSZ, -signal.SIGXFSZ):
+        # It tried to grow a file past its limit (spawn's fsize, ADR 0014): not vouched for.
+        result.update(status="host-error", error=FC_FSIZE_KILL, console_tail=console.text())
     elif rc == -signal.SIGSYS:
         # Whatever the module had time to say (ADR 0010, decision 4): a QEMU that left its
         # list isn't vouched for, and a call the list misses must not pass unseen.
@@ -1022,7 +1043,8 @@ def run(opts, module, argv):
             fc_binary() if fc else None)
         result["confined"] = jail is not None
         try:
-            proc, backstop_s = spawn(cmd, opts.cpu_ms, container, jail, FC_ENV if fc else None)
+            proc, backstop_s = spawn(cmd, opts.cpu_ms, container, jail, FC_ENV if fc else None,
+                                     out_size if fc else None)
         finally:
             if jail:
                 jail.close()
