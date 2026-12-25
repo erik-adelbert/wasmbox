@@ -1,6 +1,6 @@
 # ADR 0014: what holds a compromised Firecracker, and the jailer
 
-- Status: proposed
+- Status: accepted (Erika, 2026-12-25: "adr 14: A")
 - Date: 2026-12-25
 - Deciders: Erika
 - Issue: #239 (milestone M3.6)
@@ -25,7 +25,7 @@ An escaped guest holds Firecracker's process, as the user who ran `wasmbox`.
 | Landlock list (#259) | Opens only itself, `/dev/kvm`, `/sys/devices/system/cpu`, the kernel, the initrd, the filter, the run's directory. Nothing of `/usr`, `/etc`, `/proc`, the home directory. | `test_confine.py`, Pi |
 | Our seccomp filter (#260) | 25 calls on the main thread, 18 on the vCPU's: no socket, no `openat`, no `stat`, no `clone`, no `execve`, no `mprotect`, no executable or file mapping; `ioctl` only `KVM_RUN` and `TIOCGWINSZ`. Pinned byte for byte. | `test_filter.py` 2b, Pi |
 | Pre-exec filter (`wbjail`) | Under ours from the exec on: the same denials as QEMU's tier 1. | `test_confine.py` |
-| Process | Static binary, `TZ=UTC0` as its whole environment, no API socket, stdin `/dev/null`, own session, `RLIMIT_CORE` 0, `RLIMIT_CPU` when the run has a CPU limit. | `test_wbio.py`, `test_confine.py` |
+| Process | Static binary, `TZ=UTC0` as its whole environment, no API socket, stdin `/dev/null`, own session, `RLIMIT_CORE` 0 (1 after this ADR), `RLIMIT_CPU` when the run has a CPU limit. | `test_wbio.py`, `test_confine.py` |
 
 Against QEMU's residue in ADR 0012: reading `/etc`, `/sys`, `/usr` is closed; `stat` of any
 path is closed (no `stat` call passes the filter); `sendmsg` and file locks are closed (no
@@ -106,6 +106,13 @@ cost on the cold path is not measured: measuring it takes a root session on the 
 (ADR 0012, option C) for the same reason: root in front of a user's tool. What it would
 close beyond that is one signal on old kernels and a memory cap. B is the right shape if
 WasmBox is ever run as a service; it can be decided then, with a measurement.
+
+## After the decision (2026-12-25)
+
+Option A is built. Two limits of it, found in review: where the host's hard core limit is
+already 0 it can't be raised to 1, so there a piped handler still gets Firecracker's core
+(QEMU has `dump-guest-core=off`); and the rule for a limit of 1 was read for a piped
+`core_pattern` in Linux 6.8, not for the socket form newer kernels add.
 
 ## A correction to ADR 0013
 

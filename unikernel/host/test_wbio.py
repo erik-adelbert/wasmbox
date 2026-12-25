@@ -796,6 +796,9 @@ class TestMonitor(Tmp):
         r = self.finish(148)
         self.assertEqual((r["status"], r["error"], r.get("monitor_filter_kill")),
                          ("host-error", self.wb.FC_FILTER_KILL, True))
+        for rc in (151, -25):  # its SIGXFSZ handler's exit code, or the signal itself
+            r = self.finish(rc)
+            self.assertEqual((r["status"], r["error"]), ("host-error", self.wb.FC_FSIZE_KILL))
         r = self.finish(154, cpu_ms=1000)
         self.assertEqual(r["status"], "cpu-limit")
         self.assertIn("Firecracker used more", r["error"])

@@ -685,7 +685,25 @@ compromised Firecracker today, the five things left open, and what the jailer wo
 and need (root for each run). Three options; I recommend A: stay without root, and set the
 core limit to 1 so that hosts piping cores to a handler get no guest memory either.
 
-- [ ] Tell Claude: "adr 14: A" (or B, or C). Nothing to run.
+- [x] Tell Claude: "adr 14: A" (or B, or C). Nothing to run.
+
+## 6v. Option A's two limits: sign it (#239)
+
+What you chose in ADR 0014: the core limit becomes 1 byte (so a host that pipes cores to a
+handler gets no guest memory either, under QEMU too), and Firecracker can't grow a file
+past the output disk's size. The checks are in a protected test.
+
+- [ ] On your Mac, in the repo:
+  ```bash
+  git fetch origin
+  git switch sec/239-core-fsize
+  git pull
+  make lock
+  git add harness.lock
+  git commit -S -m "chore(harness): lock for the core and file-size limits"
+  git push
+  gh pr merge 263 --squash --auto
+  ```
 
 ## 7. Your recurring role
 

@@ -23,18 +23,21 @@ That the real QEMU boots and runs under the jail is every other test's job (test
 checks its filters).
 
 No core dump of guest memory (#244): a program started through wbcli.spawn, as a cold QEMU
-is, has a core limit of 0 whatever the run's flags (a pool's slots set the same limit
-themselves), and the container's command sets it too. A host that pipes cores to a handler
-ignores that limit, so QEMU's machine also has dump-guest-core=off, on every path.
+is, has a core limit of 1 byte whatever the run's flags (ADR 0014; a pool's slots set the
+same limit themselves): no core file is that small, and the kernel skips a piped handler
+for exactly that value, where it ignores 0. The container's command sets 0, and so does a
+host whose hard limit is 0: QEMU's machine also has dump-guest-core=off, on every path.
 
 Linux only. Needs /usr/bin/python3 (inside the allowlist).
 Usage: tests/security/qemu/test_confine.py
 """
+import errno
 import json
 import os
 import platform
 import resource
 import shutil
+import signal
 import socket
 import subprocess
 import sys
@@ -70,7 +73,7 @@ import wbcli
 hard = resource.getrlimit(resource.RLIMIT_CORE)[1]
 resource.setrlimit(resource.RLIMIT_CORE, (hard, hard))
 print(hard)
-proc, _ = wbcli.spawn(%r, %s, False)
+proc, _ = wbcli.spawn(%r, %s, False, **%r)
 sys.stdout.write(proc.stdout.read().decode())
 sys.exit(proc.wait())
 '''
@@ -367,7 +370,7 @@ def main():
         print("  note  building the jail: %.2f ms (median of 20)" % (sorted(costs)[10] * 1000))
 
         # No core dump of QEMU (#244): whatever starts through wbcli.spawn, with or without
-        # a CPU limit or a jail, has a core limit of 0, soft and hard, though the process
+        # a CPU limit or a jail, has a core limit of 1, soft and hard, though the process
         # that called spawn started with one as high as the host allows.
         for accel in ("kvm", "tcg"):
             for ram in (256, 4096):
@@ -389,13 +392,62 @@ def main():
                   "dump-guest-core=off" in c[c.index("-machine") + 1].split(","), c)
         show = "import resource; print(resource.getrlimit(resource.RLIMIT_CORE))"
         for label, limit in (("no CPU limit", "None"), ("a CPU limit", "5000")):
-            p = subprocess.run([PY, "-c", CORE % (HOST, [PY, "-c", show], limit)],
+            p = subprocess.run([PY, "-c", CORE % (HOST, [PY, "-c", show], limit, {})],
                                capture_output=True, text=True, timeout=60)
             lines = p.stdout.split("\n")
             if lines[0] == "0":
                 print("  note  the host's hard core limit is 0: nothing to lower (%s)" % label)
-            check("what wbcli.spawn starts can't dump core (%s)" % label,
-                  p.returncode == 0 and lines[1:2] == ["(0, 0)"], (p.stdout, p.stderr[-300:]))
+            # 1, not 0 (ADR 0014): the kernel ignores 0 where cores are piped to a handler,
+            # and skips the pipe for exactly 1; no core file is one byte either.
+            want = "(0, 0)" if lines[0] == "0" else "(1, 1)"
+            check("what wbcli.spawn starts can't dump core, to a file or a handler (%s)"
+                  % label, p.returncode == 0 and lines[1:2] == [want],
+                  (p.stdout, p.stderr[-300:]))
+        # And in fact: a program that aborts through spawn leaves no core file where this
+        # host writes them to the working directory (a piped handler can't be watched here).
+        with open("/proc/sys/kernel/core_pattern") as fh:
+            pattern = fh.read().strip()
+        crash = ("import os, signal; os.chdir(%r); "
+                 "os.kill(os.getpid(), signal.SIGABRT)" % run)
+        before = set(os.listdir(run))
+
+        def raised():
+            hard = resource.getrlimit(resource.RLIMIT_CORE)[1]
+            resource.setrlimit(resource.RLIMIT_CORE, (hard, hard))
+        subprocess.run([PY, "-c", crash], capture_output=True, timeout=60, preexec_fn=raised)
+        control = sorted(set(os.listdir(run)) - before)
+        for f in control:
+            os.unlink(os.path.join(run, f))
+        if control:
+            print("  ok    control: aborting with the host's own core limit leaves %s"
+                  % control[0].split(".")[0])
+        else:
+            print("  note  this host writes no core file for an abort (core_pattern %r): the "
+                  "next check can't fail here" % pattern[:20])
+        p = subprocess.run([PY, "-c", CORE % (HOST, [PY, "-c", crash], "None", {})],
+                           capture_output=True, text=True, timeout=60)
+        left = sorted(set(os.listdir(run)) - before)
+        check("a program that aborts through wbcli.spawn leaves no core file (core_pattern "
+              "%s)" % ("a pipe" if pattern.startswith("|") else "a file"),
+              p.returncode == 256 - signal.SIGABRT and p.stdout.strip() != "" and not left,
+              (p.returncode, left, p.stdout))
+        # The monitor's file-size limit (ADR 0014, Firecracker): what spawn starts with
+        # fsize can't grow a file past it, so not the run's output disk to fill a disk.
+        big = os.path.join(run, "grown")
+        grow = ("import os, signal; signal.signal(signal.SIGXFSZ, signal.SIG_IGN)\n"
+                "fd = os.open(%r, os.O_WRONLY | os.O_CREAT, 0o600)\n"
+                "print(os.pwrite(fd, b'x' * 4096, 0))\n"
+                "try:\n    os.pwrite(fd, b'x', 1 << 20); print('grew')\n"
+                "except OSError as e:\n    print(e.errno)\n" % big)
+        p = subprocess.run([PY, "-c", CORE % (HOST, [PY, "-c", grow], "None", {"fsize": 4096})],
+                           capture_output=True, text=True, timeout=60)
+        check("with a file-size limit, what wbcli.spawn starts writes up to it and no further",
+              p.stdout.split("\n")[1:3] == ["4096", str(errno.EFBIG)] and
+              os.path.getsize(big) == 4096, (p.stdout, p.stderr[-300:]))
+        p = subprocess.run([PY, "-c", CORE % (HOST, [PY, "-c", grow], "None", {})],
+                           capture_output=True, text=True, timeout=60)
+        check("control: without the limit the same program grows the file",
+              p.stdout.split("\n")[1:3] == ["4096", "grew"], (p.stdout, p.stderr[-300:]))
     finally:
         if sibling:
             sibling.kill()
