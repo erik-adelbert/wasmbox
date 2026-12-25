@@ -719,7 +719,7 @@ your `git push` carries it, so don't pull first.
   git add harness.lock
   git commit -S -m "chore(harness): lock for the suites under Firecracker"
   git push
-  gh pr merge PRNUM --squash --auto
+  gh pr merge 265 --squash --auto
   ```
 
 ## 7. Your recurring role
