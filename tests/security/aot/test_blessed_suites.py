@@ -43,6 +43,8 @@ import zipfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(HERE)))
+sys.path.insert(0, os.path.dirname(HERE))  # tests/security, for wbmon
+import wbmon  # noqa: E402
 sys.path.insert(0, os.path.join(ROOT, "unikernel", "host"))
 sys.dont_write_bytecode = True
 import wbblessed  # noqa: E402
@@ -82,7 +84,7 @@ class Run:
         r = {}
         if os.path.exists(j):
             with open(j) as f:
-                r = json.load(f)
+                r = wbmon.note(json.load(f))
         c = b""
         if os.path.exists(con):
             with open(con, "rb") as f:
@@ -123,6 +125,7 @@ def main():
         quickjs_checks(js)
     finally:
         shutil.rmtree(scratch, ignore_errors=True)
+    wbmon.report(check)
     print("test_blessed_suites: %d/%d passed" % (count - len(failures), count))
     return 1 if failures else 0
 

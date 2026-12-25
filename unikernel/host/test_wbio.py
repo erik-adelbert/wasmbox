@@ -734,6 +734,22 @@ class TestMonitor(Tmp):
         os.symlink(os.path.join(self.work, "out", "fc", "wasmbox_fc-arm64"), k)
         self.assertIn("the fcaot kernel isn't built", self.pick(aot=True)[1])
 
+    def test_marked_disks_and_firecrackers_kernels(self):
+        """The test launcher's rule (ADR 0009 decision 4): fc and fcfuel refuse the AOT mark
+        themselves and may be handed a marked disk; fcaot, which would run it, never."""
+        out = os.path.realpath(os.path.join(self.work, "out"))
+        v = self.wb.kernel_variant
+        self.assertEqual(v(os.path.join(out, "fc", "wasmbox_fc-arm64")), "fc")
+        self.assertEqual(v(os.path.join(out, "product", "wasmbox_qemu-arm64")), "product")
+        self.assertIsNone(v(os.path.join(out, "fc", "wasmbox_qemu-arm64")))
+        self.assertIsNone(v(os.path.join(out, "product", "wasmbox_fc-arm64")))
+        self.assertIsNone(v(os.path.join(out, "elsewhere", "fc", "wasmbox_fc-arm64")))
+        self.assertEqual(v(os.path.join(out, "fcaot", "wasmbox_fc-arm64")), "fcaot")
+        for k in ("fc", "fcfuel"):
+            self.assertIn(k, self.wb.MARK_KERNELS)
+        for k in ("aot", "fcaot"):
+            self.assertNotIn(k, self.wb.MARK_KERNELS)
+
     def test_fuel_reaches_the_guests_command_line(self):
         import json
         run = self.path("run-fuel")

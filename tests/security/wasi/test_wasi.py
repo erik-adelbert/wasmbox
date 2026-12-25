@@ -25,6 +25,8 @@ import tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(HERE)))
+sys.path.insert(0, os.path.dirname(HERE))  # tests/security, for wbmon
+import wbmon  # noqa: E402
 WASMBOX = os.path.join(ROOT, "unikernel", "host", "wasmbox")
 SCRATCH = tempfile.mkdtemp(prefix="wasmbox-sec.")
 failures, count = [], 0
@@ -159,10 +161,12 @@ def module(path, imports, body=b"", extra_imports=(), memory=True, extra_funcs=0
 
 def run(mod, *flags):
     j = os.path.join(SCRATCH, "r.json")
+    if os.path.exists(j):  # a run that writes no result must not be read as the last one
+        os.remove(j)
     p = subprocess.run([sys.executable, WASMBOX, "run", "--json", j, *flags, mod],
                        capture_output=True, timeout=900)
     with open(j) as f:
-        return p, json.load(f)
+        return p, wbmon.note(json.load(f))
 
 
 def refused(p, r, what):
@@ -249,6 +253,16 @@ for accel in ("kvm", "tcg"):
     check("QEMU (%s): -nodefaults, one -nic and it is none, no -net/-netdev/virtio-net" % accel,
           "-nodefaults" in argv and nics == ["none"] and "-net" not in argv and
           "-netdev" not in argv and "virtio-net" not in joined, argv)
+# Firecracker (ADR 0013): its whole configuration is the kernel, two drives and the machine.
+# No network interface, vsock, balloon or metadata service: a device not named isn't made.
+fcdir = os.path.join(SCRATCH, "fc-conf")
+os.mkdir(fcdir)
+cli.fc_command("/k", "/r", fcdir, "t", 64, 1 << 26)
+with open(os.path.join(fcdir, "fc.json")) as f:
+    conf = json.load(f)
+check("Firecracker: the configuration names a kernel, two drives and the machine, no more",
+      sorted(conf) == ["boot-source", "drives", "machine-config"] and
+      [d["drive_id"] for d in conf["drives"]] == ["in", "out"], conf)
 
 # The kernel, where it was built (CI's TCG job builds it; the KVM job gets the stripped image
 # only): its effective config, and its symbols (the .dbg file next to the image).
@@ -288,5 +302,6 @@ if os.path.isfile(config) and os.path.isfile(dbg):
 else:
     print("  skip  kernel config and symbols: the kernel wasn't built on this machine")
 
+wbmon.report(check)
 print("test_wasi: %d/%d passed" % (count - len(failures), count))
 sys.exit(1 if failures else 0)

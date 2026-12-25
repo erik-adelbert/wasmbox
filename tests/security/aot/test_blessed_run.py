@@ -33,6 +33,9 @@ import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(HERE)))
+sys.path.insert(0, os.path.dirname(HERE))  # tests/security, for wbmon
+import wbmon  # noqa: E402
+K = wbmon.kernel  # the kernel a result names, for the monitor that ran it
 sys.path.insert(0, os.path.join(ROOT, "unikernel", "host"))
 sys.dont_write_bytecode = True
 import wbblessed  # noqa: E402
@@ -68,7 +71,7 @@ def wasmbox(work, cache, *args, env=None):
                            capture_output=True, env=e, timeout=1200)
         try:
             with open(j.name) as f:
-                result = json.load(f)
+                result = wbmon.note(json.load(f))
         except (OSError, ValueError):
             result = None
     return p.returncode, result or {}, p.stdout, p.stderr
@@ -117,6 +120,10 @@ def run(scratch, qjs, wasm):
         shutil.copy(os.path.join(OUT, "hello.wasm"), os.path.join(w, "out"))
         if os.path.isdir(os.path.join(OUT, "shim")):  # QEMU's allowlist library (ADR 0010)
             shutil.copytree(os.path.join(OUT, "shim"), os.path.join(w, "out", "shim"))
+        if wbmon.ASKED != "qemu":  # Firecracker and its kernels, where the build made them
+            for d in ("firecracker",) + tuple(wbmon.FC_VARIANT.values()):
+                if os.path.isdir(os.path.join(OUT, d)):
+                    shutil.copytree(os.path.join(OUT, d), os.path.join(w, "out", d))
         os.makedirs(os.path.join(w, "out", "blessed"))
         if aot:
             shutil.copy(wbblessed.aot_file(WORK, qjs), wbblessed.aot_file(w, qjs))
@@ -134,13 +141,13 @@ def run(scratch, qjs, wasm):
     # The modes. What QuickJS prints interpreted is what every mode must print.
     rc, r, expect, err = wasmbox(w, cache(), "--interp", wasm, *ARGS)
     check("--interp: interpreted on the product kernel, printing 42 and its arguments",
-          rc == 0 and r.get("mode") == "interp" and r.get("kernel") == "product" and
+          rc == 0 and r.get("mode") == "interp" and r.get("kernel") == K(r, "product") and
           expect.startswith(b"42 ") and b"a b" in expect and "blessed" not in r,
           (rc, r, expect, err[-300:]))
     c = cache()
     rc, r, out, err = wasmbox(w, c, wasm, *ARGS)
     check("blessed QuickJS: mode aot-blessed on the aot kernel, cold, its output as interpreted",
-          rc == 0 and r.get("mode") == "aot-blessed" and r.get("kernel") == "aot" and
+          rc == 0 and r.get("mode") == "aot-blessed" and r.get("kernel") == K(r, "aot") and
           r.get("path") == "cold" and out == expect, (rc, r, out, err[-300:]))
     check("  it reports the runtime, the wasm's and the pinned .aot's sha256",
           r.get("blessed") == "quickjs" and r.get("module_sha256") == qjs["wasm_sha256"] and
@@ -149,7 +156,7 @@ def run(scratch, qjs, wasm):
 
     rc, r, out, err = wasmbox(w, cache(), "--fuel", str((1 << 31) - 1), wasm, *ARGS)
     check("--fuel: interpreted on the fuel kernel",
-          rc == 0 and r.get("mode") == "interp" and r.get("kernel") == "fuel" and
+          rc == 0 and r.get("mode") == "interp" and r.get("kernel") == K(r, "fuel") and
           out == expect, (rc, r, out, err[-300:]))
     c = cache()
     rc, r, out, err = wasmbox(w, c, "--aot", wasm, *ARGS)
@@ -166,7 +173,7 @@ def run(scratch, qjs, wasm):
     rc, r, out, err = wasmbox(w, cache(), off, *ARGS)
     check("a wasm one byte off the blessed one, same size: interpreted on the product kernel",
           len(data) == qjs["wasm_size"] and rc == 0 and r.get("mode") == "interp" and
-          r.get("kernel") == "product" and out == expect and "blessed" not in r,
+          r.get("kernel") == K(r, "product") and out == expect and "blessed" not in r,
           (rc, r, out, err[-300:]))
     rc, r, out, err = wasmbox(w, cache(), "--kernel",
                               os.path.join(w, "out", "product", "wasmbox_qemu-arm64"), wasm, *ARGS)
@@ -175,7 +182,7 @@ def run(scratch, qjs, wasm):
           (rc, r, err[-300:]))
     rc, r, out, err = wasmbox(w, cache(), os.path.join(w, "out", "hello.wasm"))
     check("a wasm that isn't blessed never boots the aot kernel without --aot",
-          rc == 0 and r.get("mode") == "interp" and r.get("kernel") == "product",
+          rc == 0 and r.get("mode") == "interp" and r.get("kernel") == K(r, "product"),
           (rc, r, err[-300:]))
 
     # The argv regression (#166), through a compile: io_args prints what it gets.
@@ -273,6 +280,7 @@ def run(scratch, qjs, wasm):
     check("a read-only grant over it: the run goes ahead",
           rc == 0 and r.get("mode") == "aot-blessed" and out == expect, (rc, r, err[-300:]))
 
+    wbmon.report(check)
     print("test_blessed_run: %d/%d passed" % (count - len(failures), count))
     return 1 if failures else 0
 

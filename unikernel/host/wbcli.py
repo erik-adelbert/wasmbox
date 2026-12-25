@@ -1194,19 +1194,24 @@ TEST_LAUNCHER = "unikernel/tests/wasmbox-test"
 # build variant (the build's out/<variant>/): those that refuse the mark themselves, to test
 # that they do, and the test-only ones. Not `aot`, the product's AOT kernel, nor a kernel
 # anywhere else. The aot kernel takes nothing but marked disks (#146), so no crafted disk runs
-# native code on it. Firecracker's kernels (wasmbox_fc-arm64) are no variant here, fcaot
-# included: kernel_variant knows only the QEMU file name, and must keep to it.
-MARK_KERNELS = ("product", "fuel", "quiet", "tight", "wxprobe", "aottest", "aotdeny", "aotsep")
+# native code on it. Firecracker's builds likewise: fc and fcfuel refuse the mark as product
+# and fuel do (the same code), fcaot is the product's AOT kernel and stays out.
+MARK_KERNELS = ("product", "fuel", "quiet", "tight", "wxprobe", "aottest", "aotdeny", "aotsep",
+                "fc", "fcfuel")
+FC_VARIANTS = ("fc", "fcfuel", "fcaot")
 
 
 def kernel_variant(kernel):
-    """The build variant of a kernel (a real path) at <work dir>/out/<variant>/
-    wasmbox_qemu-arm64, the build's own out/; None for any other path."""
+    """The build variant of a kernel (a real path) at <work dir>/out/<variant>/ under the
+    name the build gives that variant (wasmbox_fc-arm64 for Firecracker's, wasmbox_qemu-arm64
+    for the others), the build's own out/; None for any other path."""
     out = os.path.realpath(os.path.join(work_dir(), "out"))
     d, name = os.path.split(kernel)
-    if name != "wasmbox_qemu-arm64" or os.path.dirname(d) != out:
+    variant = os.path.basename(d)
+    if os.path.dirname(d) != out or name != (
+            "wasmbox_fc-arm64" if variant in FC_VARIANTS else "wasmbox_qemu-arm64"):
         return None
-    return os.path.basename(d)
+    return variant
 
 
 def main(start=None, test=False):

@@ -41,6 +41,9 @@ import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(HERE)))
+sys.path.insert(0, os.path.dirname(HERE))  # tests/security, for wbmon
+import wbmon  # noqa: E402
+K = wbmon.kernel  # the kernel a result names, for the monitor that ran it
 sys.path.insert(0, os.path.join(ROOT, "unikernel", "host"))
 sys.dont_write_bytecode = True
 import wbaot  # noqa: E402
@@ -104,7 +107,7 @@ def wasmbox(cache, *args, env=None):
                            capture_output=True, env=e, timeout=1200)
         try:
             with open(j.name) as f:
-                result = json.load(f)
+                result = wbmon.note(json.load(f))
         except (OSError, ValueError):
             result = None
     if pooled and result and result.get("kernel"):  # it booted
@@ -162,15 +165,15 @@ def run(scratch):
     cache = fresh("cache")
     rc, r, out, err = wasmbox(cache, HELLO)
     check("a plain run: mode interp, the product kernel",
-          rc == 0 and r and r["mode"] == "interp" and r["kernel"] == "product" and
+          rc == 0 and r and r["mode"] == "interp" and r["kernel"] == K(r, "product") and
           GREETING in out and not os.path.exists(cache), (rc, r and r.get("mode"), err[-300:]))
     rc, r, out, err = wasmbox(cache, "--interp", HELLO)
     check("--interp: mode interp, the product kernel",
-          rc == 0 and r and r["mode"] == "interp" and r["kernel"] == "product", (rc, err[-300:]))
+          rc == 0 and r and r["mode"] == "interp" and r["kernel"] == K(r, "product"), (rc, err[-300:]))
     rc, r, out, err = wasmbox(cache, "--aot", HELLO)
     first = r
     check("--aot: mode aot, the aot kernel, the module's output, compiled (cache miss)",
-          rc == 0 and r and r["mode"] == "aot" and r["kernel"] == "aot" and
+          rc == 0 and r and r["mode"] == "aot" and r["kernel"] == K(r, "aot") and
           r["aot_cache"] == "miss" and GREETING in out, (rc, r, err[-400:]))
     st = os.lstat(cache)
     check("--aot: the cache created, this user's, mode 0700, one entry",
@@ -347,7 +350,7 @@ def run(scratch):
         rc, r, out, err = wasmbox(cache, "--pool", POOL["sock"], HELLO)
         check("pooled: a plain run at the --aot pool goes cold (its kernel isn't the pool's)",
               rc == 0 and r and r["path"] == "cold" and r["mode"] == "interp" and
-              r["kernel"] == "product" and "of that kernel" in (r.get("pool_fallback") or ""),
+              r["kernel"] == K(r, "product") and "of that kernel" in (r.get("pool_fallback") or ""),
               (rc, r and r.get("pool_fallback")))
         check("pooled: every --aot run that booted ran in the pool's slots (%d runs)"
               % len(POOL["paths"]), len(POOL["paths"]) >= 8 and
@@ -362,6 +365,7 @@ def run(scratch):
 
     check("no private .aot copy left in %s" % tempfile.gettempdir(),
           leftovers() <= before, leftovers() - before)
+    wbmon.report(check)
     print("test_aot_cli: %d/%d passed" % (count - len(failures), count))
     return 1 if failures else 0
 
