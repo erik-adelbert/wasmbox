@@ -280,7 +280,7 @@ What it needs, and why:
   `s3.amazonaws.com` (its guest kernel): about 100 MB, checked against `unikernel/pins.sh`,
   kept in `~/.cache/wasmbox/baselines`. About 1 GB of disk while it runs.
 
-- [ ] On the Pi, as your admin user, once:
+- [x] On the Pi, as your admin user, once:
   ```bash
   sudo apt-get update && sudo apt-get install -y gh e2fsprogs
   sudo usermod -aG kvm "$USER"     # then log out and back in
@@ -361,7 +361,7 @@ one); without one it uploads nothing and you rerun the target locally.
   gh run download RUN_ID --repo erik-adelbert/wasmbox -n fuzz-findings
   age -d -i ~/.config/wasmbox-fuzz-ssh findings.tar.age | tar -xf -
   ```
-- [ ] Once (the workflow is on main, and Claude's token can't start workflows): start one by
+- [x] Once (the workflow is on main, and Claude's token can't start workflows): start one by
   hand, at a tenth of the time:
   ```bash
   gh workflow run fuzz --repo erik-adelbert/wasmbox -f scale=10
@@ -648,7 +648,7 @@ for QEMU. The test is in a protected path, and the workflow builds Firecracker b
 tests that probe it. The workflow commit is last and local; your push carries it. The
 Pi's job after merge is the first KVM run inside this jail; I fix forward.
 
-- [ ] On your Mac, in the repo:
+- [x] On your Mac, in the repo:
   ```bash
   git fetch origin
   git switch sec/239-fc-jail
