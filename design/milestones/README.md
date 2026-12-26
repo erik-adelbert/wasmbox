@@ -5,7 +5,7 @@ Status: `M0` is complete (signed off 2026-12-16; follow-ups in the GitHub milest
 `M1` is complete (signed off 2026-12-17, review in `m1-review.md`). `M2` is complete
 (signed off 2026-12-20, review in `m2-review.md`).
 "AOT: compiled execution" (ADR 0009) is complete (signed off 2026-12-21, review in
-`aot-review.md`). `M3`–`M4` are **proposed drafts**: Erika accepts or edits them before work starts. Tasks live in GitHub issues under the matching GitHub milestone.
+`aot-review.md`). `M3`'s report was reviewed by Erika on 2026-12-26. `M4` is **deferred** (below). Tasks live in GitHub issues under the matching GitHub milestone.
 
 ## M0: Harness (constrained dev and CI)
 
@@ -119,7 +119,11 @@ In order:
 5. Benches with the bench's method, and what happens to the pool (#241).
 6. The attack surface under Firecracker, the threat model and the report (#242).
 
-## M4: Confidential WASM execution with attestation (proposed)
+## M4: Confidential WASM execution with attestation (deferred)
+
+**Deferred** (Erika, 2026-12-26): Arm CCA is not pursued beyond simulation, which gives no
+performance numbers, and the Pi 4's TrustZone is no substitute (the report, section 9). The
+draft is kept below as it was.
 
 Goal: run modules in a confidential VM and prove which code ran.
 

@@ -1,6 +1,6 @@
 # WasmBox: a unikernel and a WebAssembly runtime as a sandbox for untrusted code
 
-Technical report, draft of 2026-12-25. Status: **draft for Erika's review**; section 9 lists what is not finished.
+Technical report of 2026-12-26. Status: **reviewed by its owner** (Erika, 2026-12-26); section 9 lists what is not finished.
 
 This is a study, not a definitive evaluation. It reports what was built, what was measured on
 one machine, what a first security evaluation found, and what it leaves open. Section 9 lists
@@ -563,6 +563,18 @@ with itself.
   compares subjects that are not built alike.
 - **AOT** was measured on one loop per runtime, and its compiled code is trusted to carry
   its own bounds checks.
+- **Confidential execution is out of scope.** Protecting the module from the host and
+  proving which code ran (the draft milestone M4) needs hardware this study doesn't have:
+  Arm CCA, or x86 SEV-SNP or TDX. The owner decided (2026-12-26) that Arm CCA would not be
+  pursued beyond simulation, which gives no performance numbers. The Pi 4's TrustZone is
+  no substitute: OP-TEE's own documentation calls its Raspberry Pi port not secure, the
+  board lacking the hardware that protects secure memory
+  (optee.readthedocs.io, "Raspberry Pi 3"), and the Pi's Cortex-A72 (Armv8.0) predates the
+  secure world's virtualization (Armv8.4), so the unikernel's VM could not move there. It
+  would also turn the sandbox around, putting hostile code beside software more privileged
+  than the host's kernel. A WebAssembly runtime in TrustZone with remote attestation,
+  built on WAMR and OP-TEE, exists already: WaTZ (Ménétrey et al., ICDCS 2022,
+  arXiv:2206.08722).
 - **Who wrote it:** WasmBox and this evaluation were written by an AI agent under a human
   owner's review. The independent reviews its process relies on were done by other instances of
   the same model: they are a second reading, not an outside audit.
